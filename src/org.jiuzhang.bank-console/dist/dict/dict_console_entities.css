@@ -1,0 +1,250 @@
+/* 实体维度双树（2026-11-11）：行政区划+学校、教材版本+册次+章节。
+ * 只负责层级观感与折叠动画；按钮底样式沿用 dict_console.css 的 dc-btn。
+ * 整块下架：删本文件 + dict_console.html 的一行 link + entity_*.js 三行即可。 */
+
+.det-panel { min-width: 0; }
+.det-tree {
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  max-height: 680px;
+  overflow: auto;
+}
+.det-list, .det-children {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+/* 层级竖线：与「知识点与考向」树的导线同色同重（faint 75%），实线不再是虚线。
+ * 子级 ul 本身带 border-left，末位子项（含行内新增行）自然被包到底，不会多一截。 */
+.det-children {
+  margin-left: 22px;
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, var(--faint) 75%, transparent);
+}
+.det-children[hidden] { display: none; }
+.det-item { min-width: 0; }
+
+.det-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 30px;
+  padding-right: 4px;
+  border-radius: 8px;
+}
+.det-row:hover { background: var(--card-hover); }
+.det-row.is-selected { background: var(--accent-soft); }
+
+.det-label {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.det-label:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.det-name { overflow-wrap: anywhere; }
+.det-sub {
+  color: var(--muted);
+  font-size: 0.72rem;
+  overflow-wrap: anywhere;
+}
+.det-crumb {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.68rem;
+}
+.det-crumb:empty { display: none; }
+.det-tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+.det-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--paper-deep);
+  color: var(--muted);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+/* 学校行两栏网格：全称 | 简称 严格对齐，sch_ 系统编码不进界面。
+ * 列宽固定比例 + 两端定宽，同一分组内行行对齐；顶栏用同一套网格钉住列语义。 */
+.det-row-school {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0;
+}
+.det-row-school .det-label { padding: 0 18px 0 6px; }
+.det-row-school .det-ops { grid-column: 4; justify-self: end; }
+.det-short {
+  color: var(--muted);
+  font-size: 0.84rem;
+  overflow-wrap: anywhere;
+}
+.det-short:empty::before { content: "双击填简称"; opacity: 0.55; font-size: 0.78rem; }
+.det-school-head {
+  min-height: 24px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+}
+.det-school-head:hover { background: transparent; }
+.det-school-col { padding: 0 18px 0 6px; }
+/* 搜索平铺时面包屑落到第二行，两栏宽度不被面包屑撑得行行不一 */
+.det-searching .det-row-school .det-crumb {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  justify-self: start;
+  margin: 0 6px 4px;
+}
+
+/* 双击节点文字后的原地输入框：blur/Enter 保存、Esc 取消 */
+.det-inline-input {
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+}
+.det-inline-input:focus { outline: 2px solid var(--accent-soft); outline-offset: 1px; }
+
+.det-ops {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  opacity: 0.55;
+  transition: opacity 0.15s ease;
+}
+.det-row:hover .det-ops,
+.det-row:focus-within .det-ops,
+.det-ops:hover { opacity: 1; }
+.det-op {
+  min-width: 30px;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.det-op:hover { border-color: var(--line-strong); background: var(--card); color: var(--ink); }
+.det-op:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 统一「+」：默认就带描边和底色，视觉 28px 左右，热区仍是 44px，不像删除键那样隐身 */
+.det-op-add {
+  color: var(--accent);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  border-color: var(--line-strong);
+  background: var(--card);
+}
+.det-op-add:hover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+/* 删除按钮平时隐身但保留占位与 Tab 可达：悬停/键盘聚焦该行才现身，行内不抖动 */
+.det-op-danger {
+  color: var(--down);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+.det-row:hover .det-op-danger,
+.det-row:focus-within .det-op-danger,
+.det-op-danger:focus-visible { opacity: 1; pointer-events: auto; }
+.det-op-danger:hover { border-color: var(--down); color: var(--down); }
+/* 触屏没有 hover：删除按钮常显淡色，保证可点 */
+@media (hover: none) {
+  .det-op-danger { opacity: 0.7; pointer-events: auto; }
+}
+
+/* 层级字号：学段最大，科目 / 版本次之，册次与章节逐级收小 */
+.det-row[data-level="1"] .det-name { font-family: var(--serif); font-size: 1.02rem; font-weight: 700; }
+.det-row[data-level="2"] .det-name { font-size: 0.94rem; font-weight: 600; }
+.det-row[data-level="3"] .det-name { font-size: 0.9rem; font-weight: 600; }
+.det-row[data-level="4"] .det-name { font-size: 0.86rem; }
+.det-row[data-level="5"] .det-name,
+.det-row[data-level="6"] .det-name { font-size: 0.82rem; }
+.det-row[data-level="5"] .det-sub,
+.det-row[data-level="6"] .det-sub { opacity: 0.85; }
+
+/* 搜索命中：左侧色条 + 「命中」字样双通道提示，不只靠颜色传达状态 */
+.det-hit-row > .det-row {
+  box-shadow: inset 3px 0 0 var(--accent);
+  background: var(--accent-soft);
+}
+.det-hit-row .det-name { font-weight: 700; }
+.det-hit-flag {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.64rem;
+}
+
+.det-empty { padding: 14px 10px; margin: 0; color: var(--muted); font-size: 0.84rem; }
+
+/* 折叠动画：只在新展开的直接子项上做一次轻微下落，不阻塞操作 */
+.det-children.det-reveal > .det-item { animation: detDrop 0.2s ease-out both; }
+.det-children.det-reveal > .det-item:nth-child(2) { animation-delay: 0.02s; }
+.det-children.det-reveal > .det-item:nth-child(3) { animation-delay: 0.04s; }
+.det-children.det-reveal > .det-item:nth-child(4) { animation-delay: 0.06s; }
+@keyframes detDrop {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (max-width: 720px) {
+  .det-row { flex-wrap: wrap; padding-bottom: 4px; }
+  .det-label { flex-basis: calc(100% - 40px); }
+  .det-badge { margin-left: 0; }
+  .det-ops { margin-left: auto; }
+  .det-tree { max-height: 520px; padding: 0; }
+  .det-children { margin-left: 12px; padding-left: 5px; }
+  /* 窄屏学校行：全称独占一行，简称落到第二行，避免长全称挤成竖排 */
+  .det-row-school { grid-template-columns: minmax(0, 1fr) auto; }
+  .det-row-school .det-label { padding: 0 8px 0 6px; }
+  .det-row-school .det-ops { grid-column: 2; grid-row: 1; align-self: start; }
+  .det-row-school .det-short-cell { grid-column: 1; grid-row: 2; }
+  .det-searching .det-row-school .det-crumb { grid-column: 1; grid-row: 3; }
+  .det-school-head { display: none; }
+}
+/* 触屏没有悬停：行高与操作热区恢复到 44px */
+@media (pointer: coarse) {
+  .det-row { min-height: 44px; }
+  .det-label { min-height: 44px; }
+  .det-op { min-width: 44px; min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .det-children.det-reveal > .det-item { animation: none; }
+  .det-ops { transition: none; }
+  .det-op-danger { transition: none; }
+}

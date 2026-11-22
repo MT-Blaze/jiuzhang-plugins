@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from jzo_plugin_sdk import EntryRejected, require_write_token
 from jzo_plugin_sdk.media import resolve_image
 
-from .bank_engine import dao_console, service
+from .bank_engine import console_catalog, dao_console, service
 from .compat_routes import router as compat_router
 
 router = APIRouter(tags=["bank-engine"])
@@ -51,6 +51,11 @@ def _guard(call: Callable[[], Any]) -> Any:
         raise HTTPException(
             status_code=400, detail={"code": "bad_request", "message": str(exc)}
         ) from exc
+
+
+@router.get("/api/bank/engine/dict/catalog", summary="字典控制台的分类目录（单源）")
+def dict_catalog() -> dict[str, Any]:
+    return {"categories": console_catalog.categories()}
 
 
 @router.get("/api/bank/engine/status", summary="引擎库状态：表数、完整性、种子计数")

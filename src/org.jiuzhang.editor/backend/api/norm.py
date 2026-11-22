@@ -27,6 +27,18 @@ def _body(payload: Any) -> dict[str, Any]:
     return payload
 
 
+@router.get("/api/norm/catalog", summary="记号标准字典在字典画布里的分类入口")
+def norm_catalog() -> dict[str, Any]:
+    return {"categories": [{
+        "key": "notation",
+        "title": "记号标准字典",
+        "desc": "整机生效的 LaTeX 记号标准：闭集出厂冻结、老师只选默认字形；开集待审由老师收编或驳回。",
+        "machine": True,
+        "items": [{"name": "记号标准字典", "desc": "闭集对照＋开集待审。", "sub": "norm-dict"}],
+        "subs": [{"key": "norm-dict", "label": "记号标准字典", "mode": "norm-dict"}],
+    }]}
+
+
 @router.get("/api/norm/entries", summary="闭集条目＋变体行（effective_default 老师选择优先）")
 def norm_entries() -> dict[str, Any]:
     try:

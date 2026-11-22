@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>记号标准字典 · 九章算子</title>
+  <link rel="stylesheet" href="/static/css/app.css?v=20261113g" />
+  <link rel="stylesheet" href="/norm-console/assets/norm.css?v=20261123" />
+  <link rel="stylesheet" href="/norm-console/assets/dialog.css?v=20261123" />
+</head>
+<body>
+  <main id="normPage">
+    <h1 id="normTitle">记号标准字典</h1>
+    <p id="normHint">闭集出厂冻结，老师只选默认字形；开集待审由老师收编或驳回。整机生效。</p>
+    <div id="normHost" aria-live="polite"></div>
+  </main>
+  <script src="/static/js/http.js?v=20261113g"></script>
+  <script src="/static/vendor/mathjax/jzo_mathjax.js?v=20261119"></script>
+  <script src="/static/vendor/mathjax/tex-svg-full.js?v=20261119"></script>
+  <script src="/norm-console/assets/client.js?v=20261123"></script>
+  <script src="/norm-console/assets/dialog.js?v=20261123"></script>
+  <script src="/norm-console/assets/norm_inbox.js?v=20261123"></script>
+  <script src="/norm-console/assets/norm_dict.js?v=20261123"></script>
+  <script>
+    (function () {
+      "use strict";
+      var host = document.getElementById("normHost");
+      if (host && window.DcNormDict) window.DcNormDict.mount(host, {});
+    })();
+  </script>
+</body>
+</html>

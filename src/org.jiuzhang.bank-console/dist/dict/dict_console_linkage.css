@@ -1,0 +1,331 @@
+/* 知识点与考向折叠树（2026-11-12）：平铺在画布上，无卡片外框。
+ * 独立样式，整块下架删本文件 + HTML 引用行即可；热区 ≥44px，375px 不横溢。 */
+
+.dkl-wrap { min-width: 0; }
+
+/* ---------- 树骨架：左对齐 + 细灰树线，不做物理缩进 ---------- */
+.dkl-tree { --dkl-col-w: 24px; min-width: 0; }
+.dkl-list { list-style: none; margin: 0; padding: 0; }
+/* 层级不再靠 margin/padding 撑开，全部交给行首导线层 */
+.dkl-children,
+.dkl-point-list { list-style: none; margin: 0; padding: 0; }
+.dkl-children[hidden] { display: none; }
+.dkl-points-host { list-style: none; margin: 0; padding: 0; }
+
+/* 导线层挂在整行上，竖线高度跟行高而不是跟行首单元格：
+ * 章节名换行、考向辅助标签堆高、幽灵行 / 空状态都不会再留断口。 */
+.dkl-row,
+.dc-ghost-item,
+.dkl-empty,
+.dkl-dir-head { position: relative; }
+.dkl-guide-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.75;
+}
+.dkl-guide-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(4px + var(--col, 0) * var(--dkl-col-w));
+  width: 1px;
+  background: var(--faint);
+}
+/* 列表末位：本列只画到行中线，收成 └ */
+.dkl-guide-line-last { bottom: auto; height: 50%; }
+
+/* 行首 guide 只负责缩进占位与水平折线，竖线统一交给 dkl-guide-lines */
+.dkl-guide {
+  flex: none;
+  display: inline-flex;
+  align-self: stretch;
+  min-height: 100%;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.75;
+}
+.dkl-guide-seg,
+.dkl-guide-cur { flex: none; position: relative; width: var(--dkl-col-w); }
+.dkl-guide-cur::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  /* 折线顶到内容起点前 4px：列宽变大后不能还停在老位置 */
+  width: calc(var(--dkl-col-w) - 4px);
+  border-top: 1px solid var(--faint);
+}
+.dkl-guide-blank-cur::after { display: none; }
+
+/* 行与行之间只留纯背景：不画横向边框，也不画内阴影横线；
+ * 层级关系全部交给左侧缩进竖线。 */
+.dkl-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 1px 4px;
+}
+.dkl-row:focus-within { background: var(--card-hover); }
+
+/* 册次＝表头带，让「学年册别」一眼分段；不是卡片，只是整行浅底。 */
+.dkl-row-book {
+  background: var(--paper-deep);
+  font-family: var(--serif);
+}
+.dkl-book-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.dkl-sub { flex: none; font-size: 0.72rem; color: var(--faint); }
+.dkl-badge { flex: none; margin-left: auto; font-size: 0.72rem; color: var(--muted); white-space: nowrap; }
+
+.dkl-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.dkl-name:hover { background: var(--accent-soft); }
+.dkl-name:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dkl-row-book .dkl-name { font-size: 0.95rem; font-weight: 600; }
+.dkl-row-chapter .dkl-name { font-size: 0.92rem; font-weight: 600; }
+.dkl-row-point .dkl-name { font-size: 0.87rem; }
+.dkl-row-direction .dkl-name { font-size: 0.83rem; font-weight: 400; }
+
+/* 拖拽把手退到行尾，不再占行首、不推文字 */
+.dkl-grip {
+  flex: none;
+  width: 14px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 0.8rem;
+  opacity: 0.4;
+  cursor: grab;
+}
+.dkl-row:hover .dkl-grip { opacity: 0.9; }
+.dkl-point.dkl-dragging { opacity: 0.5; }
+
+/* 操作按钮：平时隐身，悬停 / 键盘聚焦才出现；触屏常显 */
+.dkl-ops { flex: none; display: flex; gap: 2px; opacity: 0; transition: opacity 0.12s ease; }
+.dkl-row:hover .dkl-ops,
+.dkl-row:focus-within .dkl-ops { opacity: 1; }
+.dkl-op {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.dkl-op:hover { background: var(--accent-soft); }
+.dkl-op-danger { color: var(--down); }
+.dkl-op:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: none) { .dkl-ops { opacity: 1; } }
+
+/* ---------- 底部幽灵行：子节点列表末尾唯一的新增入口（2026-11-13） ----------
+ * 行内不再挂「+」，整行做成低饱和热区；悬停 / 聚焦才提亮，不抢正文注意力。 */
+.dc-ghost-item {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  list-style: none;
+  padding-left: 4px;
+}
+.dc-ghost-add {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.12s ease;
+}
+.dc-ghost-add:hover { opacity: 1; color: var(--accent); background: var(--accent-soft); }
+.dc-ghost-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.node-empty-add {
+  flex: none;
+  min-height: 32px;
+  margin-left: 6px;
+  padding: 0 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.node-empty-add:hover { border-color: var(--accent); background: var(--accent-soft); }
+.node-empty-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 版本行：这条树的根，比册次再重一档 */
+.dkl-row-version { background: var(--paper-deep); }
+.dkl-row-version .dkl-name { font-size: 0.95rem; font-weight: 700; }
+
+/* 工具条：新增版本不属于任何一行，单独放树顶 */
+.dkl-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 8px;
+}
+.dkl-toolbar-label { font-size: 0.74rem; letter-spacing: 0.06em; color: var(--muted); }
+.dkl-toolbar-add {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--accent);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.dkl-toolbar-add:hover { border-color: var(--accent); background: var(--accent-soft); }
+.dkl-toolbar-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* ---------- 第三级考向行：右列辅助知识点 ---------- */
+.dkl-row-direction,
+.dkl-dir-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(190px, 1fr) 52px;
+  align-items: center;
+  gap: 6px;
+}
+.dkl-row-direction .dkl-name { width: 100%; }
+.dkl-row-direction { padding: 1px 4px; }
+.dkl-row-direction .dkl-ops { justify-content: flex-end; }
+.dkl-direction { position: relative; }
+/* 考向名与表头共用一格：guide 占位宽度一致，文字才能和「考向」表头像素对齐 */
+.dkl-dir-main {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+.dkl-dir-head .dkl-dir-main .dkl-dir-col { padding-left: 4px; }
+.dkl-dir-head {
+  min-height: 24px;
+  padding: 0 4px;
+  font-size: 0.71rem;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.dkl-dir-col-ops { text-align: right; }
+
+.dkl-tags-cell { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.dkl-tag-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.dkl-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--card);
+}
+.dkl-tag-name { padding: 2px 4px 2px 9px; font-size: 0.74rem; overflow-wrap: anywhere; }
+.dkl-tag-x {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--down);
+  font-size: 13px;
+  cursor: pointer;
+}
+.dkl-tag-x:hover { background: var(--accent-soft); }
+.dkl-tag-x:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.dkl-tag-empty { list-style: none; padding: 0 4px; font-size: 0.73rem; color: var(--faint); }
+.dkl-tag-add {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1rem;
+  cursor: pointer;
+}
+.dkl-tag-add:hover { color: var(--accent); border-color: var(--accent); }
+.dkl-tag-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+/* 添加弹层：挂在考向行（li）上，不遮表格主体 */
+.dkl-tag-pop {
+  position: absolute;
+  z-index: 30;
+  top: calc(100% + 2px);
+  right: 0;
+  width: min(340px, 92vw);
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow);
+}
+.dkl-tag-input { width: 100%; min-height: 44px; }
+.dkl-tag-results { list-style: none; margin: 8px 0; padding: 0; max-height: 240px; overflow-y: auto; }
+.dkl-tag-result { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 2px 4px; border-bottom: 1px solid var(--line); }
+.dkl-tag-result:last-child { border-bottom: 0; }
+.dkl-tag-result-name { flex: 1 1 auto; min-width: 0; font-size: 0.82rem; overflow-wrap: anywhere; }
+.dkl-tag-result-add { flex: none; min-width: 44px; min-height: 44px; padding: 0 12px; font-size: 0.78rem; }
+.dkl-tag-pop-tools { display: flex; justify-content: flex-end; }
+.dkl-tag-pop-close { min-height: 44px; }
+
+/* 新增考向的内联行 */
+.dkl-dir-new-row { display: flex; align-items: center; gap: 6px; padding: 1px 4px; }
+.dkl-dir-input { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+
+.dkl-empty {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  list-style: none;
+  padding: 6px 4px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.dkl-empty-text { min-width: 0; }
+
+/* ---------- 窄屏：考向行改单列堆叠，辅助标签落到下一行 ---------- */
+@media (max-width: 720px) {
+  .dkl-tree { --dkl-col-w: 16px; }
+  .dkl-dir-head { display: none; }
+  .dkl-row-direction { grid-template-columns: minmax(0, 1fr); padding: 8px 4px; }
+  .dkl-row-direction .dkl-ops { justify-content: flex-start; }
+  .dkl-tag-pop { right: auto; left: 0; }
+}
+
+/* 触屏没有悬停：行高与按钮热区恢复到 44px，保证手指好点 */
+@media (pointer: coarse) {
+  .dkl-row { min-height: 44px; padding: 4px; }
+  .dkl-name, .dkl-op { min-height: 44px; }
+  .dkl-op { min-width: 44px; }
+  .dc-ghost-add { min-height: 44px; }
+  .dkl-tag-x, .dkl-tag-add { width: 44px; height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dkl-ops,
+  .dc-ghost-add { transition: none; }
+}

@@ -1,0 +1,26 @@
+html, body { margin: 0; min-height: 100%; }
+body { background: var(--paper); color: var(--ink); font-family: var(--sans, sans-serif); }
+#normPage { padding: 18px 22px 28px; }
+#normTitle { margin: 0 0 4px; font-family: var(--serif); font-size: 1.1rem; }
+#normHint { margin: 0 0 14px; color: var(--muted); font-size: 0.84rem; }
+.dc-dialog-backdrop {
+  position: fixed; inset: 0; z-index: 1000; display: flex;
+  align-items: center; justify-content: center; padding: 20px;
+  background: rgba(31, 28, 24, 0.45);
+}
+.dc-dialog {
+  width: min(460px, 100%); max-height: 80vh; overflow-y: auto; padding: 20px;
+  border: 1px solid var(--line-strong); border-radius: 14px;
+  background: var(--paper); box-shadow: var(--shadow);
+}
+.dc-dialog-title { margin: 0 0 8px; font-family: var(--serif); font-size: 1.05rem; }
+.dc-dialog-message { margin: 0 0 14px; font-size: 0.9rem; color: var(--ink); white-space: pre-line; }
+.dc-dialog-fields { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; }
+.dc-dialog-field { display: flex; flex-direction: column; gap: 4px; font-size: 0.82rem; color: var(--muted); }
+.dc-dialog-input {
+  min-height: 44px; padding: 0 12px; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--card); color: var(--ink); font: inherit;
+}
+.dc-dialog-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dc-dialog-input[aria-invalid="true"] { border-color: var(--accent); }
+.dc-dialog-tools { display: flex; justify-content: flex-end; gap: 8px; }

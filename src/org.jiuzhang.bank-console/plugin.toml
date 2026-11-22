@@ -1,0 +1,44 @@
+schema_version = "1.0"
+id = "org.jiuzhang.bank-console"
+name = "题库字典"
+version = "1.0.0"
+api_version = "1.0"
+kind = "tool"
+description = "题库字典控制台：学校、教材、知识点与考向的增删改查画布，数据全部来自活跃题库引擎。"
+author = "九章算子"
+license = "Apache-2.0"
+min_host_version = "1.2.1"
+slots = ["stage.center"]
+capabilities = ["bank.dict"]
+permissions = ["questions:read", "questions:write"]
+show_in_sidebar = false
+
+[entry]
+frontend = "dist/index.html"
+
+[backend]
+module = "backend"
+factory = "create"
+api_version = "1.0"
+
+[stage]
+region = "center"
+mode = "takeover"
+title = "题库字典"
+priority = 30
+singleton = true
+
+[bus]
+subscribe = []
+publish = []
+
+[contributes]
+
+[[contributes.dict_panels]]
+key = "bank"
+title = "题库字典"
+capability = "bank.dict"
+catalog_url = "/api/bank/engine/dict/catalog"
+page_url = "/bank-console"
+globals_url = "/api/bank/engine/meta"
+versions_url = "/api/bank/engine/textbook-versions"
