@@ -161,7 +161,7 @@ def download_gguf(seat: str, name: str, size: int, digest: str,
     raise VlmWeightsError("权重下载全败（%s）：%s" % (name, last_error))
 
 
-def prefetch(seat: str, set_state: Callable[..., None]) -> bool:
+def warm_cache(seat: str, set_state: Callable[..., None]) -> bool:
     """本座 GGUF 预取并入安装点击：三源测速选路，两件逐一校验。"""
     spec = _spec(seat)
     set_state(step="预取权重",

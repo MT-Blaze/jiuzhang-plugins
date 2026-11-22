@@ -368,7 +368,7 @@ def _install(seat: str) -> None:
         if not check["ok"]:
             raise VlmSetupError(check["message"])
         engine_label = ENGINE_LABELS.get(check["engine"], check["engine"])
-        if vlm_weights.prefetch(seat, lambda **fields: _set(seat, **fields)):
+        if vlm_weights.warm_cache(seat, lambda **fields: _set(seat, **fields)):
             _set(seat, state="done", step="完成",
                  message="%s 已就绪（mineru-llama-cpp %s，%s 发动机），GGUF 权重已预取。" % (
                      label, check["version"], engine_label))

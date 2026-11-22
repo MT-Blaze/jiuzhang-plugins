@@ -337,7 +337,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
                       + (f"（最后状态：{state}）" if state else ""))
         outcomes[offset + i] = {"ok": False, "detail": detail}
 
-    def fetch(i: int) -> dict[str, Any]:
+    def load_page(i: int) -> dict[str, Any]:
         url = zip_urls[i]
         if not url:
             return {"ok": False, "detail": "MinerU 没有返回结果包地址"}
@@ -354,7 +354,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
 
     if zip_urls:
         with concurrent.futures.ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
-            futures = {pool.submit(fetch, i): i for i in zip_urls}
+            futures = {pool.submit(load_page, i): i for i in zip_urls}
             for future in concurrent.futures.as_completed(futures):
                 i = futures[future]
                 outcomes[offset + i] = future.result()
