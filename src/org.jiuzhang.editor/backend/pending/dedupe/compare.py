@@ -26,7 +26,7 @@ from typing import Any
 
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk import backends as backend_client
-from jzo_plugin_sdk.dedupe_ext import EXT_IMAGES_KEY, extensions_to_object
+from jzo_plugin_sdk.dedupe_ext import extension_entry
 from jzo_plugin_sdk.documents import answer_from_storage
 from jzo_plugin_sdk.errors import BankError
 from jzo_plugin_sdk import dedupe as bank_dedupe
@@ -87,8 +87,8 @@ def _upload_asset_path(uri: str) -> Path | None:
 
 def _bank_image_hashes(extensions_raw: Any) -> list[str]:
     """主库题的配图内容哈希。文件不在了就用「缺失」占位——它与任何一张图都不相等。"""
-    entry = extensions_to_object(extensions_raw).get(EXT_IMAGES_KEY)
-    images = entry.get("images") if isinstance(entry, dict) else None
+    entry = extension_entry(extensions_raw, "images")
+    images = entry.get("images") if entry else None
     if not isinstance(images, list):
         return []
     hashes: list[str] = []
