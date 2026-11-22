@@ -25,7 +25,7 @@ from fastapi import HTTPException
 from tests._bootstrap import OPERATOR_ROOT, PLUGIN_ROOT, PLUGIN_SOURCE_DIR, SCHEMA  # noqa: E402
 
 ROOT = OPERATOR_ROOT
-from backend.bank_engine import builder, dao_console, service  # noqa: E402
+from backend.bank_engine import builder, dao_console, seeding, service  # noqa: E402
 from backend.bank_engine.models import (  # noqa: E402
     ExamType,
     Grade,
@@ -67,8 +67,8 @@ class ConsoleServiceTest(unittest.TestCase):
 
     def test_list_subjects_matches_seed_and_dataclass(self) -> None:
         items, total = service.console_list("dict_subjects", db_path=self.db_path)
-        self.assertEqual(total, 15)
-        self.assertEqual(len(items), 15)
+        self.assertEqual(total, seeding.EXPECTED_COUNTS["dict_subjects"])
+        self.assertEqual(len(items), seeding.EXPECTED_COUNTS["dict_subjects"])
         self.assertTrue(all(isinstance(item, Subject) for item in items))
 
     def test_list_schools_and_regions_dataclass(self) -> None:

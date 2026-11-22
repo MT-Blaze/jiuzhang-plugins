@@ -36,7 +36,9 @@ from backend.bank_engine.models import (  # noqa: E402
 CONSOLE_DIR = ROOT / "static" / "js" / "dict_console"
 
 DICT_TABLES = {
-    "dict_question_types": (QuestionType, 3),
+    "dict_question_types": (
+        QuestionType, seeding.EXPECTED_COUNTS["dict_question_types"]
+    ),
     "dict_difficulties": (Difficulty, 5),
     "dict_question_qualities": (Quality, 3),
     "dim_textbook_versions": (
@@ -140,8 +142,8 @@ class WritableDictSpecTest(unittest.TestCase):
         items, total = service.console_list(
             "dict_question_types", keyword="choice", db_path=self.db_path
         )
-        self.assertEqual(total, 1)
-        self.assertEqual(items[0].code, "choice")
+        self.assertEqual(total, 3)
+        self.assertIn("choice", {item.code for item in items})
 
     def test_global_subject_filter_on_versions(self) -> None:
         items, total = service.console_list(

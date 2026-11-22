@@ -1,0 +1,234 @@
+"""v2 题库查重：全库分组与收敛合并（算法与底座中转站共用 SDK 的同一把尺子）。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from jzo_plugin_sdk.dedupe import (
+    append_solution,
+    fingerprint,
+    normalize_text,
+    normalized_options,
+)
+from jzo_plugin_sdk.errors import BankConflict, BankNotFound
+
+from . import compat_ext
+from .compat_store import _document, _session, connect, delete_question, get_question, replace_document
+
+MAX_GROUPS = 200
+MAX_GROUP_SIZE = 20
+MAX_COPIES = 20
+EXT_IMAGES_KEY = compat_ext.EXT_IMAGES_KEY
+
+
+class MergeRejected(BankConflict):
+    pass
+
+
+def _mark(document: dict[str, Any]) -> str:
+    extensions = dict(document.get("extensions") or {})
+    if document.get("images"):
+        extensions[EXT_IMAGES_KEY] = {"images": document["images"]}
+    return fingerprint(document.get("type"), document.get("stem"),
+                       document.get("options"), extensions)
+
+
+def _diff_fields(documents: list[dict[str, Any]]) -> list[str]:
+    def values(key: str) -> set[str]:
+        collected: set[str] = set()
+        for item in documents:
+            value = item.get(key)
+            if key == "topic_ids":
+                value = ",".join(sorted((item.get("taxonomy") or {}).get("topic_ids") or []))
+            elif key == "source":
+                value = str((item.get("source") or {}).get("paper_title") or "")
+            elif key == "extensions":
+                value = ",".join(sorted(item.get("extensions") or {}))
+            collected.add(normalize_text(value) if key == "solution" else str(value or ""))
+        return collected
+
+    fields: dict[str, set[str]] = {}
+    for key in ("answer", "solution", "difficulty", "grade", "topic_ids", "source", "extensions"):
+        fields[key] = values(key)
+    return sorted(key for key, seen in fields.items() if len(seen) > 1)
+
+
+def duplicate_groups() -> dict[str, Any]:
+    with _session() as conn:
+        rows = conn.execute(
+            "SELECT * FROM questions WHERE deleted_at IS NULL ORDER BY id"
+        ).fetchall()
+        from .compat_doc import assemble
+
+        documents = assemble(conn, rows)
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for document in documents:
+        buckets.setdefault(_mark(document), []).append(document)
+    grouped = sorted(
+        (mark for mark, items in buckets.items() if len(items) >= 2),
+        key=lambda mark: (-len(buckets[mark]), buckets[mark][0]["id"]),
+    )
+    picked = grouped[:MAX_GROUPS]
+    groups = []
+    for mark in picked:
+        members = buckets[mark][:MAX_GROUP_SIZE]
+        groups.append({
+            "fingerprint": mark,
+            "count": len(buckets[mark]),
+            "type": members[0]["type"],
+            "ids": [item["id"] for item in members],
+            "differing_fields": _diff_fields(members),
+            "documents": members,
+        })
+    return {
+        "scanned": len(documents),
+        "group_count": len(grouped),
+        "redundant": sum(len(items) - 1 for items in buckets.values() if len(items) >= 2),
+        "truncated": max(0, len(grouped) - MAX_GROUPS),
+        "groups": groups,
+    }
+
+
+def _question_id(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.startswith("q_") or len(value) > 80:
+        raise MergeRejected(f"{label} {value!r} 不是合法题目 ID")
+    return value
+
+
+def _source_entries(document: dict[str, Any]) -> list[dict[str, Any]]:
+    primary = document.get("source")
+    entries = [primary] if isinstance(primary, dict) and primary.get("paper_title") else []
+    return entries
+
+
+def _merge_sources(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for document in documents:
+        for item in _source_entries(document):
+            slot = (str(item.get("paper_title")), str(item.get("question_no") or ""))
+            if slot in seen:
+                continue
+            seen.add(slot)
+            merged.append(item)
+    return merged
+
+
+def _merge_extensions(documents: list[dict[str, Any]]) -> tuple[dict[str, Any], list[str], list[str]]:
+    merged = dict(documents[0].get("extensions") or {})
+    taken: list[str] = []
+    conflicts: list[str] = []
+    for document in documents[1:]:
+        for key, value in (document.get("extensions") or {}).items():
+            if key == EXT_IMAGES_KEY:
+                continue
+            if key not in merged:
+                merged[key] = value
+                taken.append(key)
+            elif merged[key] != value:
+                conflicts.append(key)
+    images: list[dict[str, Any]] = list(documents[0].get("images") or [])
+    seen = {str(item.get("uri") or "") for item in images}
+    added = False
+    for document in documents[1:]:
+        for item in document.get("images") or []:
+            if str(item.get("uri") or "") in seen:
+                continue
+            seen.add(str(item.get("uri") or ""))
+            images.append(item)
+            added = True
+    if images and added:
+        merged[EXT_IMAGES_KEY] = {"images": images}
+        if EXT_IMAGES_KEY not in taken:
+            taken.append(EXT_IMAGES_KEY)
+    return merged, taken, conflicts
+
+
+def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
+    primary = _question_id(primary_id, "保留项")
+    if not isinstance(copy_ids, (list, tuple)):
+        raise MergeRejected("副本列表必须是题目 ID 数组")
+    if not copy_ids:
+        raise MergeRejected("副本列表为空：合并至少要有一条被吸收的题")
+    copies: list[str] = []
+    for item in copy_ids:
+        value = _question_id(item, "副本")
+        if value == primary:
+            raise MergeRejected(f"保留项 {primary} 不能同时出现在副本列表里")
+        if value in copies:
+            raise MergeRejected(f"副本 {value} 重复出现")
+        copies.append(value)
+    if len(copies) > MAX_COPIES:
+        raise MergeRejected(f"一次最多合并 {MAX_COPIES} 条副本")
+
+    try:
+        documents = [get_question(primary)] + [get_question(item) for item in copies]
+    except BankNotFound as exc:
+        raise BankNotFound(str(exc)) from exc
+
+    base_mark = _mark(documents[0])
+    mismatch = [item["id"] for item in documents[1:] if _mark(item) != base_mark]
+    merged_ext, taken, conflicts = _merge_extensions(documents)
+
+    solution = str(documents[0].get("solution") or "")
+    used = {normalize_text(solution)} - {""}
+    appended: list[str] = []
+    for document in documents[1:]:
+        text = str(document.get("solution") or "")
+        mark = normalize_text(text)
+        if not mark or mark in used:
+            continue
+        used.add(mark)
+        appended.append(document["id"])
+        solution = append_solution(solution, text, len(appended))
+
+    taxonomy = dict(documents[0].get("taxonomy") or {})
+    topic_ids: list[str] = []
+    for document in documents:
+        for item in (document.get("taxonomy") or {}).get("topic_ids") or []:
+            if item not in topic_ids:
+                topic_ids.append(item)
+    if topic_ids:
+        taxonomy["topic_ids"] = topic_ids
+
+    merged = dict(documents[0])
+    merged["extensions"] = merged_ext
+    if solution:
+        merged["solution"] = solution
+    else:
+        merged.pop("solution", None)
+    if taxonomy:
+        merged["taxonomy"] = taxonomy
+    sources = _merge_sources(documents)
+    with _session() as conn:
+        before = int(conn.execute(
+            "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
+        ).fetchone()[0])
+    replaced = replace_document(primary, merged, sources=sources)
+    for item in copies:
+        delete_question(item)
+    with _session() as conn:
+        after = int(conn.execute(
+            "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
+        ).fetchone()[0])
+        leftover = conn.execute(
+            "SELECT COUNT(*) FROM questions WHERE id IN (" + ",".join("?" for _ in copies)
+            + ") AND deleted_at IS NULL", copies,
+        ).fetchone()[0]
+        foreign = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if leftover or foreign or after != before - len(copies):
+        raise MergeRejected("合并核对未通过：副本未摘净或题数不符")
+    return {
+        "primary_id": primary,
+        "merged": copies,
+        "same_fingerprint": not mismatch,
+        "fingerprint_mismatch": mismatch,
+        "moved": {"topics": sorted(topic_ids),
+                  "sources": [str(item.get("paper_title")) for item in sources],
+                  "extensions": sorted(set(taken)),
+                  "conflict_extensions": sorted(set(conflicts))},
+        "solution_appended_from": appended,
+        "questions_before": before,
+        "questions_after": after,
+        "primary": replaced,
+    }

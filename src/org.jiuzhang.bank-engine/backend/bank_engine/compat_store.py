@@ -1,0 +1,315 @@
+"""v2 题库对旧 ``bank.*`` 契约的读写兼容层。
+
+旧插件与中转站只认 ``question_contract`` 文档：这里负责
+「文档 → 准备对象 → v2 单表分步落库」以及反向装配（``compat_doc``）。
+写入时把契约答案/来源/分类快照按命名空间存进 ``question_extensions``，
+原生从表同步建立，读理由 ``compat_doc`` 优先回放快照、缺了再从表现场还原。
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import contextmanager
+from typing import Any, Iterable, Iterator
+
+from jzo_plugin_sdk import documents as sdk_docs
+from jzo_plugin_sdk import questions as sdk_questions
+from jzo_plugin_sdk.errors import BankConflict, BankNotFound
+
+from . import compat_doc, compat_ext, dao_base, entry, writer
+from .writer import EntryRejected
+
+MAX_BASKET = 200
+TOPIC_ID_RE = r"^tp_[a-z0-9]+$"
+
+
+def connect() -> sqlite3.Connection:
+    return dao_base.connect()
+
+
+@contextmanager
+def _session() -> Iterator[sqlite3.Connection]:
+    conn = connect()
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _clean(value: Any, limit: int) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def _status(value: Any) -> str:
+    text = str(value or "published")
+    return text if text in ("draft", "published", "archived") else "published"
+
+
+def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
+    taxonomy = document.get("taxonomy")
+    codes = [item for item in ((taxonomy or {}).get("topic_ids") or []) if isinstance(item, str)]
+    if codes:
+        row = conn.execute(
+            "SELECT subject_id FROM dim_exam_directions WHERE code = ? LIMIT 1", (codes[0],)
+        ).fetchone()
+        if row is not None:
+            subject = conn.execute(
+                "SELECT code FROM dict_subjects WHERE id = ?", (int(row[0]),)
+            ).fetchone()
+            if subject is not None:
+                return str(subject[0])
+    return "unspecified"
+
+
+def _prepare(conn: sqlite3.Connection, document: dict[str, Any]) -> Any:
+    """契约文档 → ``NewQuestion``；学科缺省按首个考向推断，再退「未分学科」。"""
+    payload = dict(document)
+    payload["subject_code"] = _clean(document.get("subject_code"), 32) or _subject_code(
+        conn, document
+    )
+    try:
+        return entry.prepare_question(conn, payload, exact_type=True)
+    except EntryRejected as exc:
+        raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+
+
+def _meta_of(document: dict[str, Any], *, status: str, revision: int) -> dict[str, Any]:
+    meta = document.get("meta")
+    meta = meta if isinstance(meta, dict) else {}
+    return {
+        "status": status,
+        "revision": max(1, int(revision)),
+        "author": _clean(meta.get("author"), 80) or None,
+        "schema_version": _clean(document.get("schema_version"), 32) or None,
+        "created_at": _clean(meta.get("created_at"), 40) or None,
+    }
+
+
+def _store_snapshots(
+    conn: sqlite3.Connection,
+    question_id: str,
+    document: dict[str, Any],
+    sources: list[dict[str, Any]] | None,
+    *,
+    preserve_sources: bool = False,
+) -> None:
+    """写扩展快照：调用方扩展 + 答案/主来源/额外来源/分类；缺的命名空间直接清空。"""
+    extensions = dict(document.get("extensions") or {})
+    grade = _clean(document.get("grade"), 20)
+    source = document.get("source")
+    if not grade and isinstance(source, dict):
+        grade = _clean(source.get("grade"), 20)
+    if grade and not isinstance(extensions.get(compat_ext.EXT_GRADE_KEY), dict):
+        extensions[compat_ext.EXT_GRADE_KEY] = {"grade": grade}
+    compat_ext.replace_client_extensions(conn, question_id, extensions)
+    for namespace, value in (
+        (compat_ext.ANSWER_NS, document.get("answer")),
+        (compat_ext.SOURCE_NS, source),
+        (compat_ext.SOURCES_NS, sources),
+        (compat_ext.TAXONOMY_NS, document.get("taxonomy")),
+    ):
+        if namespace == compat_ext.SOURCES_NS and preserve_sources:
+            continue
+        if value:
+            compat_ext.replace_namespace(conn, question_id, namespace, value)
+        else:
+            compat_ext.drop_namespace(conn, question_id, namespace)
+
+
+def _document(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
+    row = conn.execute(
+        "SELECT * FROM questions WHERE id = ? AND deleted_at IS NULL", (question_id,)
+    ).fetchone()
+    if row is None:
+        raise BankNotFound(f"题库中没有题目 {question_id}")
+    return compat_doc.assemble(conn, [row])[0]
+
+
+def create_question(document: Any, *, sources: Any = None) -> dict[str, Any]:
+    if not isinstance(document, dict):
+        raise sdk_questions.QuestionValidationError(["(root): 请求体必须是 JSON 对象"])
+    prepared = sdk_questions.prepare_new_question(document)
+    prepared = dict(sdk_docs.intake_document(prepared))
+    sdk_questions.validate_question(prepared)
+    extra_sources = sdk_docs.normalize_sources(sources)
+    meta = _meta_of(prepared, status="published", revision=1)
+    with _session() as conn:
+        question = _prepare(conn, prepared)
+        try:
+            created = writer.create_question(
+                conn, question, question_id=prepared["id"], **meta
+            )
+        except EntryRejected as exc:
+            raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+        _store_snapshots(conn, created.id, prepared, extra_sources)
+        conn.commit()
+        return _document(conn, created.id)
+
+
+def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dict[str, Any]:
+    if not isinstance(patch, dict):
+        raise sdk_questions.QuestionValidationError(["(root): 请求体必须是 JSON 对象"])
+    extra_sources = sdk_docs.normalize_sources(sources)
+    remount_sources = sources is not None or "source" in patch
+    with _session() as conn:
+        current = _document(conn, question_id)
+        document = dict(current)
+        for key in ("stem", "options", "answer", "solution", "type", "difficulty", "grade",
+                    "taxonomy", "tags", "source", "images"):
+            if key not in patch:
+                continue
+            if key == "source" and patch[key] is None:
+                document.pop(key, None)
+                continue
+            document[key] = patch[key]
+        answer = document.get("answer")
+        if isinstance(answer, dict) and answer.get("kind") == "choice" \
+                and document.get("type") not in compat_doc.CHOICE_TYPES:
+            letters = ",".join(item for item in (answer.get("choice_keys") or [])
+                               if isinstance(item, str))
+            body = letters or str(answer.get("final") or "")
+            if body:
+                document["answer"] = {"kind": "text", "content": body, "final": body[:2000]}
+            else:
+                document.pop("answer", None)
+        document = dict(sdk_docs.intake_document(document, baseline=current))
+        sdk_questions.validate_question(document)
+
+        clear = patch.get("clear_flags")
+        clear = [clear] if isinstance(clear, str) else list(clear or [])
+        unknown = [item for item in clear if item not in compat_ext.REVIEW_FLAGS]
+        if unknown:
+            raise sdk_questions.QuestionValidationError(
+                [f"clear_flags: 未知审核标记 {', '.join(map(repr, unknown))}"]
+            )
+        extensions = dict(current.get("extensions") or {})
+        entry_flags = extensions.get(compat_ext.EXT_MIGRATION_KEY)
+        if isinstance(entry_flags, dict):
+            remaining = [item for item in (entry_flags.get("flags") or [])
+                         if item not in set(clear)]
+            if remaining:
+                extensions[compat_ext.EXT_MIGRATION_KEY] = {**entry_flags, "flags": remaining}
+            else:
+                extensions.pop(compat_ext.EXT_MIGRATION_KEY, None)
+        grade = _clean(document.pop("grade", None), 20)
+        if grade:
+            extensions[compat_ext.EXT_GRADE_KEY] = {"grade": grade}
+        document["extensions"] = extensions
+        document["meta"] = {
+            **current["meta"],
+            "updated_at": sdk_questions.now_iso(),
+            "revision": int(current["meta"].get("revision") or 1) + 1,
+        }
+
+        question = _prepare(conn, document)
+        try:
+            writer.replace_question(
+                conn, question_id, question,
+                status=_status(current["meta"].get("status")),
+                revision=int(document["meta"]["revision"]),
+                author=_clean(current["meta"].get("author"), 80) or None,
+                schema_version=_clean(document.get("schema_version"), 32) or None,
+            )
+        except EntryRejected as exc:
+            raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+        _store_snapshots(conn, question_id, document, extra_sources,
+                         preserve_sources=not remount_sources)
+        conn.commit()
+        return _document(conn, question_id)
+
+
+def delete_question(question_id: str) -> dict[str, Any]:
+    """软删：留墓碑行（ID 不复用），读路径一律过滤 ``deleted_at``。"""
+    with _session() as conn:
+        cursor = conn.execute(
+            "UPDATE questions SET deleted_at = ?, updated_at = ? "
+            "WHERE id = ? AND deleted_at IS NULL",
+            (sdk_questions.now_iso(), sdk_questions.now_iso(), question_id),
+        )
+        if cursor.rowcount == 0:
+            raise BankNotFound(f"题库中没有题目 {question_id}")
+        conn.commit()
+    return {"id": question_id, "deleted": True}
+
+
+def get_question(question_id: str) -> dict[str, Any]:
+    if not isinstance(question_id, str) or not question_id.startswith("q_"):
+        raise BankNotFound("题目 ID 非法")
+    with _session() as conn:
+        return _document(conn, question_id)
+
+
+def get_many(ids: Iterable[str]) -> list[dict[str, Any]]:
+    wanted = [item for item in ids if isinstance(item, str) and item.startswith("q_")][:MAX_BASKET]
+    if not wanted:
+        return []
+    found: dict[str, dict[str, Any]] = {}
+    with _session() as conn:
+        for part in dao_base.chunks(wanted):
+            clause = ",".join("?" for _ in part)
+            rows = conn.execute(
+                "SELECT * FROM questions WHERE id IN (" + clause + ") AND deleted_at IS NULL",
+                part,
+            ).fetchall()
+            for document in compat_doc.assemble(conn, rows):
+                found[document["id"]] = document
+    return [found[item] for item in wanted if item in found]
+
+
+def question_sources(question_id: str) -> dict[str, Any]:
+    with _session() as conn:
+        if conn.execute(
+            "SELECT 1 FROM questions WHERE id = ? AND deleted_at IS NULL", (question_id,)
+        ).fetchone() is None:
+            raise BankNotFound(f"题库中没有题目 {question_id}")
+        items = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCES_NS)
+        if not isinstance(items, list):
+            primary = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
+            items = [primary] if isinstance(primary, dict) and primary else []
+    result: list[dict[str, Any]] = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or not _clean(item.get("paper_title"), 160):
+            continue
+        result.append({
+            "source_id": str(item.get("source_id") or f"src_{question_id}_{index}"),
+            "paper_title": str(item.get("paper_title")),
+            "question_no": str(item.get("question_no") or ""),
+            "grade": str(item.get("grade") or ""),
+            **{key: item[key] for key in ("year", "exam_type", "school", "region")
+               if item.get(key) not in (None, "")},
+        })
+    return {"question_id": question_id, "items": result}
+
+
+def replace_document(
+    question_id: str, document: dict[str, Any], *,
+    sources: list[dict[str, Any]] | None = None,
+    preserve_sources: bool = True,
+) -> dict[str, Any]:
+    """内部整文档覆盖（查重合并用）：调用方负责已合并好内容与分类。"""
+    with _session() as conn:
+        current = _document(conn, question_id)
+        document = dict(document)
+        document.setdefault("meta", {})
+        document["meta"] = {
+            **current["meta"],
+            "revision": int(current["meta"].get("revision") or 1) + 1,
+            "updated_at": sdk_questions.now_iso(),
+        }
+        sdk_questions.validate_question(document)
+        question = _prepare(conn, document)
+        try:
+            writer.replace_question(
+                conn, question_id, question,
+                status=_status(current["meta"].get("status")),
+                revision=int(document["meta"]["revision"]),
+                author=_clean(current["meta"].get("author"), 80) or None,
+                schema_version=_clean(document.get("schema_version"), 32) or None,
+            )
+        except EntryRejected as exc:
+            raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+        _store_snapshots(conn, question_id, document, sources,
+                         preserve_sources=preserve_sources)
+        conn.commit()
+        return _document(conn, question_id)

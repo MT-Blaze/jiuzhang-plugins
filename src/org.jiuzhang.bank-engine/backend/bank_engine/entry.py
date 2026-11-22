@@ -269,7 +269,7 @@ def _exam(
     )
 
 
-def prepare_question(conn: sqlite3.Connection, document: Any) -> NewQuestion:
+def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False) -> NewQuestion:
     if not isinstance(document, dict):
         raise EntryRejected("题目必须是对象")
     dictionaries = dao_dictionary.load_dictionaries(conn)
@@ -289,8 +289,11 @@ def prepare_question(conn: sqlite3.Connection, document: Any) -> NewQuestion:
         name=_text(document.get("grade"), 20),
         code=_text(document.get("grade_code"), 16),
     )
-    question_type = dao_dictionary.resolve_question_type(
-        dictionaries, _text(document.get("type"), 32)
+    type_text = _text(document.get("type"), 32)
+    question_type = (
+        dao_dictionary.resolve_question_type_exact(dictionaries, type_text)
+        if exact_type
+        else dao_dictionary.resolve_question_type(dictionaries, type_text)
     )
     if question_type is None:
         raise EntryRejected("题型不在字典里")
@@ -303,7 +306,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any) -> NewQuestion:
     if quality is None:
         raise EntryRejected("质量分档不在字典里")
 
-    is_choice = question_type.code == "choice"
+    is_choice = question_type.code in ("choice", "single_choice", "multiple_choice")
     options = _option_rows(document)
     answer_text, letters = _answer_text(document, is_choice)
     options = _mark_correct(options, letters)

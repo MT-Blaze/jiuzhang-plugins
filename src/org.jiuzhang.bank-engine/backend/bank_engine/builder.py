@@ -14,12 +14,14 @@ from datetime import datetime
 from pathlib import Path
 
 from . import (
+    legacy_textbook,
     migrate_legacy,
     migrate_v10,
     migrate_v11,
     migrate_v12,
     migrate_v13,
     migrate_v14,
+    migrate_v15,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -67,6 +69,9 @@ BASE_TABLES: tuple[str, ...] = (
     "solution_thought_map",
     "solution_method_map",
     "solution_competency_map",
+    "question_extensions",
+    "legacy_textbook_map",
+    "bank_meta",
 )
 CREATE_TABLE_RE = re.compile(
     r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE
@@ -132,7 +137,7 @@ def _backup_invalid(path: Path) -> Path | None:
 def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
-    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
         migrate_legacy.run(conn, version)
@@ -154,6 +159,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v13.upgrade(conn)
     if version < 14:
         migrate_v14.upgrade(conn)
+    if version < 15:
+        migrate_v15.upgrade(conn)
     return True
 
 
@@ -177,6 +184,7 @@ def _build_into(path: Path, schema: Path) -> dict[str, int]:
         with conn:
             counts = seeding.apply_seeds(conn)
             migrate_v7.backfill_sort_order(conn)
+            legacy_textbook.ensure_mapping(conn)
         validate_connection(conn, require_seeds=True)
     finally:
         conn.close()
@@ -197,10 +205,12 @@ def build_engine(
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.is_file() and not force:
         conn = sqlite3.connect(target, timeout=10.0)
+        conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             migrate(conn, version)
+            conn.commit()
             counts = validate_connection(conn, require_seeds=False)
         except (sqlite3.Error, EngineBuildError):
             conn.close()

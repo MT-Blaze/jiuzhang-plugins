@@ -315,7 +315,16 @@ CREATE TABLE questions (
     -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     -- [字段注释] 该记录最近一次更新的时间
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    -- [字段注释] 契约 2.0 的发布状态；v15 起每题一行，供审核与导出还原
+    status           TEXT NOT NULL DEFAULT 'published'
+                     CHECK (status IN ('draft', 'published', 'archived')),
+    -- [字段注释] 乐观锁修订号；每次覆盖写加一
+    revision         INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    -- [字段注释] 录入者署名，未填为空
+    author           TEXT,
+    -- [字段注释] 原始契约版本号，导出时原样带回
+    schema_version   TEXT
 );
 -- [功能注释] 选项从表：存选项标号、内容与正确标记，随题目级联清理
 CREATE TABLE question_options (
@@ -635,6 +644,37 @@ AFTER DELETE ON question_exams BEGIN
     WHERE question_id = old.question_id;
 END;
 
-PRAGMA user_version = 14;
+-- [功能注释] 题目的插件私有扩展：按反向域名命名空间 + 点分叶子键逐行落库，
+-- 字典/列表层层展开成行，不把复合结构塞进单个 JSON 文本列
+CREATE TABLE question_extensions (
+    question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    namespace   TEXT NOT NULL,
+    ext_key     TEXT NOT NULL,
+    ext_type    TEXT NOT NULL
+                CHECK (ext_type IN ('str', 'int', 'float', 'bool', 'null', 'dict', 'list')),
+    ext_value   TEXT,
+    PRIMARY KEY (question_id, namespace, ext_key)
+);
+
+CREATE INDEX ix_question_extensions_ns_key
+    ON question_extensions (namespace, ext_key);
+
+-- [功能注释] 旧大纲教材 ID（tb_xxxxxxxx）→ v2 教材主键的最小映射；
+-- 三个入口（教材清单 / 大纲树 / 工作区偏好）共用这一份对照
+CREATE TABLE legacy_textbook_map (
+    legacy_id   TEXT PRIMARY KEY,
+    textbook_id INTEGER NOT NULL
+                REFERENCES dim_textbooks(id) ON DELETE CASCADE,
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    UNIQUE (textbook_id)
+);
+
+-- [功能注释] 题库导入的元信息（来源包名、导入时间等），键值均为文本
+CREATE TABLE bank_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+PRAGMA user_version = 15;
 
 COMMIT;

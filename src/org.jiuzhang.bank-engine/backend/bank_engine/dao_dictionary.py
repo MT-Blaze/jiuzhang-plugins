@@ -150,6 +150,10 @@ def resolve_question_type(dictionaries: Dictionaries, value: str) -> QuestionTyp
     return _find(dictionaries.question_types, code, "code")
 
 
+def resolve_question_type_exact(dictionaries: Dictionaries, value: str) -> QuestionType | None:
+    return _find(dictionaries.question_types, str(value or ""), "code")
+
+
 def resolve_difficulty(dictionaries: Dictionaries, value: str) -> Difficulty | None:
     return _find(dictionaries.difficulties, str(value or "L1"), "code")
 
@@ -201,5 +205,6 @@ __all__ = [
     "resolve_grade",
     "resolve_quality",
     "resolve_question_type",
+    "resolve_question_type_exact",
     "resolve_subject",
 ]

@@ -28,6 +28,7 @@ SUBJECT_ROWS: tuple[tuple[int, str, str], ...] = (
     (13, "music", "音乐"),
     (14, "art", "美术"),
     (15, "labor", "劳动"),
+    (99, "unspecified", "未分学科"),
 )
 
 # id / code / name / sort_order / stage
@@ -51,6 +52,12 @@ QUESTION_TYPE_ROWS: tuple[tuple[int, str, str, int], ...] = (
     (1, "choice", "选择题", 1),
     (2, "fill_blank", "填空题", 2),
     (3, "solution", "解答题", 3),
+    # 契约 2.0 的六型在存储层逐型落座：单选/多选不再共用一个 choice，
+    # proof / unknown 也如实存储，避免录题端把证明题折成解答题。
+    (4, "single_choice", "单选题", 4),
+    (5, "multiple_choice", "多选题", 5),
+    (6, "proof", "证明题", 6),
+    (7, "unknown", "未知题型", 7),
 )
 
 SUBJECT_MATH_ID = 2

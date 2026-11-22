@@ -1,0 +1,274 @@
+"""v2 兼容层的列表筛选、随机取题与导入导出。
+
+筛选只做单表/EXISTS，跨表（考向→章节→教材、字典 code→id）在 Python 层解析；
+导入整批一个事务，任一道不过就整体回滚。
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Iterable
+
+from jzo_plugin_sdk import documents as sdk_docs
+from jzo_plugin_sdk.errors import BankConflict, BankImportError, BankNotFound
+
+from . import compat_doc, compat_ext, dao_base, writer
+from .compat_store import _clean, _prepare, _session, _status, _store_snapshots
+
+MAX_PAGE_SIZE = 200
+MAX_SEARCH = 100
+TOPIC_ID_RE = r"^tp_[a-z0-9]+$"
+
+
+# ------------------------------------------------------------------ 列表筛选
+
+def _like(value: str) -> str:
+    return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _direction_scope(
+    conn: sqlite3.Connection, *, topic: str, chapter: str, textbook: str
+) -> list[int] | None:
+    """把考向/章节/教材名解析成考向 id 集合；都没给返回 None。"""
+    if not (topic or chapter or textbook):
+        return None
+    if topic:
+        if not re.fullmatch(TOPIC_ID_RE, topic):
+            raise BankConflict("考向节点 ID 非法")
+        row = conn.execute(
+            "SELECT id FROM dim_exam_directions WHERE code = ?", (topic,)
+        ).fetchone()
+        if row is None:
+            raise BankNotFound(f"大纲里没有节点 {topic}")
+        return [int(row[0])]
+    chapter_ids: set[int] = set()
+    if chapter:
+        rows = conn.execute(
+            "SELECT id FROM dim_textbook_chapters WHERE name = ?", (chapter,)
+        ).fetchall()
+        chapter_ids = {int(row[0]) for row in rows}
+        if not chapter_ids:
+            return []
+    direction_sql = "SELECT id, chapter_id FROM dim_exam_directions"
+    result: list[int] = []
+    allowed_books: set[int] | None = None
+    if textbook:
+        allowed_books = {
+            int(row[0]) for row in conn.execute(
+                "SELECT id FROM dim_textbooks WHERE name = ?", (textbook,)
+            )
+        }
+        if not allowed_books:
+            return []
+    chapters = {
+        int(row[0]): int(row[1])
+        for row in conn.execute("SELECT id, textbook_id FROM dim_textbook_chapters")
+    }
+    for row in conn.execute(direction_sql):
+        chapter_id = row[1]
+        if chapter_id is None:
+            continue
+        chapter_id = int(chapter_id)
+        if chapter_ids and chapter_id not in chapter_ids:
+            continue
+        if allowed_books is not None and chapters.get(chapter_id) not in allowed_books:
+            continue
+        result.append(int(row[0]))
+    return result
+
+
+def _build_where(
+    conn: sqlite3.Connection,
+    *,
+    grade: str,
+    difficulty: str,
+    question_type: str,
+    chapter: str,
+    textbook: str,
+    topic: str,
+    search: str,
+    flag: str,
+) -> tuple[list[str], list[Any]]:
+    where = ["q.deleted_at IS NULL"]
+    params: list[Any] = []
+    if difficulty and difficulty != "全部":
+        row = conn.execute(
+            "SELECT id FROM dict_difficulties WHERE code = ?", (difficulty[:8],)
+        ).fetchone()
+        where.append("q.difficulty_id = ?")
+        params.append(int(row[0]) if row else -1)
+    if question_type and question_type != "全部":
+        row = conn.execute(
+            "SELECT id FROM dict_question_types WHERE code = ?", (question_type[:32],)
+        ).fetchone()
+        where.append("q.question_type_id = ?")
+        params.append(int(row[0]) if row else -1)
+    if grade and grade != "全部":
+        where.append(
+            "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+            " AND e.namespace = ? AND e.ext_key = 'grade' AND e.ext_value = ?)"
+        )
+        params.extend([compat_ext.EXT_GRADE_KEY, grade[:20]])
+    scope = _direction_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
+    if scope is not None:
+        if not scope:
+            where.append("0")
+        else:
+            marks = ",".join("?" for _ in scope)
+            where.append(
+                "EXISTS (SELECT 1 FROM question_exam_map m WHERE m.question_id = q.id"
+                " AND m.exam_direction_id IN (" + marks + "))"
+            )
+            params.extend(scope)
+    term = _clean(search, MAX_SEARCH)
+    if term:
+        like = _like(term)
+        where.append(
+            "(q.stem LIKE ? ESCAPE '\\' OR q.id = ?"
+            " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+            " AND ((e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
+            " OR (e.namespace = ? AND e.ext_key = 'paper_title' AND e.ext_value LIKE ? ESCAPE '\\'))))"
+        )
+        params.extend([like, term, compat_ext.EXT_TAGS_KEY, like,
+                       compat_ext.SOURCE_NS, like])
+    if flag:
+        if flag == "any":
+            where.append(
+                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_key LIKE 'flags.%')"
+            )
+            params.append(compat_ext.EXT_MIGRATION_KEY)
+        elif flag in compat_ext.REVIEW_FLAGS:
+            where.append(
+                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_key LIKE 'flags.%' AND e.ext_value = ?)"
+            )
+            params.extend([compat_ext.EXT_MIGRATION_KEY, flag])
+        else:
+            raise BankConflict(
+                f"未知审核标记 {flag!r}，只认 any/{'/'.join(compat_ext.REVIEW_FLAGS)}")
+    return where, params
+
+
+def list_questions(
+    *,
+    grade: str = "",
+    difficulty: str = "",
+    question_type: str = "",
+    chapter: str = "",
+    textbook: str = "",
+    topic: str = "",
+    search: str = "",
+    flag: str = "",
+    page: int = 1,
+    page_size: int = 20,
+) -> tuple[list[dict[str, Any]], int]:
+    page = max(1, int(page))
+    page_size = max(1, min(int(page_size), MAX_PAGE_SIZE))
+    with _session() as conn:
+        where, params = _build_where(
+            conn, grade=grade, difficulty=difficulty, question_type=question_type,
+            chapter=chapter, textbook=textbook, topic=topic, search=search, flag=flag,
+        )
+        clause = " WHERE " + " AND ".join(where)
+        total = int(conn.execute(
+            "SELECT COUNT(*) FROM questions q" + clause, params
+        ).fetchone()[0])
+        rows = conn.execute(
+            "SELECT q.* FROM questions q" + clause + " ORDER BY q.id LIMIT ? OFFSET ?",
+            [*params, page_size, (page - 1) * page_size],
+        ).fetchall()
+        return compat_doc.assemble(conn, rows), total
+
+
+def random_question(**filters: Any) -> dict[str, Any] | None:
+    with _session() as conn:
+        where, params = _build_where(
+            conn,
+            grade=filters.get("grade", ""), difficulty=filters.get("difficulty", ""),
+            question_type=filters.get("question_type", ""), chapter=filters.get("chapter", ""),
+            textbook=filters.get("textbook", ""), topic=filters.get("topic", ""),
+            search=filters.get("search", ""), flag="",
+        )
+        row = conn.execute(
+            "SELECT q.* FROM questions q WHERE " + " AND ".join(where) + " ORDER BY RANDOM() LIMIT 1",
+            params,
+        ).fetchone()
+        return compat_doc.assemble(conn, [row])[0] if row is not None else None
+
+
+def export_documents() -> list[dict[str, Any]]:
+    documents: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        items, total = list_questions(page=page, page_size=MAX_PAGE_SIZE)
+        documents.extend(items)
+        if not items or len(documents) >= total:
+            return documents
+        page += 1
+
+
+def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[str, Any]:
+    prepared, errors = sdk_docs.prepare_import_documents(documents)
+    if errors:
+        from jzo_plugin_sdk.errors import BankImportError
+
+        raise BankImportError(errors)
+    with _session() as conn:
+        known = {
+            str(row[0]) for row in conn.execute("SELECT code FROM dim_exam_directions")
+        }
+        existing = {
+            str(row[0]) for row in conn.execute("SELECT id FROM questions")
+        }
+        todo: list[dict[str, Any]] = []
+        skipped = 0
+        dropped = 0
+        for document in prepared:
+            if mode == "skip" and document["id"] in existing:
+                skipped += 1
+                continue
+            taxonomy = document.get("taxonomy")
+            if isinstance(taxonomy, dict):
+                wanted = [item for item in (taxonomy.get("topic_ids") or [])
+                          if isinstance(item, str)]
+                allowed = [item for item in wanted if item in known]
+                dropped += len(wanted) - len(allowed)
+                if len(allowed) != len(wanted):
+                    document = {**document, "taxonomy": {**taxonomy, "topic_ids": allowed}}
+            todo.append(document)
+        try:
+            conn.execute("BEGIN")
+            for document in todo:
+                question = _prepare(conn, document)
+                raw_meta = document.get("meta")
+                raw_meta = raw_meta if isinstance(raw_meta, dict) else {}
+                meta = {
+                    "status": _status(raw_meta.get("status")),
+                    "revision": int(raw_meta.get("revision") or 1),
+                    "author": _clean(raw_meta.get("author"), 80) or None,
+                    "schema_version": _clean(document.get("schema_version"), 32) or None,
+                }
+                if document["id"] in existing:
+                    writer.replace_question(
+                        conn, document["id"], question, **meta,
+                        manage_transaction=False,
+                    )
+                else:
+                    writer.create_question(
+                        conn, question, question_id=document["id"], **meta,
+                        created_at=_clean(raw_meta.get("created_at"), 40) or None,
+                        manage_transaction=False,
+                    )
+                existing.add(document["id"])
+                _store_snapshots(conn, document["id"], document, None)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return {
+        "imported": len(todo),
+        "skipped": skipped,
+        "dropped_topics": dropped,
+        "total": len(prepared),
+    }

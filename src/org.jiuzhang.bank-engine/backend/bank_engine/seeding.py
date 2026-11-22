@@ -54,9 +54,9 @@ ALL_VERSION_ROWS = SNAPSHOT_VERSION_ROWS
 ALL_BOOK_ROWS = SNAPSHOT_BOOK_ROWS
 
 EXPECTED_COUNTS: dict[str, int] = {
-    "dict_subjects": 15,
+    "dict_subjects": len(SUBJECT_ROWS),
     "dict_grades": 12,
-    "dict_question_types": 3,
+    "dict_question_types": len(QUESTION_TYPE_ROWS),
     "dict_difficulties": 5,
     "dict_question_qualities": 3,
     "dict_exam_types": 8,

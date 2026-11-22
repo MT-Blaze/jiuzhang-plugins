@@ -492,11 +492,14 @@ class EngineSourceHygieneTest(unittest.TestCase):
         }
         self.assertEqual(oversized, {})
 
-    def test_schema_is_the_38_table_contract(self) -> None:
+    def test_schema_is_the_41_table_contract(self) -> None:
         body = SCHEMA.read_text(encoding="utf-8")
-        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 38)
-        self.assertEqual(len(builder.BASE_TABLES), 38)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 14)
+        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 41)
+        self.assertEqual(len(builder.BASE_TABLES), 41)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 15)
+        self.assertIn("question_extensions", body)
+        self.assertIn("legacy_textbook_map", body)
+        self.assertIn("bank_meta", body)
         self.assertIn("dim_textbook_versions", body)
         self.assertNotIn("dim_sources", body)
         self.assertIn("tikz_code", body)

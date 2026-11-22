@@ -321,16 +321,30 @@ def _insert_exam(conn: sqlite3.Connection, question_id: str, exam: NewExam | Non
     )
 
 
-def create_question(conn: sqlite3.Connection, question: NewQuestion) -> CreatedQuestion:
+def create_question(
+    conn: sqlite3.Connection,
+    question: NewQuestion,
+    *,
+    question_id: str | None = None,
+    status: str = "published",
+    revision: int = 1,
+    author: str | None = None,
+    schema_version: str | None = None,
+    created_at: str | None = None,
+    manage_transaction: bool = True,
+) -> CreatedQuestion:
     """把一道题分步写进主表与五张从表 / 关系表；失败整题回滚。"""
     _validate(conn, question)
-    question_id = new_question_id()
+    question_id = question_id or new_question_id()
+    now = _now()
     try:
-        conn.execute("BEGIN")
+        if manage_transaction:
+            conn.execute("BEGIN")
         conn.execute(
             "INSERT INTO questions "
             "(id, stem, subject_id, question_type_id, difficulty_id, quality_id, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "status, revision, author, schema_version, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 question_id,
                 question.stem.strip(),
@@ -338,8 +352,12 @@ def create_question(conn: sqlite3.Connection, question: NewQuestion) -> CreatedQ
                 question.question_type_id,
                 question.difficulty_id,
                 question.quality_id,
-                _now(),
-                _now(),
+                status,
+                max(1, int(revision)),
+                author,
+                schema_version,
+                created_at or now,
+                now,
             ),
         )
         option_ids = _insert_options(conn, question_id, question)
@@ -347,11 +365,77 @@ def create_question(conn: sqlite3.Connection, question: NewQuestion) -> CreatedQ
         _insert_text_tables(conn, question_id, question)
         _insert_maps(conn, question_id, question)
         _insert_exam(conn, question_id, question.exam)
-        conn.commit()
+        if manage_transaction:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if manage_transaction:
+            conn.rollback()
         raise
     return CreatedQuestion(question_id)
+
+
+_CHILD_TABLES = (
+    "question_options",
+    "question_images",
+    "question_answers",
+    "question_remarks",
+    "question_solutions",
+    "question_supplements",
+    "question_exam_map",
+    "question_knowledge_map",
+    "question_exams",
+)
+
+
+def replace_question(
+    conn: sqlite3.Connection,
+    question_id: str,
+    question: NewQuestion,
+    *,
+    status: str,
+    revision: int,
+    author: str | None,
+    schema_version: str | None,
+    manage_transaction: bool = True,
+) -> None:
+    """整题覆盖：主表字段更新、九张从表/关系表先清后插；失败整题回滚。"""
+    _validate(conn, question)
+    try:
+        if manage_transaction:
+            conn.execute("BEGIN")
+        cursor = conn.execute(
+            "UPDATE questions SET stem = ?, subject_id = ?, question_type_id = ?, "
+            "difficulty_id = ?, quality_id = ?, status = ?, revision = ?, author = ?, "
+            "schema_version = ?, updated_at = ?, deleted_at = NULL WHERE id = ?",
+            (
+                question.stem.strip(),
+                question.subject_id,
+                question.question_type_id,
+                question.difficulty_id,
+                question.quality_id,
+                status,
+                max(1, int(revision)),
+                author,
+                schema_version,
+                _now(),
+                question_id,
+            ),
+        )
+        if cursor.rowcount == 0:
+            raise EntryRejected("题目不存在：" + question_id)
+        for table in _CHILD_TABLES:
+            conn.execute("DELETE FROM " + table + " WHERE question_id = ?", (question_id,))
+        option_ids = _insert_options(conn, question_id, question)
+        _insert_images(conn, question_id, question.images, option_ids)
+        _insert_text_tables(conn, question_id, question)
+        _insert_maps(conn, question_id, question)
+        _insert_exam(conn, question_id, question.exam)
+        if manage_transaction:
+            conn.commit()
+    except Exception:
+        if manage_transaction:
+            conn.rollback()
+        raise
 
 
 __all__ = [
