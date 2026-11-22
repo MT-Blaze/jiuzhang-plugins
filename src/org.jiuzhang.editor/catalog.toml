@@ -20,6 +20,7 @@
 # [auto] 段＝自动分流默认座：PDF 统一按原卷扫描，整页交 image_seat 本地 OCR；不再有文字直取＋公式裁图组合路。
 # Word 公式图独立选 formula_seat（默认云端 AI OCR；2026-11-22 #CLOUD-OCR-BENCH 3/3 有效公式；
 # 本地千问/书生/面壁可手选；未就绪＝显性失败，不偷换），只控 Word 内图片公式，不控 PDF。
+# Word 公式座只认 plan_recognize 首步为 ai / vlm_local；MinerU 云端只用于 PDF 整页，不进 Word 单公式下拉。
 # 老师在模型配置「自动设置」区可改（prefs 键 auto_image_seat / auto_formula_seat，选「自动」＝沿用本段）。
 # 默认已按 2026-11-22 #CLOUD-OCR-BENCH 落云端 AI OCR；改默认只动本段。默认座未就绪＝显性失败引导，绝不静默换座。
 
