@@ -7,7 +7,8 @@
  * 硬件检测只在老师点进配置中心那一刻跑（probe=1）；启动注入下拉复用上次快照
  * （probe=0），不在启动/轮询里跑探针。【启用/停用】与自动设置经 models.prefs_save
  * 代笔进插件目录 model_prefs.toml（插件财产，carried 语义，不落宿主 data/）；
- * 「自动设置」下拉存 auto_image_seat；新批次默认＝记上次
+ * 「自动设置」两下拉分别存 auto_image_seat（PDF 原卷扫描）与 auto_formula_seat
+ * （Word 公式图，语义独立）；新批次默认＝记上次
  * （画布选座由 ui_intake 回写上次选择，本页无手动默认行）；YOLO【下载】
  * 复用 ui_model.js 通道；云端【去 API 配置】。停用＝下拉不显示＋自动跳过，不卸载；
  * 只有就绪且启用的条目进下拉（applyEngines）。画布内联视图：开合走 openView/closeView。
@@ -139,8 +140,9 @@
     function renderAutoSeats() {
       var box = el("div", "ep-model-config-defaults ep-model-config-auto-seats");
       box.appendChild(el("span", "ep-model-config-defaults-label",
-        "自动设置（PDF 统一扫描，整页交本地 OCR；默认座未就绪会显性提示，不偷换）："));
-      [["auto_image_seat", "原卷扫描·整题座", "recognize"]]
+        "自动设置（PDF 整页扫描 / Word 公式图；默认座未就绪会显性提示，不偷换）："));
+      [["auto_image_seat", "原卷扫描·整题座", "recognize"],
+       ["auto_formula_seat", "Word 公式图识别座", "recognize"]]
         .forEach(function (spec) {
           var wrap = el("label", "ep-model-config-default-field");
           wrap.appendChild(el("span", "", spec[1]));
