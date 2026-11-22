@@ -1,0 +1,101 @@
+"""拖入文件的入库通道：把老师拖进来的文件变成中转站里的一批待审题。
+
+写通道与中转站同权：必须带一次性写令牌（AGENTS §5）。
+插件走宿主转发（``ingest.files``），宿主自己拖进来的文件走这条 HTTP 口子，
+两条路最终落进同一个 ``pending.service``，口径只有一处。
+
+**两段式**：响应先把批次立起来（Word / 文本类放一条「正在解析」占位题，
+PDF 只立空批次），识别、页图渲染与 OCR 在响应之后的后台任务里跑完。
+老师粘贴一张截图不必盯着屏幕等模型转写。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
+
+from ..ingest import service as ingest
+from ..pending import service
+from ..questions import store as questions
+from ..ingest.layout import router as layout_router
+from ..ingest.recognize import router as recognize_router
+from jzo_plugin_sdk.security import require_write_token
+
+router = APIRouter(tags=["ingest"])
+
+logger = logging.getLogger(__name__)
+
+# 解析重活（页图渲染 / OCR / 裁图）一律进这条单工作线程：事件循环只负责回包，
+# 老师点「开始解析」后 /healthz 与批次轮询不再被堵成假卡死。
+# 单槽保证多文件仍串行解析，内存不爆；整块下架＝恢复直接 add_task(run_ingest_jobs)。
+_JOB_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jzo-ingest")
+
+
+def _run_job_sync(batch_id: str, jobs: list[dict[str, Any]],
+                  layout_engine: str, recognize_engine: str) -> None:
+    """工作线程入口：自开事件循环跑完整段后台解析；异常必须留痕，不许被线程池吞掉。"""
+    try:
+        asyncio.run(ingest.run_ingest_jobs(batch_id, jobs, layout_engine, recognize_engine))
+    except Exception:  # noqa: BLE001 - 单批失败只记日志，不带崩底座
+        logger.exception("后台解析失败：批次 %s", batch_id)
+
+
+@router.post(
+    "/api/ingest/files",
+    status_code=201,
+    summary="拖入的文件 → 中转站新批次",
+    dependencies=[Depends(require_write_token)],
+)
+async def ingest_files(background: BackgroundTasks,
+                       payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """请求体形如 ``{"files": [...], "layout_engine": "auto", "recognize_engine": "auto"}``。
+
+    ``layout_engine`` / ``recognize_engine`` 取 ``auto`` 或插件 catalog 声明的引擎 id；
+    老插件的 ``cloud`` / ``full_ocr`` / ``channel`` 旧值经 catalog 别名兼容映射。
+    具体档只走选中的引擎，失败显性化；未就绪的残留值归一回 auto 并在批次 note 说明。
+    后端按**后缀**分拣：文本类与 Word 走轻量解析，
+    PDF 一律渲染成原卷大图，图片走识别引擎。``.zip`` 静默忽略。
+
+    **一个文件一个批次**：拖 9 份卷子就立 9 个批次（B-002、B-003……），
+    各认各的、各解析各的；``batch_id`` 回第一份的批次号，``batch_ids`` / ``batches``
+    回完整清单，单文件时与旧口径完全一致。
+
+    认不出的文件不会凭空生成题目：留一条明写「待识别」的占位题，
+    图也挂在那儿，等老师自己补。返回体里的 ``warnings`` 是这些如实说明。
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    files = payload.get("files")
+    if not isinstance(files, list) or not files:
+        raise HTTPException(status_code=400, detail="缺少 files 数组")
+    try:
+        layout_engine = layout_router.normalize_engine(payload.get("layout_engine"))
+        recognize_engine = payload.get("recognize_engine")
+        if not recognize_engine and payload.get("channel"):
+            recognize_engine = recognize_router.from_legacy_channel(payload.get("channel"))
+        recognize_engine = recognize_router.normalize_engine(recognize_engine)
+        staged = ingest.stage_ingest(files, layout_engine=layout_engine,
+                                     recognize_engine=recognize_engine)
+        job_groups = staged.pop("jobs", [])
+        # 一个文件一个批次：每批各排各的后台解析，互不拖累；
+        # submit 本身瞬间返回，重活在 _JOB_POOL 的工作线程里跑，不占事件循环。
+        for group in job_groups:
+            background.add_task(_JOB_POOL.submit, _run_job_sync, group["batch_id"],
+                                group["jobs"], group["layout_engine"],
+                                group["recognize_engine"])
+        staged["parsing"] = bool(job_groups)
+        return staged
+    except ingest.IngestError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except questions.QuestionValidationError as exc:
+        raise HTTPException(
+            status_code=422, detail={"message": "题目不符合 Schema", "errors": exc.errors}
+        ) from exc
+    except service.PendingNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PendingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

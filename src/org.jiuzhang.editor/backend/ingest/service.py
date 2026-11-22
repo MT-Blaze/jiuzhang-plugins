@@ -1,0 +1,400 @@
+"""拖入文件的分拣与解析：PDF / Word / TeX / MD / 图片 → 中转站里的一批待审题。
+
+分拣**只看后缀**，绝不信文件自报的 MIME：文本类（.tex/.md/.txt）轻量解析，
+认 exam-zh 源码与普通文本两种版式；.docx 解出纯文本走同一条路；
+.pdf 一律当原卷大图，渲染页图、探题块、按坐标裁图落池；图片走 OCR；
+.zip 静默忽略（插件安装包走另一条道）。
+
+**认不出就不编**：OCR 失败如实留「待识别」占位题，老师对着原卷补录。
+
+本文件只负责批次编排与后台作业；文本切题在 ``intake.text``，
+单文件分拣与 OCR 在 ``intake.media``，版面与识别引擎住 ``layout/``、``recognize/``。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from .render import service as page_render
+from jzo_plugin_sdk import wire
+from jzo_plugin_sdk.content import text_health
+from .intake.media import _items_from_file, _page_of, _placeholder
+from .route import (
+    append_notes,
+    apply_layout,
+    attach_layout,
+    attach_surface,
+    auto_split_pages,
+    fill_scan_batch,
+    ledger_failure,
+    ledger_progress,
+    ledger_stats,
+    log_documents,
+    note_layout_failure,
+    open_ledger,
+    route_payload,
+    save_route,
+    scan_route,
+    surface_failure,
+)
+from .intake.text import (
+    DEFAULT_DIFFICULTY,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    MAX_IMAGE_BYTES,
+    IngestError,
+    _document,
+    build_documents,
+    classify,
+    decode_bytes,
+    decode_text,
+    extract_docx_text,
+)
+from .layout import router as layout_router
+from .recognize import router as recognize_router
+
+__all__ = ["classify", "decode_text", "extract_docx_text", "build_documents",
+           "ingest_files", "stage_ingest", "run_ingest_jobs"]
+
+
+async def ingest_files(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
+                       recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> dict[str, Any]:
+    """把拖进来的一批文件变成中转站里的待审题（**同步跑完**）。
+
+    ``files`` 形如 ``[{"name": "卷子.pdf", "data_url": "data:application/pdf;base64,..."}]``。
+    **一个文件一个批次**，各批独立解析；返回聚合账：
+    ``{"batch_id", "batch_ids", "batches", "saved_ids", "warnings", "ignored", "kinds"}``。
+
+    线上走的是两段式（``stage_ingest`` + ``run_ingest_jobs``）：批次先立起来，
+    识别放后台，老师不用盯着屏幕等 OCR。这里保留同步版给脚本与测试用。
+    """
+    staged = stage_ingest(files, layout_engine=layout_engine,
+                          recognize_engine=recognize_engine)
+    groups = staged.pop("jobs", [])
+    for group in groups:
+        await run_ingest_jobs(group["batch_id"], group["jobs"],
+                              group["layout_engine"], group["recognize_engine"])
+    if groups:
+        # 同步版跑完要按解析后的真账回报：题数与 id 都可能变了。
+        from ..pending import service
+        refreshed: list[dict[str, Any]] = []
+        saved_ids: list[str] = []
+        for one in staged["batches"]:
+            rows = service.list_batch_questions(one["batch_id"])
+            ids = [row["id"] for row in rows["items"]]
+            saved_ids.extend(ids)
+            card = one.get("batch")
+            for entry in service.batch_list()["batches"]:
+                if entry["batch_id"] == one["batch_id"]:
+                    card = entry
+                    break
+            refreshed.append({**one, "saved_ids": ids, "batch": card})
+        staged["batches"] = refreshed
+        staged["saved_ids"] = saved_ids
+    return staged
+
+
+def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
+                 recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> dict[str, Any]:
+    """第一段：分拣、解码，**按文件各立一个批次**。
+
+    老师拖进 9 份卷子就立 9 个批次（B-002、B-003……），各认各的、各解析各的。
+    Word / 文本类先放一条「正在解析」占位题；PDF 一律当原卷大图，连占位题都不放，
+    后台渲染出页图后挂到批次上，并按题块坐标自动裁图、用题块文字填出待审题。
+
+    返回聚合账：``{"batch_id", "batch_ids", "batches", "saved_ids", "warnings",
+    "ignored", "kinds", "jobs"}``；``jobs`` 按批次分组，``batch_id`` 是第一份的批次号。
+    """
+    if not isinstance(files, list) or not files:
+        raise IngestError("没有要处理的文件")
+    if len(files) > MAX_FILES:
+        raise IngestError(f"一次最多处理 {MAX_FILES} 个文件")
+    picked_layout = layout_router.normalize_engine(layout_engine)
+    picked_recognize = recognize_router.normalize_engine(recognize_engine)
+
+    ignored: list[str] = []
+    loaded: list[tuple[str, bytes, Any]] = []
+
+    # 先把整包验一遍再落批次：后面的文件不合格时，前面的批次不该已经建出来。
+    for entry in files:
+        if not isinstance(entry, dict):
+            raise IngestError("每个文件都要是对象")
+        name = str(entry.get("name") or "").strip() or "未命名文件"
+        if classify(name) == "zip":
+            # 插件安装包走另一条道：这里静默忽略，不提示、不建批次。
+            ignored.append(name)
+            continue
+        data = decode_bytes(entry.get("data_url") or entry.get("data"))
+        if len(data) > MAX_FILE_BYTES:
+            raise IngestError(f"{name}：文件太大（上限 32 MiB）")
+        if not data:
+            raise IngestError(f"{name}：文件是空的")
+        loaded.append((name, data, entry.get("meta")))
+
+    if not loaded:
+        return {"batch_id": "", "batch_ids": [], "batches": [], "saved_ids": [],
+                "warnings": [], "ignored": ignored, "kinds": [], "jobs": []}
+
+    batches: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    kinds: list[str] = []
+    saved_ids: list[str] = []
+    job_groups: list[dict[str, Any]] = []
+    for name, data, meta in loaded:
+        one = _stage_one_batch(name, data, meta)
+        one_jobs = one.pop("jobs", [])
+        if one_jobs:
+            job_groups.append({"batch_id": one["batch_id"], "jobs": one_jobs,
+                               "layout_engine": picked_layout,
+                               "recognize_engine": picked_recognize})
+        batches.append(one)
+        warnings.extend(one.get("warnings") or [])
+        kinds.extend(one.get("kinds") or [])
+        saved_ids.extend(one.get("saved_ids") or [])
+
+    first = batches[0]
+    return {
+        "batch_id": first["batch_id"],
+        "batch": first.get("batch"),
+        "batch_ids": [one["batch_id"] for one in batches],
+        "batches": batches,
+        "saved_ids": saved_ids,
+        "warnings": warnings,
+        "ignored": ignored,
+        "kinds": kinds,
+        "layout_engine": picked_layout,
+        "recognize_engine": picked_recognize,
+        "jobs": job_groups,
+    }
+
+
+def _is_scan_source(name: str) -> bool:
+    """这份文件是不是按「原卷大图」走：PDF 一律是（坐标由 page_render 附上）。"""
+    return classify(name) == "pdf"
+
+
+def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]:
+    """一份文件立一个批次。
+
+    Word / 文本类先放一条「正在解析」的占位题，识别完就地替换；
+    PDF 一律当原卷大图，连占位题都不放——只立批次，页图由后台渲染后挂到批次上。
+    """
+    from ..pending import service
+
+    # 原件在老师自己的盘上，底座只在工作区里留一份只读副本，批次审完即删。
+    backup = wire.dumps([service.store_source_backup(name, data)], ensure_ascii=False, separators=(",", ":"))
+    scan_only = _is_scan_source(name)
+    if scan_only:
+        result = service.create_batch(source_backup=backup, source_name=name, scan=True)
+        warnings = [f"{name}：已按原卷大图导入。页面图渲染完成后，"
+                    "识别出的每道题会自动裁好并排进待审池，左侧绿框可拖拽微调。"]
+    else:
+        result = service.save_draft(
+            [{"question": _placeholder(f"（正在解析：{name}）")}],
+            source_backup=backup,
+            source_name=name,
+            origin="ingest",
+        )
+        warnings = []
+    if isinstance(meta, dict) and meta:  # 打回重入（卡§2）：元数据原样落批，后切的题经 save_draft 继承
+        result["batch"] = service.set_batch_meta(result["batch_id"], meta)["batch"]
+    result["warnings"] = warnings
+    result["ignored"] = []
+    result["kinds"] = [classify(name)]
+    result["page_only"] = scan_only
+    result["jobs"] = [{
+        "pending_id": result["saved_ids"][0] if result.get("saved_ids") else "",
+        "name": name,
+        "data": data,
+        "page_only": scan_only,
+    }]
+    return result
+
+
+def _image_shell(name: str, page_images: list[dict[str, Any]]) -> dict[str, Any]:
+    """图片走全量 OCR 前先落一条占位题：题图立刻可见，正文等模型回填。"""
+    entry = page_images[0] if page_images else {}
+    uri = str(entry.get("uri") or "")
+    asset_id = "img_" + Path(str(entry.get("name") or "page_1")).stem
+    return {
+        "schema_version": "2.0",
+        "type": "solution",
+        "stem": f"（自动 OCR：{name}，正在识别）",
+        "difficulty": DEFAULT_DIFFICULTY,
+        "source": {"paper_title": Path(name or "").stem},
+        "images": ([{"id": asset_id, "role": "stem", "uri": uri}] if uri else []),
+    }
+
+
+async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
+                          layout_engine: str = layout_router.LAYOUT_AUTO,
+                          recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> None:
+    """第二段：识别。Word/文本类就地替换「正在解析」占位题；PDF 先出页图、
+    版面探块（自动走瀑布，具体档只走选中一级）、自动切图，再由识别引擎回填，
+    失败显性化不偷换。过程流水随记随落盘，老师中途轮询就能看到。
+    """
+    from . import registry
+    from ..pending import service
+    from ..pending.assets import drop_assets
+
+    picked_layout, picked_recognize, ledger, gate_note = open_ledger(
+        layout_engine, recognize_engine)
+    formula_entry, formula_reason = registry.word_formula_seat()
+    route: dict[str, Any] = {}
+
+    def progress(text: str, level: str = "info") -> None:
+        """记一条并立刻落盘：解析中途老师轮询批次就能看到流水（seq 增量播报）。"""
+        ledger_progress(ledger, text, level)
+        save_route(service, batch_id, attach_surface(route, ledger))
+
+    for job in jobs or []:
+        pending_id = str((job or {}).get("pending_id") or "")
+        name = str((job or {}).get("name") or "")
+        data = (job or {}).get("data") or b""
+        page_only = bool((job or {}).get("page_only"))
+        if not name or not batch_id:
+            continue
+        if not page_only and not pending_id:
+            continue
+        page_images: list[dict[str, Any]] = []
+        doc_pages: list[int] = []
+        page_notes: list[str] = []
+        scan_mode = page_only
+        image_ocr = False
+        notes: list[str] = []
+        route = {}
+        progress(f"开始解析 {name}")
+        if page_only:
+            documents, kind, source_text = [], "pdf", ""
+        else:
+            kind = classify(name)
+            image_ocr = kind == "image" and len(data) <= MAX_IMAGE_BYTES
+            if image_ocr:
+                # 图片本身就是页图：先落占位壳，再交给识别引擎（本地 → AI/MinerU）。
+                documents, kind, source_text, scan_mode = [], "image", "", False
+            else:
+                try:
+                    documents, notes, kind, source_text, scan_mode = \
+                        await _items_from_file(name, data, formula_entry, formula_reason)
+                    progress(f"{name} 解析完成，拆出 {len(documents)} 道题")
+                except Exception as error:  # noqa: BLE001 - 后台单份失败不许带崩整批
+                    surface_failure(service, batch_id, ledger, file=name, page_no=1,
+                                    step="解析", error=error,
+                                    fallback="这份文件没解析开，已留占位，可对着原卷补录")
+                    documents = []
+                    kind = ""
+                    source_text = ""
+                    scan_mode = False
+        # 原卷页在识别之后立刻出：哪怕一道题都没拆出来，老师也得能对着原卷补录。
+        try:
+            page_images, doc_pages, page_notes = page_render.build_pages(
+                name, kind, data, source_text, documents)
+            if page_images:
+                progress(f"{name} 原卷页图渲染完成，共 {len(page_images)} 页")
+            for note in page_notes:
+                progress(note, "warn")
+        except Exception as error:  # noqa: BLE001 - 页面图失败只影响左栏，不耽误拆题
+            surface_failure(service, batch_id, ledger, file=name, page_no=1,
+                            step="渲染页图", error=error,
+                            fallback="原卷页图没渲染出来，左栏暂时看不到原卷，可重新拖入这份文件")
+            page_images, doc_pages = [], []
+
+        if scan_mode:
+            health = page_render.pdf_text_health(data)
+            route = scan_route(picked_layout, picked_recognize, health, gate_note)
+            append_notes(route, notes + page_notes)
+            if page_images:
+                layout = await layout_router.run_scan(name, data, page_images, picked_layout, health)
+                apply_layout(page_images, layout)
+                attach_layout(route, layout)
+                note_layout_failure(ledger, name, picked_layout, layout)
+                blocks = sum(len(r) for r in ((layout or {}).get("pages") or {}).values()
+                             if isinstance(r, list))
+                progress(f"{name} 版面探测完成，探出 {blocks} 个题块")
+                try:
+                    service.set_batch_pages(batch_id, page_images)
+                except Exception as error:  # noqa: BLE001 — 挂不上页图就清掉文件，批次留着
+                    surface_failure(service, batch_id, ledger, file=name, page_no=1,
+                                    step="挂页图", error=error, persist=True,
+                                    fallback="原卷页图挂到批次上失败，批次留着，可重新拖入这份文件")
+                    drop_assets(page_images)
+                    continue
+                # 自动切图入池：坐标已经算好，不再等老师逐框点确认。
+                # PDF 统一扫描：题块只落占位壳，正文与公式都交给本地 OCR。
+                split_notes = auto_split_pages(
+                    name, data, batch_id, page_images, layout, ledger,
+                    text_direct=False)
+                if split_notes:
+                    ledger_failure(ledger, file=name, page_no=0, step="自动切题",
+                                   reason="；".join(split_notes),
+                                   detail="\n".join(split_notes))
+                    save_route(service, batch_id, attach_surface(route, ledger))
+                if any((entry.get("regions") or []) for entry in page_images):
+                    if not split_notes:
+                        progress(f"{name} 自动切题落池完成，逐题识别开工")
+                    route = await fill_scan_batch(
+                        batch_id, picked_recognize, health, picked_layout, layout, gate_note)
+                    ledger_stats(ledger, name, route)
+                else:
+                    progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
+            if pending_id:
+                # 老式占位轮留下的那条占位题：页图已挂上，清掉它不再占池。
+                try:
+                    service.delete_pending(pending_id)
+                except service.PendingError:
+                    pass
+            save_route(service, batch_id, attach_surface(route, ledger))
+            continue
+
+        if image_ocr:
+            health = {"has_text_layer": False, "garbled": False,
+                      "text_chars": 0, "missing_chars": 0}
+            route = scan_route(picked_layout, picked_recognize, health, gate_note)
+            shell = _image_shell(name, page_images)
+            try:
+                service.save_draft(
+                    [{"question": shell, "pending_id": pending_id, "page_no": 1}],
+                    batch_id=batch_id, origin="ingest.ai_ocr", page_images=page_images)
+            except Exception as error:  # noqa: BLE001 - 写不进去就退回占位题，卷子不能丢
+                surface_failure(service, batch_id, ledger, file=name, page_no=1,
+                                step="落池", error=error, persist=True,
+                                fallback="识别结果写不进待审池，卷子留着，可对着原卷补录")
+                if page_images:
+                    drop_assets(page_images)
+                continue
+            progress(f"{name} 占位壳已落池，整页识别开工")
+            route = await fill_scan_batch(batch_id, picked_recognize, health, picked_layout, None, gate_note)
+            ledger_stats(ledger, name, route)
+            save_route(service, batch_id, attach_surface(route, ledger))
+            continue
+
+        health = text_health.text_health(source_text)
+        route = route_payload("image" if kind == "image" else "text", health,
+                               False if kind == "image" else None)
+        append_notes(route, notes + page_notes)
+        items: list[dict[str, Any]] = []
+        if documents:
+            items.append({"question": documents[0], "pending_id": pending_id,
+                          "page_no": _page_of(doc_pages, 0)})
+            items.extend({"question": document, "page_no": _page_of(doc_pages, index)}
+                         for index, document in enumerate(documents[1:], start=1))
+        else:
+            items.append({
+                "question": _placeholder(f"（待识别：{name}，识别没成功，请老师补录）"),
+                "pending_id": pending_id,
+                "page_no": 1,
+            })
+        try:
+            service.save_draft(items, batch_id=batch_id, origin="ingest",
+                                    page_images=page_images)
+        except Exception as error:  # noqa: BLE001 - 这一份写不进去就留着占位题，不动别的
+            surface_failure(service, batch_id, ledger, file=name, page_no=1,
+                            step="落池", error=error, persist=True,
+                            fallback="这一份写不进待审池，占位题留着，可对着原卷补录")
+            if page_images:
+                drop_assets(page_images)
+            continue
+        progress(f"{name} 落池完成，{len(items)} 条待审题就位", "ok")
+        log_documents(documents)
+        save_route(service, batch_id, attach_surface(route, ledger))
