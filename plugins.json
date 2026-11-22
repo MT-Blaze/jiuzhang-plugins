@@ -16,11 +16,11 @@
     {
       "id": "org.jiuzhang.bank-engine",
       "name": "九章题库",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "kind": "tool",
       "api_version": "1.0",
-      "description": "九章题库：31 张纯关系表的纯后台数据引擎，注册默认 bank.provider 与三条只读数据命令，供录题、组卷、讲义等业务插件经 Host API 调用；自身不带任何界面。",
-      "changelog": "1. 界面彻底退役：删除 webui 全部前端资产，引擎退居纯后台\n2. 不再向微内核注册工作区 Tab / 画布视图，左栏不再出现「九章题库」入口\n3. 保留默认 bank.provider、三条只读数据命令与 31 张关系表，业务插件继续经 Host API 调用",
+      "description": "九章题库：35 张纯关系表的纯后台数据引擎，注册默认 bank.provider 与三条只读数据命令，供录题、组卷、讲义等业务插件经 Host API 调用；自身不带任何界面。",
+      "changelog": "1. 题库引擎 v2 整体搬入插件 backend/，底座不再内置引擎代码与 /api/bank/engine 路由\n2. 新增加载契约 [backend]：module / factory / api_version，后端只准 import jzo_plugin_sdk、标准库与三方库\n3. 引擎库仍是 data/banks/org.jiuzhang.bank-engine.v2.db，老师数据原地不动；装/卸插件后需重启底座生效",
       "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",
       "mirrors": [
         "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",
@@ -28,7 +28,7 @@
         "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip"
       ],
       "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.bank-engine",
-      "min_host_version": "1.0.0"
+      "min_host_version": "1.2.0"
     },
     {
       "id": "org.jiuzhang.paper-gen",

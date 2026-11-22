@@ -1,0 +1,431 @@
+"""题库引擎 v2 的 Dataclass 对象映射：表行 → Python 对象，跨表拼装在应用层完成。"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Subject:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class Grade:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    stage: str | None
+
+
+@dataclass(frozen=True)
+class QuestionType:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class Difficulty:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    level: int
+    description: str | None
+
+
+@dataclass(frozen=True)
+class Quality:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class ExamType:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class ExamLevel:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class ExamOrg:
+    id: int
+    name: str
+    org_type: str
+    school_id: int | None
+
+
+@dataclass(frozen=True)
+class SubjectThought:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    subject_id: int
+    stage: str
+
+
+@dataclass(frozen=True)
+class SolutionMethod:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    subject_id: int
+    stage: str
+
+
+@dataclass(frozen=True)
+class CoreCompetency:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    subject_id: int
+    stage: str
+
+
+@dataclass(frozen=True)
+class Dictionaries:
+    subjects: tuple[Subject, ...]
+    grades: tuple[Grade, ...]
+    question_types: tuple[QuestionType, ...]
+    difficulties: tuple[Difficulty, ...]
+    qualities: tuple[Quality, ...]
+    exam_types: tuple[ExamType, ...] = ()
+    exam_levels: tuple[ExamLevel, ...] = ()
+    exam_orgs: tuple[ExamOrg, ...] = ()
+
+
+@dataclass(frozen=True)
+class NewOption:
+    label: str
+    content: str
+    is_correct: bool = False
+
+
+@dataclass(frozen=True)
+class NewImage:
+    belongs_to: str
+    path: str
+    alt: str | None = None
+    sort_order: int = 0
+    option_label: str | None = None
+    tikz_code: str | None = None
+
+
+@dataclass(frozen=True)
+class NewSupplement:
+    namespace: str
+    field_key: str
+    field_value: str
+    sort_order: int = 0
+
+
+@dataclass(frozen=True)
+class NewExam:
+    year: int
+    subject_id: int
+    grade_id: int
+    exam_type: str
+    exam_level: str | None = None
+    exam_org: str | None = None
+    exam_org_type: str | None = None
+    region_id: int | None = None
+    month: int | None = None
+    mock_round: int | None = None
+    semester: str | None = None
+    question_no: str | None = None
+    score: float = 0.0
+    school_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class NewQuestion:
+    """录入表单校验后的落库对象：所有外键都已解析成整数 id。"""
+
+    stem: str
+    subject_id: int
+    question_type_id: int
+    difficulty_id: int
+    quality_id: int
+    options: tuple[NewOption, ...] = ()
+    answer: str = ""
+    solution: str = ""
+    remark: str = ""
+    supplements: tuple[NewSupplement, ...] = ()
+    images: tuple[NewImage, ...] = ()
+    exam_direction_ids: tuple[int, ...] = ()
+    knowledge_point_ids: tuple[int, ...] = ()
+    exam: NewExam | None = None
+
+
+@dataclass(frozen=True)
+class CreatedQuestion:
+    id: str
+    created: bool = True
+
+
+@dataclass(frozen=True)
+class ExamDirection:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    subject_id: int
+    chapter_id: int | None
+    description: str | None
+    question_count: int = 0
+
+
+@dataclass(frozen=True)
+class KnowledgePoint:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    subject_id: int
+    parent_id: int | None
+    question_count: int = 0
+
+
+@dataclass(frozen=True)
+class KnowledgeNode:
+    point: KnowledgePoint
+    children: tuple["KnowledgeNode", ...] = ()
+
+
+@dataclass(frozen=True)
+class TextbookVersion:
+    """教材版本（人教A版/统编版…）：与册次解耦的独立维度。"""
+
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    publisher: str | None
+    subject_id: int
+    stages: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Textbook:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    publisher: str | None
+    subject_id: int
+    grade_id: int | None
+    version_id: int | None = None
+    volume_name: str | None = None
+
+
+@dataclass(frozen=True)
+class Chapter:
+    id: int
+    name: str
+    code: str
+    sort_order: int
+    textbook_id: int
+    parent_id: int | None
+
+
+@dataclass(frozen=True)
+class ChapterNode:
+    chapter: Chapter
+    children: tuple["ChapterNode", ...] = ()
+
+
+@dataclass(frozen=True)
+class TextbookTree:
+    """章节树顶层节点：一册教材 → 章 → 节。"""
+
+    textbook: Textbook
+    chapters: tuple[ChapterNode, ...] = ()
+
+
+@dataclass(frozen=True)
+class LinkedKnowledgePoint:
+    """桥表视角的知识点：sort_order 是关联行上的顺序，不是知识点字典自身的。"""
+
+    id: int
+    name: str
+    code: str
+    subject_id: int
+    parent_id: int | None
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class Region:
+    id: int
+    name: str
+    code: str
+    level: int
+    parent_id: int | None
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class School:
+    id: int
+    name: str
+    short_name: str
+    code: str
+    region: str | None
+    region_id: int | None
+    textbook_id: int | None
+
+
+@dataclass(frozen=True)
+class ReferenceHit:
+    table: str
+    label: str
+    column: str
+    count: int
+
+
+@dataclass(frozen=True)
+class ImportReport:
+    inserted: dict[str, int] = field(default_factory=dict)
+    skipped: dict[str, int] = field(default_factory=dict)
+    errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuestionOption:
+    id: int
+    label: str
+    content: str
+    is_correct: bool
+
+
+@dataclass(frozen=True)
+class QuestionAnswer:
+    content: str
+    is_primary: bool
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class QuestionSolution:
+    content: str
+    is_primary: bool
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class QuestionImage:
+    belongs_to: str
+    path: str
+    alt: str | None
+    sort_order: int
+    option_id: int | None
+    tikz_code: str | None = None
+
+
+@dataclass(frozen=True)
+class QuestionSupplement:
+    namespace: str
+    field_key: str
+    field_value: str
+    sort_order: int
+
+
+@dataclass(frozen=True)
+class QuestionExam:
+    id: int
+    year: int
+    month: int | None
+    subject_id: int
+    grade_id: int
+    exam_type: str
+    exam_level: str | None
+    exam_org_id: int | None
+    exam_org_name: str | None
+    region_id: int | None
+    mock_round: int | None
+    semester: str | None
+    display_name: str
+    question_no: str | None
+    score: float
+    school_ids: tuple[int, ...] = ()
+    school_names: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuestionSummary:
+    id: str
+    stem: str
+    subject_id: int
+    question_type: str
+    difficulty: str
+    quality: str
+    deleted_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class QuestionRecord:
+    id: str
+    stem: str
+    subject_id: int
+    question_type: str
+    difficulty: str
+    quality: str
+    deleted_at: str | None
+    created_at: str
+    updated_at: str
+    options: tuple[QuestionOption, ...] = ()
+    answers: tuple[QuestionAnswer, ...] = ()
+    solutions: tuple[QuestionSolution, ...] = ()
+    remarks: tuple[str, ...] = ()
+    supplements: tuple[QuestionSupplement, ...] = ()
+    images: tuple[QuestionImage, ...] = ()
+    exams: tuple[QuestionExam, ...] = ()
+    exam_directions: tuple[ExamDirection, ...] = ()
+    knowledge_points: tuple[KnowledgePoint, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuestionPage:
+    items: tuple[QuestionSummary, ...]
+    total: int
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class BuildReport:
+    db_path: str
+    created: bool
+    counts: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EngineStatus:
+    db_path: str
+    schema_version: int
+    integrity: str
+    foreign_key_violations: int
+    table_count: int
+    counts: dict[str, int] = field(default_factory=dict)

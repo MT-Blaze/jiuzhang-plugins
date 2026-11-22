@@ -1,19 +1,24 @@
 schema_version = "1.0"
 id = "org.jiuzhang.bank-engine"
 name = "九章题库"
-version = "3.0.0"
+version = "3.1.0"
 api_version = "1.0"
 kind = "tool"
 description = "九章题库：35 张纯关系表的纯后台数据引擎，注册默认 bank.provider 与三条只读数据命令，供录题、组卷、讲义等业务插件经 Host API 调用；自身不带任何界面。"
 author = "九章算子"
 license = "Apache-2.0"
-min_host_version = "1.0.0"
+min_host_version = "1.2.0"
 uninstallable = false
 headless = true
 show_in_sidebar = false
 slots = []
 capabilities = ["bank.provider"]
 permissions = ["questions:read", "questions:write"]
+
+[backend]
+module = "backend"
+factory = "create"
+api_version = "1.0"
 
 [bus]
 subscribe = []
