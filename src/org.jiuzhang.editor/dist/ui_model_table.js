@@ -1,8 +1,8 @@
 /**
  * ui_model_table.js —— 模型配置四栏表（2.20.0 卡§1，可整块下架）。
  *
- * 名称／简要（点击展开）／状态徽章／按钮 四栏；按工种分组：切题定位／整题转写／
- * 公式专科，空组整段隐藏连标题不留。宽屏（≥1100px）左列表＋右详情面板；
+ * 名称／简要（点击展开）／状态徽章／按钮 四栏；按工种分组：切题定位／整题转写，
+ * 空组整段隐藏连标题不留。宽屏（≥1100px）左列表＋右详情面板；
  * 窄屏详情内联在行下。未安装条目不隐藏：展开先给简要用法，「详细说明」再点才出
  * （native details，键盘可达）。徽章吃 registry 活字（entry.badge，§5）。
  * 下架：删 index.html 同行 script 引用即回退编排器里的朴素清单，核心渲染不残。
@@ -13,8 +13,7 @@
   var STATE_LABELS = { ready: "就绪", degraded: "未就绪", blocked: "暂不可用" };
   var GROUPS = [
     { title: "切题定位", caps: ["layout", "both"] },
-    { title: "整题转写", caps: ["recognize", "both"] },
-    { title: "公式专科", caps: ["formula"] }
+    { title: "整题转写", caps: ["recognize", "both"] }
   ];
 
   function create(deps) {
@@ -49,12 +48,8 @@
       var rule = String(entry.rule || "");
       var state = String(entry.state || "");
       var local = rule === "mineru_local" || rule === "vlm_local" ||
-        (rule === "weight_present" && (String(entry.store || "") === "ocr_medium" ||
-          String(entry.store || "") === "formula" || String(entry.store || "") === "formula_l" ||
-          String(entry.store || "") === "formula_p2t" || String(entry.store || "") === "formula_texify"));
+        (rule === "weight_present" && String(entry.store || "") === "ocr_medium");
       if (action === "install" || action === "install_vlm" || action === "install_ocr" ||
-          action === "install_formula" || action === "install_formula_l" ||
-          action === "install_formula_p2t" || action === "install_formula_texify" ||
           action === "install_vlm_intern" ||
           action === "install_vlm_minicpm") {
         var installBtn = el("button", "ep-btn ep-mini-btn ep-mt-act",
@@ -66,7 +61,7 @@
       } else if (local && state === "ready") {
         var uninstallBtn = el("button", "ep-btn ep-mini-btn ep-mt-act ep-mt-danger", "卸载");
         uninstallBtn.type = "button";
-        uninstallBtn.title = "弹确认后才动手：VLM/公式按件删本座权重，MinerU/OCR 删整个隔离目录";
+        uninstallBtn.title = "弹确认后才动手：VLM 按件删本座权重，MinerU/OCR 删整个隔离目录";
         uninstallBtn.addEventListener("click", function () { actions.uninstall(entry, uninstallBtn); });
         cell.appendChild(uninstallBtn);
       } else if (action === "download") {
