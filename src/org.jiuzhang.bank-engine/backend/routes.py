@@ -21,6 +21,7 @@ from jzo_plugin_sdk import EntryRejected, require_write_token
 from jzo_plugin_sdk.media import resolve_image
 
 from .bank_engine import dao_console, service
+from .compat_routes import router as compat_router
 
 router = APIRouter(tags=["bank-engine"])
 
@@ -467,3 +468,7 @@ def engine_linkage_add_tag(
 def engine_linkage_remove_tag(direction_id: int, point_id: int) -> dict[str, Any]:
     _guard(lambda: service.linkage_remove_tag(direction_id, point_id))
     return {"deleted": True, "id": point_id}
+
+
+# 旧宿主题库面整体搬进本插件：路径与形状保持原样，宿主只负责装载与写令牌。
+router.include_router(compat_router)

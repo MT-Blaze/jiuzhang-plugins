@@ -42,7 +42,9 @@ def _clean(text: object, limit: int) -> str:
     return str("" if text is None else text).strip()[:limit]
 
 
-def _validate(conn: sqlite3.Connection, question: NewQuestion) -> None:
+def _validate(conn: sqlite3.Connection, question: NewQuestion, *,
+              allow_missing_answer: bool = False) -> None:
+    """``allow_missing_answer`` 只给历史库批量导入用：旧数据允许答案缺失并带审核标记。"""
     problems: list[str] = []
     if not question.stem.strip():
         problems.append("题干不能为空")
@@ -56,11 +58,15 @@ def _validate(conn: sqlite3.Connection, question: NewQuestion) -> None:
     ):
         if conn.execute("SELECT 1 FROM " + table + " WHERE id = ?", (value,)).fetchone() is None:
             problems.append(f"{label}不在字典里")
+    image_options = {
+        str(image.option_label) for image in question.images
+        if image.belongs_to == "option" and image.option_label
+    }
     labels: list[str] = []
     for option in question.options:
         if OPTION_LABEL_RE.match(option.label) is None:
             problems.append("选项标号只能是 A–H")
-        if not option.content.strip():
+        if not option.content.strip() and option.label not in image_options:
             problems.append("选项 " + option.label + " 内容为空")
         if option.label in labels:
             problems.append("选项标号 " + option.label + " 重复")
@@ -69,11 +75,13 @@ def _validate(conn: sqlite3.Connection, question: NewQuestion) -> None:
     if is_choice:
         if len(question.options) < 2:
             problems.append("选择题至少要有两个选项")
-        if not any(option.is_correct for option in question.options):
+        missing = not question.answer.strip()
+        if not any(option.is_correct for option in question.options) \
+                and not (allow_missing_answer and missing):
             problems.append("选择题至少要标一个正确选项")
-        if not question.answer.strip():
+        if missing and not allow_missing_answer:
             problems.append("选择题答案不能为空")
-    elif not question.answer.strip():
+    elif not allow_missing_answer and not question.answer.strip():
         problems.append("答案不能为空")
     if question.exam is not None:
         exam = question.exam
@@ -332,9 +340,10 @@ def create_question(
     schema_version: str | None = None,
     created_at: str | None = None,
     manage_transaction: bool = True,
+    allow_missing_answer: bool = False,
 ) -> CreatedQuestion:
     """把一道题分步写进主表与五张从表 / 关系表；失败整题回滚。"""
-    _validate(conn, question)
+    _validate(conn, question, allow_missing_answer=allow_missing_answer)
     question_id = question_id or new_question_id()
     now = _now()
     try:
@@ -397,9 +406,10 @@ def replace_question(
     author: str | None,
     schema_version: str | None,
     manage_transaction: bool = True,
+    allow_missing_answer: bool = False,
 ) -> None:
     """整题覆盖：主表字段更新、九张从表/关系表先清后插；失败整题回滚。"""
-    _validate(conn, question)
+    _validate(conn, question, allow_missing_answer=allow_missing_answer)
     try:
         if manage_transaction:
             conn.execute("BEGIN")

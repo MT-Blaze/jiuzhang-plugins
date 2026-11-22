@@ -21,16 +21,19 @@ def _node_id(prefix: str, value: int) -> str:
     return f"tp_{prefix}{value:08d}"
 
 
-def _parse(node_id: str) -> tuple[str, int] | None:
+def _parse(node_id: str) -> tuple[str, int | str] | None:
     if len(node_id) != 13 or not node_id.startswith("tp_"):
         return None
     prefix = node_id[3:5]
     if prefix not in ("bo", "ch", "se", "kx"):
         return None
-    try:
-        return prefix, int(node_id[5:])
-    except ValueError:
+    value = node_id[5:]
+    # 旧库考向编码是 8 位十六进制，只能按编码查；册/章/节仍是 v15 数字 ID。
+    if prefix == "kx":
+        return prefix, value
+    if not value.isdigit():
         return None
+    return prefix, int(value)
 
 
 class _Tree:
@@ -303,6 +306,33 @@ def topic_notes(topic_id: str) -> dict[str, Any]:
                 return {"topic": {"id": topic_id, "name": str(row["name"]),
                                   "path": topic_id, "status": "active"}, "notes": []}
     raise BankNotFound(f"大纲里没有节点 {topic_id}")
+
+
+def direction_ids_under(conn: sqlite3.Connection, node_id: str) -> list[int]:
+    """把册/章/节/考向节点展开成考向 id 列表；未知节点抛 BankNotFound。"""
+    parsed = _parse(node_id)
+    if parsed is None:
+        raise BankNotFound(f"大纲里没有节点 {node_id}")
+    prefix, value = parsed
+    if prefix == "kx":
+        row = conn.execute(
+            "SELECT id FROM dim_exam_directions WHERE code = ?", (node_id,)
+        ).fetchone()
+        if row is None:
+            raise BankNotFound(f"大纲里没有节点 {node_id}")
+        return [int(row[0])]
+    tree = _Tree(conn)
+    if prefix == "bo":
+        if value not in tree.books:
+            raise BankNotFound(f"大纲里没有节点 {node_id}")
+        return [
+            int(row["id"]) for row in tree.directions
+            if row["chapter_id"] is not None
+            and int(tree.chapters[int(row["chapter_id"])]["textbook_id"]) == value
+        ]
+    if value not in tree.chapters:
+        raise BankNotFound(f"大纲里没有节点 {node_id}")
+    return sorted(tree.subtree(value))
 
 
 def group_counts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

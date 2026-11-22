@@ -23,6 +23,8 @@ class BankEngineService:
         runtime.configure(
             plugin_dir=context.plugin_dir,
             workspace_data_dir=context.workspace_data_dir,
+            workspace_id=context.workspace_id,
+            root_data_dir=context.root_data_dir,
         )
         self.ready = False
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from jzo_plugin_sdk.dedupe import (
@@ -13,7 +14,16 @@ from jzo_plugin_sdk.dedupe import (
 from jzo_plugin_sdk.errors import BankConflict, BankNotFound
 
 from . import compat_ext
-from .compat_store import _document, _session, connect, delete_question, get_question, replace_document
+from .compat_store import (
+    _delete_in,
+    _document,
+    _replace_in,
+    _session,
+    connect,
+    delete_question,
+    get_question,
+    replace_document,
+)
 
 MAX_GROUPS = 200
 MAX_GROUP_SIZE = 20
@@ -48,9 +58,10 @@ def _diff_fields(documents: list[dict[str, Any]]) -> list[str]:
         return collected
 
     fields: dict[str, set[str]] = {}
+    labels = {"topic_ids": "topics", "source": "sources"}
     for key in ("answer", "solution", "difficulty", "grade", "topic_ids", "source", "extensions"):
         fields[key] = values(key)
-    return sorted(key for key, seen in fields.items() if len(seen) > 1)
+    return sorted(labels.get(key, key) for key, seen in fields.items() if len(seen) > 1)
 
 
 def duplicate_groups() -> dict[str, Any]:
@@ -183,6 +194,7 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
         solution = append_solution(solution, text, len(appended))
 
     taxonomy = dict(documents[0].get("taxonomy") or {})
+    base_topics = set((documents[0].get("taxonomy") or {}).get("topic_ids") or [])
     topic_ids: list[str] = []
     for document in documents:
         for item in (document.get("taxonomy") or {}).get("topic_ids") or []:
@@ -200,31 +212,48 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
     if taxonomy:
         merged["taxonomy"] = taxonomy
     sources = _merge_sources(documents)
+    base_slots = {
+        (str(item.get("paper_title")), str(item.get("question_no") or ""))
+        for item in _source_entries(documents[0])
+    }
+    moved_sources = [
+        f"{item.get('paper_title')}#{item.get('question_no') or ''}"
+        for item in sources
+        if (str(item.get("paper_title")), str(item.get("question_no") or "")) not in base_slots
+    ]
     with _session() as conn:
-        before = int(conn.execute(
-            "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
-        ).fetchone()[0])
-    replaced = replace_document(primary, merged, sources=sources)
-    for item in copies:
-        delete_question(item)
-    with _session() as conn:
-        after = int(conn.execute(
-            "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
-        ).fetchone()[0])
-        leftover = conn.execute(
-            "SELECT COUNT(*) FROM questions WHERE id IN (" + ",".join("?" for _ in copies)
-            + ") AND deleted_at IS NULL", copies,
-        ).fetchone()[0]
-        foreign = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if leftover or foreign or after != before - len(copies):
-        raise MergeRejected("合并核对未通过：副本未摘净或题数不符")
+        try:
+            before = int(conn.execute(
+                "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
+            ).fetchone()[0])
+            replaced = _replace_in(conn, primary, merged, sources=sources,
+                               preserve_sources=False)
+            for item in copies:
+                _delete_in(conn, item)
+            after = int(conn.execute(
+                "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
+            ).fetchone()[0])
+            leftover = conn.execute(
+                "SELECT COUNT(*) FROM questions WHERE id IN (" + ",".join("?" for _ in copies)
+                + ") AND deleted_at IS NULL", copies,
+            ).fetchone()[0]
+            foreign = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if leftover or foreign or after != before - len(copies):
+                conn.rollback()
+                raise MergeRejected("合并核对未通过：副本未摘净或题数不符")
+            conn.commit()
+        except MergeRejected:
+            raise
+        except sqlite3.Error as exc:
+            conn.rollback()
+            raise MergeRejected(f"合并中途失败，已回滚：{exc}") from exc
     return {
         "primary_id": primary,
         "merged": copies,
         "same_fingerprint": not mismatch,
         "fingerprint_mismatch": mismatch,
-        "moved": {"topics": sorted(topic_ids),
-                  "sources": [str(item.get("paper_title")) for item in sources],
+        "moved": {"topics": sorted(set(topic_ids) - base_topics),
+                  "sources": moved_sources,
                   "extensions": sorted(set(taken)),
                   "conflict_extensions": sorted(set(conflicts))},
         "solution_appended_from": appended,

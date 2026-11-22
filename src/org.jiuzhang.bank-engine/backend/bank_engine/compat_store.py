@@ -100,8 +100,24 @@ def _store_snapshots(
     source = document.get("source")
     if not grade and isinstance(source, dict):
         grade = _clean(source.get("grade"), 20)
+    if not grade:
+        for value in extensions.values():
+            if isinstance(value, dict) and _clean(value.get("grade"), 20):
+                grade = _clean(value.get("grade"), 20)
+                break
     if grade and not isinstance(extensions.get(compat_ext.EXT_GRADE_KEY), dict):
         extensions[compat_ext.EXT_GRADE_KEY] = {"grade": grade}
+    images = document.get("images")
+    if isinstance(images, list) and images:
+        extensions[compat_ext.EXT_IMAGES_KEY] = {"images": images}
+    if "tags" in document:
+        tags = document.get("tags")
+        tags = [str(item) for item in tags] if isinstance(tags, list) else []
+        tags = [item for item in tags if item.strip()][:32]
+        if tags:
+            extensions[compat_ext.EXT_TAGS_KEY] = {"tags": tags}
+        else:
+            extensions.pop(compat_ext.EXT_TAGS_KEY, None)
     compat_ext.replace_client_extensions(conn, question_id, extensions)
     for namespace, value in (
         (compat_ext.ANSWER_NS, document.get("answer")),
@@ -219,16 +235,20 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
         return _document(conn, question_id)
 
 
+def _delete_in(conn: sqlite3.Connection, question_id: str) -> None:
+    cursor = conn.execute(
+        "UPDATE questions SET deleted_at = ?, updated_at = ? "
+        "WHERE id = ? AND deleted_at IS NULL",
+        (sdk_questions.now_iso(), sdk_questions.now_iso(), question_id),
+    )
+    if cursor.rowcount == 0:
+        raise BankNotFound(f"题库中没有题目 {question_id}")
+
+
 def delete_question(question_id: str) -> dict[str, Any]:
     """软删：留墓碑行（ID 不复用），读路径一律过滤 ``deleted_at``。"""
     with _session() as conn:
-        cursor = conn.execute(
-            "UPDATE questions SET deleted_at = ?, updated_at = ? "
-            "WHERE id = ? AND deleted_at IS NULL",
-            (sdk_questions.now_iso(), sdk_questions.now_iso(), question_id),
-        )
-        if cursor.rowcount == 0:
-            raise BankNotFound(f"题库中没有题目 {question_id}")
+        _delete_in(conn, question_id)
         conn.commit()
     return {"id": question_id, "deleted": True}
 
@@ -264,9 +284,16 @@ def question_sources(question_id: str) -> dict[str, Any]:
         ).fetchone() is None:
             raise BankNotFound(f"题库中没有题目 {question_id}")
         items = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCES_NS)
-        if not isinstance(items, list):
-            primary = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
-            items = [primary] if isinstance(primary, dict) and primary else []
+        items = list(items) if isinstance(items, list) else []
+        primary = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
+        if isinstance(primary, dict) and primary:
+            slot = (str(primary.get("paper_title") or ""),
+                    str(primary.get("question_no") or ""))
+            known = {(str(item.get("paper_title") or ""),
+                      str(item.get("question_no") or ""))
+                     for item in items if isinstance(item, dict)}
+            if slot not in known:
+                items.insert(0, primary)
     result: list[dict[str, Any]] = []
     for index, item in enumerate(items):
         if not isinstance(item, dict) or not _clean(item.get("paper_title"), 160):
@@ -282,6 +309,40 @@ def question_sources(question_id: str) -> dict[str, Any]:
     return {"question_id": question_id, "items": result}
 
 
+def _replace_in(
+    conn: sqlite3.Connection,
+    question_id: str,
+    document: dict[str, Any],
+    *,
+    sources: list[dict[str, Any]] | None = None,
+    preserve_sources: bool = True,
+) -> dict[str, Any]:
+    current = _document(conn, question_id)
+    document = dict(document)
+    document.setdefault("meta", {})
+    document["meta"] = {
+        **current["meta"],
+        "revision": int(current["meta"].get("revision") or 1) + 1,
+        "updated_at": sdk_questions.now_iso(),
+    }
+    sdk_questions.validate_question(document)
+    question = _prepare(conn, document)
+    try:
+        writer.replace_question(
+            conn, question_id, question,
+            status=_status(current["meta"].get("status")),
+            revision=int(document["meta"]["revision"]),
+            author=_clean(current["meta"].get("author"), 80) or None,
+            schema_version=_clean(document.get("schema_version"), 32) or None,
+            manage_transaction=False,
+        )
+    except EntryRejected as exc:
+        raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+    _store_snapshots(conn, question_id, document, sources,
+                     preserve_sources=preserve_sources)
+    return _document(conn, question_id)
+
+
 def replace_document(
     question_id: str, document: dict[str, Any], *,
     sources: list[dict[str, Any]] | None = None,
@@ -289,27 +350,9 @@ def replace_document(
 ) -> dict[str, Any]:
     """内部整文档覆盖（查重合并用）：调用方负责已合并好内容与分类。"""
     with _session() as conn:
-        current = _document(conn, question_id)
-        document = dict(document)
-        document.setdefault("meta", {})
-        document["meta"] = {
-            **current["meta"],
-            "revision": int(current["meta"].get("revision") or 1) + 1,
-            "updated_at": sdk_questions.now_iso(),
-        }
-        sdk_questions.validate_question(document)
-        question = _prepare(conn, document)
-        try:
-            writer.replace_question(
-                conn, question_id, question,
-                status=_status(current["meta"].get("status")),
-                revision=int(document["meta"]["revision"]),
-                author=_clean(current["meta"].get("author"), 80) or None,
-                schema_version=_clean(document.get("schema_version"), 32) or None,
-            )
-        except EntryRejected as exc:
-            raise sdk_questions.QuestionValidationError([str(exc)]) from exc
-        _store_snapshots(conn, question_id, document, sources,
-                         preserve_sources=preserve_sources)
+        replaced = _replace_in(
+            conn, question_id, document,
+            sources=sources, preserve_sources=preserve_sources,
+        )
         conn.commit()
-        return _document(conn, question_id)
+        return replaced

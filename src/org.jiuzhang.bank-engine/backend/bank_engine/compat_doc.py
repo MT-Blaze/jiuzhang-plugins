@@ -112,15 +112,13 @@ def _solution(conn: sqlite3.Connection, question_id: str) -> str:
 
 
 def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
-    stored = compat_ext.namespace_value(conn, question_id, compat_ext.TAXONOMY_NS)
-    if isinstance(stored, dict) and stored.get("topic_ids"):
-        return stored
     rows = conn.execute(
         "SELECT exam_direction_id FROM question_exam_map WHERE question_id = ?",
         (question_id,),
     ).fetchall()
     if not rows:
-        return None
+        stored = compat_ext.namespace_value(conn, question_id, compat_ext.TAXONOMY_NS)
+        return stored if isinstance(stored, dict) and stored else None
     direction_ids = [int(row[0]) for row in rows]
     marks = ",".join("?" for _ in direction_ids)
     directions = {
@@ -165,6 +163,11 @@ def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
 
 def _source(conn: sqlite3.Connection, question_id: str) -> dict | None:
     stored = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
+    if not (isinstance(stored, dict) and stored):
+        items = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCES_NS)
+        stored = next(
+            (item for item in items if isinstance(item, dict) and item), None
+        ) if isinstance(items, list) else None
     if isinstance(stored, dict) and stored:
         return stored
     exam = conn.execute(
@@ -271,6 +274,19 @@ def assemble(conn: sqlite3.Connection, rows: Iterable[sqlite3.Row], *,
         options = _options(conn, question_id)
         qtype = type_of(row, options, codes)
         option_images = _option_images(conn, question_id)
+        snapshot = compat_ext.namespace_value(
+            conn, question_id, compat_ext.EXT_IMAGES_KEY
+        )
+        snapshot_option_images: dict[str, list[str]] = {}
+        for image in (snapshot.get("images") or []) if isinstance(snapshot, dict) else []:
+            if not isinstance(image, dict) or image.get("role") != "option":
+                continue
+            key = str(image.get("option_key") or "")
+            image_id = str(image.get("id") or "")
+            if key and image_id:
+                bucket = snapshot_option_images.setdefault(key, [])
+                if image_id not in bucket:
+                    bucket.append(image_id)
         document: dict[str, Any] = {
             "schema_version": str(row["schema_version"] or CONTRACT_VERSION),
             "id": question_id,
@@ -279,15 +295,18 @@ def assemble(conn: sqlite3.Connection, rows: Iterable[sqlite3.Row], *,
             "difficulty": difficulties.get(int(row["difficulty_id"]), "") or "L1",
         }
         if options:
-            document["options"] = [
-                {
-                    "key": str(item["option_label"]),
-                    "content": str(item["content"]),
-                    **({"image_ids": option_images[int(item["id"])]}
-                       if int(item["id"]) in option_images else {}),
-                }
-                for item in options
-            ]
+            rendered_options: list[dict[str, Any]] = []
+            for item in options:
+                label = str(item["option_label"])
+                image_ids = list(option_images.get(int(item["id"]), []))
+                for image_id in snapshot_option_images.get(label, []):
+                    if image_id not in image_ids:
+                        image_ids.append(image_id)
+                option = {"key": label, "content": str(item["content"])}
+                if image_ids:
+                    option["image_ids"] = image_ids
+                rendered_options.append(option)
+            document["options"] = rendered_options
         answer = _answer(conn, question_id, qtype, options)
         if answer:
             document["answer"] = answer

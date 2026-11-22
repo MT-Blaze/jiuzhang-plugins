@@ -75,7 +75,8 @@ def _option_rows(document: dict[str, Any]) -> tuple[NewOption, ...]:
             continue
         label = _text(item.get("key") or item.get("label"), 1).upper() or "ABCDEFGH"[index]
         content = _text(item.get("content") or item.get("text"), 20000)
-        if content:
+        image_ids = item.get("image_ids")
+        if content or (isinstance(image_ids, list) and image_ids):
             options.append(NewOption(label, content, False))
     return tuple(options)
 
@@ -307,7 +308,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         raise EntryRejected("质量分档不在字典里")
 
     is_choice = question_type.code in ("choice", "single_choice", "multiple_choice")
-    options = _option_rows(document)
+    options = _option_rows(document) if is_choice else ()
     answer_text, letters = _answer_text(document, is_choice)
     options = _mark_correct(options, letters)
 

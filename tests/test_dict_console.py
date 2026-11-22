@@ -89,7 +89,14 @@ class TextbooksRouteTest(unittest.TestCase):
     def test_plugin_backend_declares_engine_routes(self) -> None:
         from backend import routes as bank_engine
 
-        paths = {route.path for route in bank_engine.router.routes}
+        def walk(router):
+            for route in router.routes:
+                if hasattr(route, "path"):
+                    yield route.path
+                elif hasattr(route, "original_router"):
+                    yield from walk(route.original_router)
+
+        paths = set(walk(bank_engine.router))
         self.assertIn("/api/bank/engine/textbooks", paths)
         self.assertIn("/api/bank/engine/status", paths)
 

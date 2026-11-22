@@ -10,9 +10,10 @@ import re
 from typing import Any, Iterable
 
 from jzo_plugin_sdk import documents as sdk_docs
+from jzo_plugin_sdk.contract import normalize_difficulty
 from jzo_plugin_sdk.errors import BankConflict, BankImportError, BankNotFound
 
-from . import compat_doc, compat_ext, dao_base, writer
+from . import compat_doc, compat_ext, compat_outline, dao_base, writer
 from .compat_store import _clean, _prepare, _session, _status, _store_snapshots
 
 MAX_PAGE_SIZE = 200
@@ -35,19 +36,18 @@ def _direction_scope(
     if topic:
         if not re.fullmatch(TOPIC_ID_RE, topic):
             raise BankConflict("考向节点 ID 非法")
-        row = conn.execute(
-            "SELECT id FROM dim_exam_directions WHERE code = ?", (topic,)
-        ).fetchone()
-        if row is None:
-            raise BankNotFound(f"大纲里没有节点 {topic}")
-        return [int(row[0])]
-    chapter_ids: set[int] = set()
+        return compat_outline.direction_ids_under(conn, topic)
+    chapter_directions: set[int] = set()
     if chapter:
         rows = conn.execute(
-            "SELECT id FROM dim_textbook_chapters WHERE name = ?", (chapter,)
+            "SELECT id, parent_id FROM dim_textbook_chapters WHERE name = ?", (chapter,)
         ).fetchall()
-        chapter_ids = {int(row[0]) for row in rows}
-        if not chapter_ids:
+        for row in rows:
+            prefix = "ch" if row[1] is None else "se"
+            chapter_directions.update(
+                compat_outline.direction_ids_under(conn, f"tp_{prefix}{int(row[0]):08d}")
+            )
+        if not chapter_directions:
             return []
     direction_sql = "SELECT id, chapter_id FROM dim_exam_directions"
     result: list[int] = []
@@ -65,15 +65,16 @@ def _direction_scope(
         for row in conn.execute("SELECT id, textbook_id FROM dim_textbook_chapters")
     }
     for row in conn.execute(direction_sql):
+        direction_id = int(row[0])
         chapter_id = row[1]
         if chapter_id is None:
             continue
         chapter_id = int(chapter_id)
-        if chapter_ids and chapter_id not in chapter_ids:
+        if chapter_directions and direction_id not in chapter_directions:
             continue
         if allowed_books is not None and chapters.get(chapter_id) not in allowed_books:
             continue
-        result.append(int(row[0]))
+        result.append(direction_id)
     return result
 
 
@@ -92,8 +93,9 @@ def _build_where(
     where = ["q.deleted_at IS NULL"]
     params: list[Any] = []
     if difficulty and difficulty != "全部":
+        code = str(normalize_difficulty(difficulty) or difficulty)[:8]
         row = conn.execute(
-            "SELECT id FROM dict_difficulties WHERE code = ?", (difficulty[:8],)
+            "SELECT id FROM dict_difficulties WHERE code = ?", (code,)
         ).fetchone()
         where.append("q.difficulty_id = ?")
         params.append(int(row[0]) if row else -1)
@@ -127,10 +129,14 @@ def _build_where(
             "(q.stem LIKE ? ESCAPE '\\' OR q.id = ?"
             " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
             " AND ((e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
-            " OR (e.namespace = ? AND e.ext_key = 'paper_title' AND e.ext_value LIKE ? ESCAPE '\\'))))"
+            " OR (e.namespace = ? AND e.ext_key = 'paper_title' AND e.ext_value LIKE ? ESCAPE '\\')))"
+            " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+            " AND e.namespace = ? AND e.ext_key LIKE 'school_ids.%'"
+            " AND e.ext_value IN (SELECT code FROM dim_schools"
+            " WHERE name LIKE ? ESCAPE '\\' OR short_name LIKE ? ESCAPE '\\')))"
         )
         params.extend([like, term, compat_ext.EXT_TAGS_KEY, like,
-                       compat_ext.SOURCE_NS, like])
+                       compat_ext.SOURCE_NS, like, compat_ext.SOURCE_NS, like, like])
     if flag:
         if flag == "any":
             where.append(
@@ -223,11 +229,14 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
         }
         todo: list[dict[str, Any]] = []
         skipped = 0
+        updated = 0
         dropped = 0
         for document in prepared:
             if mode == "skip" and document["id"] in existing:
                 skipped += 1
                 continue
+            if document["id"] in existing:
+                updated += 1
             taxonomy = document.get("taxonomy")
             if isinstance(taxonomy, dict):
                 wanted = [item for item in (taxonomy.get("topic_ids") or [])
@@ -235,7 +244,11 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                 allowed = [item for item in wanted if item in known]
                 dropped += len(wanted) - len(allowed)
                 if len(allowed) != len(wanted):
-                    document = {**document, "taxonomy": {**taxonomy, "topic_ids": allowed}}
+                    taxonomy = {key: value for key, value in taxonomy.items()
+                                if key != "topic_ids"}
+                    if allowed:
+                        taxonomy["topic_ids"] = allowed
+                    document = {**document, "taxonomy": taxonomy}
             todo.append(document)
         try:
             conn.execute("BEGIN")
@@ -252,13 +265,13 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                 if document["id"] in existing:
                     writer.replace_question(
                         conn, document["id"], question, **meta,
-                        manage_transaction=False,
+                        manage_transaction=False, allow_missing_answer=True,
                     )
                 else:
                     writer.create_question(
                         conn, question, question_id=document["id"], **meta,
                         created_at=_clean(raw_meta.get("created_at"), 40) or None,
-                        manage_transaction=False,
+                        manage_transaction=False, allow_missing_answer=True,
                     )
                 existing.add(document["id"])
                 _store_snapshots(conn, document["id"], document, None)
@@ -268,6 +281,7 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
             raise
     return {
         "imported": len(todo),
+        "updated": updated,
         "skipped": skipped,
         "dropped_topics": dropped,
         "total": len(prepared),
