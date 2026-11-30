@@ -22,6 +22,7 @@ from jzo_plugin_sdk.media import resolve_image
 
 from .bank_engine import console_catalog, dao_console, service
 from .compat_routes import router as compat_router
+from .console_routes import router as console_router
 
 router = APIRouter(tags=["bank-engine"])
 
@@ -477,3 +478,4 @@ def engine_linkage_remove_tag(direction_id: int, point_id: int) -> dict[str, Any
 
 # 旧宿主题库面整体搬进本插件：路径与形状保持原样，宿主只负责装载与写令牌。
 router.include_router(compat_router)
+router.include_router(console_router)

@@ -14,7 +14,7 @@
   var REQUEST_TIMEOUT_MS = 15000;
   var REFRESH_DEBOUNCE_MS = 280;   // 宿主双名广播（system.question_updated / question.updated），去重
 
-  var PLUGIN_ID = "org.jiuzhang.dashboard";
+  var PLUGIN_ID = "org.jiuzhang.bank-engine";
   var DIFFICULTY_LABELS = { L1: "基础", L2: "中档", L3: "难", L4: "压轴" };
   var TYPE_LABELS = {
     single_choice: "单选", multiple_choice: "多选",
@@ -231,7 +231,7 @@
       if (day) button.appendChild(el("span", "db-tag", day));
       button.addEventListener("click", function () {
         // 跳转由宿主完成：打开录题工作台并载入该题（插件之间不直连，AGENTS 铁律二）
-        notifyHost("system.open_editor", { question_id: item.id, from: "org.jiuzhang.dashboard" });
+        notifyHost("system.open_editor", { question_id: item.id, from: "org.jiuzhang.bank-engine" });
         dock("正在跳转到录题工作台，题目 " + item.id);
       });
       button.setAttribute("aria-label", "在录题工作台打开：" + (item.stem || item.id));

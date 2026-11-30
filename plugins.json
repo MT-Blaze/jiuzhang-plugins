@@ -1,7 +1,7 @@
 {
   "index_version": "1.0",
   "name": "九章算子官方插件索引",
-  "updated_at": "2026-11-23",
+  "updated_at": "2026-11-30",
   "host": {
     "version": "1.2.1",
     "zip_url": "https://gh-proxy.com/https://github.com/MT-Blaze/jiuzhang-operator/archive/refs/heads/main.zip",
@@ -16,11 +16,11 @@
     {
       "id": "org.jiuzhang.bank-engine",
       "name": "九章题库",
-      "version": "3.2.2",
+      "version": "4.0.0",
       "kind": "tool",
       "api_version": "1.0",
-      "description": "九章题库：46 张纯关系表的纯后台数据引擎，注册默认 bank.provider，承接 /api/bank/* 与 /api/basket 全部读写；自身不带任何界面。",
-      "changelog": "3.2.2 随题库视图退役移除 /api/bank/provider 回报里的 bank.active_list / bank.active_stats 两条浏览型兼容命令；bank.provider、题篮与题库读写通道不变（#BANK-VIEW-RETIRE）。\n3.2.1 字典归属拆分（#SPLIT-03）。①新增 /api/bank/engine/dict/catalog 单源目录，学校/教材/知识点/考向分类由引擎自己给，字典画布不再在底座里抄一份。②题库字典界面迁到独立 bank-console 插件，本引擎仍是纯后台 bank.provider，不带任何界面。③清单描述按实际 46 张表更正。\n1. 新增 questions 状态/修订/作者字段与 question_extensions 扩展表，旧 JSON 列不再复用\n2. schema 升到 v15，启动时幂等迁移；旧 core-bank 库与 pending 库保持原样\n3. 底座 /api/bank/* 全部改走 bank.provider，题库引擎成为唯一实现，旧引擎代码移除\n4. 查重指纹算法下沉 jzo_plugin_sdk，底座与插件共用同一份实现",
+      "description": "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考向，数据全部本机落库。",
+      "changelog": "4.0.0 题库三合一（撤销 #SPLIT-03）：数据引擎、题库字典与数据看板合并回单一插件 org.jiuzhang.bank-engine，左栏入口即看板，字典经 contributes.dict_panels 进入；插件 id 与库文件名 org.jiuzhang.bank-engine.v2.db 保持不变，零数据迁移。\n3.2.2 随题库视图退役移除 /api/bank/provider 回报里的 bank.active_list / bank.active_stats 两条浏览型兼容命令；bank.provider、题篮与题库读写通道不变（#BANK-VIEW-RETIRE）。\n3.2.1 字典归属拆分（#SPLIT-03）。①新增 /api/bank/engine/dict/catalog 单源目录，学校/教材/知识点/考向分类由引擎自己给，字典画布不再在底座里抄一份。②题库字典界面迁到独立 bank-console 插件，本引擎仍是纯后台 bank.provider，不带任何界面。③清单描述按实际 46 张表更正。\n1. 新增 questions 状态/修订/作者字段与 question_extensions 扩展表，旧 JSON 列不再复用\n2. schema 升到 v15，启动时幂等迁移；旧 core-bank 库与 pending 库保持原样\n3. 底座 /api/bank/* 全部改走 bank.provider，题库引擎成为唯一实现，旧引擎代码移除\n4. 查重指纹算法下沉 jzo_plugin_sdk，底座与插件共用同一份实现",
       "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",
       "mirrors": [
         "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",
@@ -28,23 +28,6 @@
         "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip"
       ],
       "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.bank-engine",
-      "min_host_version": "1.2.0"
-    },
-    {
-      "id": "org.jiuzhang.bank-console",
-      "name": "题库字典",
-      "version": "1.0.0",
-      "kind": "tool",
-      "api_version": "1.0",
-      "description": "题库字典控制台：学校、教材、知识点与考向的增删改查画布，数据全部来自活跃题库引擎。",
-      "changelog": "1.0.0 题库字典从底座 /dict 私有页拆出（#SPLIT-03）。①学校、教材、章节、标签、场景与考向等题库数据字典由本插件承载，页面 /bank-console 与静态资源随插件发布。②分类目录读活跃 bank.provider 的 /api/bank/engine/dict/catalog，不在插件里硬编码表清单。③清单声明 contributes.dict_panels（capability=bank.dict），宿主按清单把面板原地铺进画布。④记号标准字典不随本插件走，留在录题工作台。",
-      "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-console.zip",
-      "mirrors": [
-        "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-console.zip",
-        "https://cdn.jsdelivr.net/gh/MT-Blaze/jiuzhang-plugins@main/plugins/org.jiuzhang.bank-console.zip",
-        "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-console.zip"
-      ],
-      "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.bank-console",
       "min_host_version": "1.2.1"
     },
     {
@@ -94,23 +77,6 @@
         "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.editor.zip"
       ],
       "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.editor",
-      "min_host_version": "1.2.1"
-    },
-    {
-      "id": "org.jiuzhang.dashboard",
-      "name": "数据看板",
-      "version": "1.0.7",
-      "kind": "renderer",
-      "api_version": "1.0",
-      "description": "录题战绩一览：总题数、今日入库、待审核、已落库四张数据卡片，可切换近一周/近一月/近一年的绿格子入库热力图，以及最近录入的 5 道题（点击直达录题工作台）。全部数据来自活跃题库的只读看板通道。需底座 v1.2.1 及以上。",
-      "changelog": "1.0.7 默认页由清单声明（#SPLIT-03）。①清单新增 default_view=true，底座启动页与前端兜底都只读该字段，不再写死数据看板 id。②字典右栏分类目录改读插件清单贡献，数据看板逻辑不变。\n1. 热力图新增【近一周】【近一月】【近一年】三档时间切换，标题旁一键切换，默认近一年\n2. 近一月渲染 30 天宽格子排 5 行；近一周 7 格单行放大，格内直显周几与当日题数\n3. 切档在缓存数据上按日期切片，秒切不重复请求后端；悬停仍显示日期与当日题数\n4. 右栏全局设置随学段 / 学科级联刷新教材版本清单，跨学段版本不再串入\n5. index.html 引用全部带 ?v=1.0.7",
-      "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.dashboard.zip",
-      "mirrors": [
-        "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.dashboard.zip",
-        "https://cdn.jsdelivr.net/gh/MT-Blaze/jiuzhang-plugins@main/plugins/org.jiuzhang.dashboard.zip",
-        "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.dashboard.zip"
-      ],
-      "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.dashboard",
       "min_host_version": "1.2.1"
     }
   ]

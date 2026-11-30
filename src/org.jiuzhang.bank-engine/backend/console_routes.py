@@ -1,4 +1,4 @@
-"""题库字典控制台的页面与静态资源：页面归本插件，数据仍走活跃题库引擎。"""
+"""题库字典页与静态资源：随引擎同包发布，页面与数据共用一个插件。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ from pathlib import Path, PurePosixPath
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
-from jzo_plugin_sdk import PluginContext
 
 router = APIRouter(tags=["bank-console"])
 
@@ -47,20 +46,4 @@ def bank_console_asset(asset_path: str) -> FileResponse:
     return FileResponse(target, media_type=media_type, headers=_HEADERS)
 
 
-class BankConsoleService:
-    def __init__(self, context: PluginContext) -> None:
-        self.context = context
-        self.router = router
-
-    def start(self) -> None:
-        return None
-
-    def stop(self) -> None:
-        return None
-
-
-def create(context: PluginContext) -> BankConsoleService:
-    return BankConsoleService(context)
-
-
-__all__ = ["BankConsoleService", "create", "router"]
+__all__ = ["router"]

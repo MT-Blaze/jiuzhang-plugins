@@ -1,28 +1,37 @@
 schema_version = "1.0"
 id = "org.jiuzhang.bank-engine"
 name = "九章题库"
-version = "3.2.2"
+version = "4.0.0"
 api_version = "1.0"
 kind = "tool"
-description = "九章题库：46 张纯关系表的纯后台数据引擎，注册默认 bank.provider，承接 /api/bank/* 与 /api/basket 全部读写；自身不带任何界面。"
+description = "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考向，数据全部本机落库。"
 author = "九章算子"
 license = "Apache-2.0"
-min_host_version = "1.2.0"
+min_host_version = "1.2.1"
 uninstallable = false
-headless = true
-show_in_sidebar = false
-slots = []
-capabilities = ["bank.provider"]
+default_view = true
+slots = ["question.card", "stage.center", "sidebar.right"]
+capabilities = ["bank.provider", "bank.dict", "question.render"]
 permissions = ["questions:read", "questions:write"]
+
+[entry]
+frontend = "dist/index.html"
 
 [backend]
 module = "backend"
 factory = "create"
 api_version = "1.0"
 
+[stage]
+region = "center"
+mode = "embed"
+title = "数据看板"
+priority = 100
+singleton = true
+
 [bus]
-subscribe = []
-publish = []
+subscribe = ["question.updated", "system.question_updated"]
+publish = ["region.dock", "system.open_editor"]
 
 [contributes]
 
@@ -102,3 +111,12 @@ maxLength = 64
 type = "string"
 description = "按节点名搜索"
 maxLength = 60
+
+[[contributes.dict_panels]]
+key = "bank"
+title = "题库字典"
+capability = "bank.dict"
+catalog_url = "/api/bank/engine/dict/catalog"
+page_url = "/bank-console"
+globals_url = "/api/bank/engine/meta"
+versions_url = "/api/bank/engine/textbook-versions"

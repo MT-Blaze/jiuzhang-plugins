@@ -337,6 +337,6 @@
 
   window.DcGlobals = {
     init: init, apply: apply, current: current, query: query, label: label,
-    EVENT_NAME: EVENT_NAME, STORAGE_KEY: STORAGE_KEY
+    EVENT_NAME: EVENT_NAME
   };
 })();
