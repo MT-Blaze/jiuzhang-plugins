@@ -88,6 +88,30 @@ def crop_png(png: bytes, bbox: list[float]) -> bytes:
         return b""
 
 
+UPSCALE_FACTOR = 2
+
+
+def upscale_png(png: bytes, factor: int = UPSCALE_FACTOR) -> bytes:
+    """缺字块放大：约 2mm 的小字在 300dpi 只有二三十像素，空回时放大一倍再送。
+
+    只放大不编图；读不出来交空字节，由调用方按空回兜底。
+    """
+    if not png:
+        return b""
+    from PIL import Image
+
+    try:
+        with Image.open(io.BytesIO(png)) as image:
+            image = image.convert("RGB")
+            width, height = image.size
+            out = io.BytesIO()
+            image.resize((max(1, width * factor), max(1, height * factor)),
+                         Image.LANCZOS).save(out, "PNG")
+            return out.getvalue()
+    except Exception:  # noqa: BLE001 - 放大失败按没有处理，交空回兜底
+        return b""
+
+
 def _mineru_spans(item: dict[str, Any], png: bytes) -> list[dict[str, Any]]:
     """MinerU 公式块：归一化 0–1 bbox → 同张题图像素。"""
     from PIL import Image
@@ -283,6 +307,22 @@ async def dispatch(entry: dict[str, Any], png: bytes,
     return {"ok": False,
             "detail": str(entry.get("detail") or "")
             or "选中席位没有可用的公式重认通道，请改选整题座（MinerU/云端 AI OCR/本地VLM）。"}
+
+
+async def dispatch_piece(entry: dict[str, Any], crop: bytes, origin: str,
+                         item: dict[str, Any]) -> dict[str, Any]:
+    """组合路单块转写：缺字块空回放大一倍再试一次；位图块只试一次（控成本）。
+
+    combo 与验收探针共用此函数，保证「产品怎么补」与「怎么验」是同一段代码。
+    """
+    outcome = await dispatch(entry, crop, item)
+    latex = str(outcome.get("latex") or "").strip() if outcome.get("ok") else ""
+    if latex or origin != "missing_math" or not crop:
+        return outcome
+    retry = await dispatch(entry, upscale_png(crop), item)
+    if str(retry.get("latex") or "").strip():
+        return retry
+    return retry if retry.get("detail") else outcome
 
 
 def replace_fragment(stem: str, span: dict[str, Any], new_latex: str) -> str | None:

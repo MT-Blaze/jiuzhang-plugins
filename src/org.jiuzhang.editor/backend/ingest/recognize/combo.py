@@ -106,13 +106,13 @@ async def run_combo(batch_id: str, items: list[dict[str, Any]], indexes: list[in
         changed = False
         failed = ""
         for span in spans:
+            origin = str(span.get("origin") or "")
             crop = recognize_formula.crop_png(png, span["bbox"])
-            outcome = await recognize_formula.dispatch(entry, crop, item)
+            outcome = await recognize_formula.dispatch_piece(entry, crop, origin, item)
             latex = str(outcome.get("latex") or "").strip() if outcome.get("ok") else ""
             if not latex:
                 failed = str(outcome.get("detail") or "公式转写为空")
                 break
-            origin = str(span.get("origin") or "")
             if origin == "missing_math" and span.get("fraction_lines"):
                 replaced = missing_math_images.replace_fraction(stem, span, latex)
                 if replaced is None:
