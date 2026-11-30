@@ -1,10 +1,10 @@
 """识别引擎总调度：选了谁就只走谁。
 
-- 自动 → catalog [auto] 段 image_seat 默认整题座直转（PDF 统一扫描，初值 MinerU 本地）；
+- 自动＋文字卷 → 原文直取正文；只补缺字/行内位图公式，补不动整题退识别；
+- 自动＋纯图卷 → catalog [auto] 段 image_seat 默认整题座直转（初值 MinerU 本地）；
 - 默认座未就绪/未装 → 显性失败清单＋人话引导（装/指派/改默认），绝不静默换座；
 - 具体档：引擎名单与步骤全由插件 catalog 声明（plan_recognize／aliases_recognize），
   底座只认步骤实现名、不认模型；失败 ok=False 显性化，不级联、不偷换。
-- PDF 不再走「文字直取＋公式裁图」组合路；即使旧批次路由带 text_layer，也按扫描识别。
 """
 
 from __future__ import annotations
@@ -14,7 +14,8 @@ from typing import Any, Callable
 
 from ...ai.platform import center as ai_center
 from . import (
-    ai as recognize_ai, mineru as recognize_mineru,
+    ai as recognize_ai, combo as recognize_combo, formula as recognize_formula,
+    local as recognize_local, mineru as recognize_mineru,
     mineru_local as recognize_mineru_local, mineru_service,
     shared as recognize_shared, vlm_local as recognize_vlm_local, vlm_service,
 )
@@ -196,6 +197,72 @@ async def _auto_image(batch_id: str, items: list[dict[str, Any]],
     route["phase"] = "done"
     route["done"] = True
     return route
+
+
+async def _combo_fill(batch_id: str, items: list[dict[str, Any]],
+                      report: dict[str, Any], route: dict[str, Any],
+                      on_progress: Callable[[dict[str, Any]], None] | None,
+                      seat: str, prefix: str) -> dict[str, Any]:
+    """原文直取正文＋缺字/位图公式回填；坏题与补不动的题整题兜底。"""
+    total = len(items)
+    local = recognize_local.probe(items, report)
+    bad = {int(index) for index in local.get("bad_indexes") or []}
+    good = [index for index in range(total) if index not in bad]
+    page_images, pdf_bytes = await asyncio.to_thread(
+        recognize_formula.batch_context, batch_id)
+    combo = await recognize_combo.run_combo(
+        batch_id, items, good, seat, route, on_progress, page_images, pdf_bytes)
+    notes = ["%s→原文直取正文。" % prefix]
+    if combo.get("attempted"):
+        notes.append("缺字/位图公式 %d 道交「%s」，%d 道原位回填。" % (
+            combo["attempted"], seat or "无", combo["filled"]))
+    if combo.get("backfilled"):
+        notes.append("%d 处公式已原位回填。" % combo["backfilled"])
+        route["backfill"] = {"filled": int(combo["backfilled"]),
+                             "pending": int(combo.get("inline_pending") or 0)}
+    if combo.get("pending_marks"):
+        notes.append("%d 道题公式标待核（%s），正文保留原文直取。" % (
+            combo["pending_marks"], combo.get("seat_reason") or "公式转写未成功"))
+    elif combo.get("seat_reason"):
+        notes.append(combo["seat_reason"])
+    fallback = sorted(bad | {int(index) for index in combo.get("unresolved_indexes") or []})
+    if fallback and combo.get("seat_ready"):
+        notes.append("%d 道坏题或公式补不动，走整题识别兜底并明示。" % len(fallback))
+        await _auto_image(batch_id, items, route, on_progress, indexes=fallback,
+                          prefix="整题兜底")
+        notes.append(str(route.get("note") or ""))
+    elif fallback:
+        notes.append("%d 道题有公式但公式座不可用，保留原文直取并标待核。"
+                     % len(fallback))
+    route["note"] = " ".join(note for note in notes if note)
+    return route
+
+
+async def _auto_text(batch_id: str, items: list[dict[str, Any]],
+                     report: dict[str, Any], route: dict[str, Any],
+                     on_progress: Callable[[dict[str, Any]], None] | None) -> dict[str, Any]:
+    """文字卷自动分流：正文原文直取，公式裁图交默认公式座。"""
+    from .. import registry
+
+    seat = registry.auto_seats()["auto_formula_seat"]
+    route["auto_formula_seat"] = seat
+    await _combo_fill(batch_id, items, report, route, on_progress, seat,
+                      "自动分流（文字卷）")
+    route["mode"] = "auto_combo"
+    route["phase"] = "done"
+    route["done"] = True
+    return route
+
+
+async def fill_text_batch(batch_id: str, items: list[dict[str, Any]], engine: str,
+                          report: dict[str, Any], route: dict[str, Any],
+                          on_progress: Callable[[dict[str, Any]], None] | None = None
+                          ) -> dict[str, Any]:
+    """文字卷：自动档走原文直取组合路；具体档只走选中通道。"""
+    picked = normalize_engine(engine)
+    if picked != RECOGNIZE_AUTO:
+        return await _fill_single(picked, batch_id, items, len(items), route, on_progress)
+    return await _auto_text(batch_id, items, report, route, on_progress)
 
 
 async def fill_batch(batch_id: str, items: list[dict[str, Any]], engine: str,

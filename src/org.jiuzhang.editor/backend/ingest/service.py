@@ -302,7 +302,9 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
 
         if scan_mode:
             health = page_render.pdf_text_health(data)
-            route = scan_route(picked_layout, picked_recognize, health, gate_note)
+            # 文本层读得出字且没乱码：正文原文直取，缺字/位图公式按坐标补；纯图/乱码卷才整页 OCR。
+            use_text = bool(health.get("has_text_layer")) and not bool(health.get("garbled"))
+            route = scan_route(picked_layout, picked_recognize, health, gate_note, text_direct=use_text)
             append_notes(route, notes + page_notes)
             if page_images:
                 layout = await layout_router.run_scan(name, data, page_images, picked_layout, health)
@@ -320,11 +322,9 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                     fallback="原卷页图挂到批次上失败，批次留着，可重新拖入这份文件")
                     drop_assets(page_images)
                     continue
-                # 自动切图入池：坐标已经算好，不再等老师逐框点确认。
-                # PDF 统一扫描：题块只落占位壳，正文与公式都交给本地 OCR。
-                split_notes = auto_split_pages(
-                    name, data, batch_id, page_images, layout, ledger,
-                    text_direct=False)
+                # 自动切图入池：坐标已算好；文本卷落原文正文，纯图卷落占位壳交 OCR。
+                split_notes = auto_split_pages(name, data, batch_id, page_images, layout,
+                                               ledger, text_direct=use_text)
                 if split_notes:
                     ledger_failure(ledger, file=name, page_no=0, step="自动切题",
                                    reason="；".join(split_notes),
@@ -333,8 +333,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 if any((entry.get("regions") or []) for entry in page_images):
                     if not split_notes:
                         progress(f"{name} 自动切题落池完成，逐题识别开工")
-                    route = await fill_scan_batch(
-                        batch_id, picked_recognize, health, picked_layout, layout, gate_note)
+                    route = await fill_scan_batch(batch_id, picked_recognize, health,
+                                                  picked_layout, layout, gate_note, text_direct=use_text)
                     ledger_stats(ledger, name, route)
                 else:
                     progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")

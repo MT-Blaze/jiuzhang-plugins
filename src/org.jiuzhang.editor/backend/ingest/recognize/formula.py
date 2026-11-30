@@ -22,7 +22,7 @@ from ...ai.recognition import recognize as ai_recognize
 from jzo_plugin_sdk.content import scan_text
 from . import (
     inline_formula_images, mineru_extract, mineru_local, mineru_service,
-    shared as recognize_shared, vlm_local, vlm_service,
+    missing_math_images, shared as recognize_shared, vlm_local, vlm_service,
 )
 
 logger = logging.getLogger(__name__)
@@ -204,8 +204,22 @@ def discover_spans(item: dict[str, Any], page_images: list[dict[str, Any]] | Non
     if page_images and pdf_bytes:
         spans = _textlayer_spans(item, page_images, pdf_bytes)
         inline = inline_formula_images.discover(item, page_images, pdf_bytes, spans)
-        return inline_formula_images.merge_spans(spans, inline)
+        spans = inline_formula_images.merge_spans(spans, inline)
+        missing = missing_math_images.discover(item, page_images, pdf_bytes, spans)
+        return inline_formula_images.merge_spans(spans, missing)
     return []
+
+
+def discover_missing_spans(item: dict[str, Any],
+                           page_images: list[dict[str, Any]],
+                           pdf_bytes: bytes) -> list[dict[str, Any]]:
+    """组合路只补文本层缺字与行内位图；读得出来的公式不再送模型重认。"""
+    if not page_images or not pdf_bytes:
+        return []
+    inline = inline_formula_images.discover(item, page_images, pdf_bytes, [])
+    spans = inline_formula_images.merge_spans([], inline)
+    missing = missing_math_images.discover(item, page_images, pdf_bytes, spans)
+    return inline_formula_images.merge_spans(spans, missing)
 
 
 def _strip_math(text: str) -> str:
@@ -289,7 +303,8 @@ def replace_fragment(stem: str, span: dict[str, Any], new_latex: str) -> str | N
     return None
 
 
-def mark_pending(item: dict[str, Any], batch_id: str) -> bool:
+def mark_pending(item: dict[str, Any], batch_id: str,
+                 origin: str = "review.reidentify") -> bool:
     """公式待核标记：只挂 extensions 待核旗，不改正文。"""
     document = dict(item.get("question") or {})
     extensions = dict(document.get("extensions") or {})
@@ -297,4 +312,4 @@ def mark_pending(item: dict[str, Any], batch_id: str) -> bool:
     editor["formula_pending"] = True
     extensions[EDITOR_NS] = editor
     document["extensions"] = extensions
-    return recognize_shared.save_back(item, document, batch_id, "review.reidentify")
+    return recognize_shared.save_back(item, document, batch_id, origin)
