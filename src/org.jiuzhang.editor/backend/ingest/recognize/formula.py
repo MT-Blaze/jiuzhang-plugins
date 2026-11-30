@@ -89,10 +89,11 @@ def crop_png(png: bytes, bbox: list[float]) -> bytes:
 
 
 UPSCALE_FACTOR = 2
+RETRY_UPSCALE_FACTOR = 4
 
 
 def upscale_png(png: bytes, factor: int = UPSCALE_FACTOR) -> bytes:
-    """缺字块放大：约 2mm 的小字在 300dpi 只有二三十像素，空回时放大一倍再送。
+    """缺字块放大：约 2mm 的小字在 300dpi 只有二三十像素，空回时逐级放大再送。
 
     只放大不编图；读不出来交空字节，由调用方按空回兜底。
     """
@@ -311,18 +312,20 @@ async def dispatch(entry: dict[str, Any], png: bytes,
 
 async def dispatch_piece(entry: dict[str, Any], crop: bytes, origin: str,
                          item: dict[str, Any]) -> dict[str, Any]:
-    """组合路单块转写：缺字块空回放大一倍再试一次；位图块只试一次（控成本）。
+    """组合路单块转写：缺字块空回按 2× → 4× 分级放大重试，最多 3 次调用；位图块只试一次。
 
+    只有空回才多花调用：首发命中 1 次，2× 命中 2 次，2× 仍空才走 4× 的第 3 次。
     combo 与验收探针共用此函数，保证「产品怎么补」与「怎么验」是同一段代码。
     """
     outcome = await dispatch(entry, crop, item)
     latex = str(outcome.get("latex") or "").strip() if outcome.get("ok") else ""
     if latex or origin != "missing_math" or not crop:
         return outcome
-    retry = await dispatch(entry, upscale_png(crop), item)
-    if str(retry.get("latex") or "").strip():
-        return retry
-    return retry if retry.get("detail") else outcome
+    for factor in (UPSCALE_FACTOR, RETRY_UPSCALE_FACTOR):
+        outcome = await dispatch(entry, upscale_png(crop, factor), item)
+        if outcome.get("ok") and str(outcome.get("latex") or "").strip():
+            return outcome
+    return outcome
 
 
 def replace_fragment(stem: str, span: dict[str, Any], new_latex: str) -> str | None:
