@@ -22,7 +22,7 @@ from ..platform import center as ai_center
 from ..platform.client import OpenAICompatibleProvider
 from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
-from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser
+from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
 
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
@@ -148,8 +148,14 @@ def _normalize_type(raw: Any, options: list[dict[str, str]], has_fillin: bool) -
     return kind
 
 
-def normalize_question(document: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """模型输出 → 契约口径的结构化题；缺什么就老实留空，不猜。"""
+def normalize_question(document: dict[str, Any], context: dict[str, Any],
+                       warnings: list[str] | None = None) -> dict[str, Any]:
+    """模型输出 → 契约口径的结构化题；缺什么就老实留空，不猜。
+
+    折行/记号/作答位统一走 ``question_text.clean_recognized_text``（军令 #52）；
+    合并时的「短数字碎片」警告经 ``warnings`` 交回调用方，不吞掉。
+    """
+    warnings = warnings if warnings is not None else []
     stem = _clean_text(document.get("stem"), 8000)
     stem = re.sub(r"\\begin\{(question|problem)\}", "", stem)
     stem = re.sub(r"\\end\{(question|problem)\}", "", stem)
@@ -188,12 +194,24 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any]) -> dic
     if difficulty not in DIFFICULTIES:
         difficulty = "L2"
 
+    cleaned = question_text.clean_recognized_text(stem, kind, "题干")
+    warnings.extend(cleaned["warnings"])
+    stem = cleaned["text"]
+    for index, option in enumerate(options):
+        label = "选项%s" % (option["key"] or chr(ord("A") + index))
+        polished = question_text.clean_recognized_text(option["content"], "", label)
+        option["content"] = polished["text"]
+        warnings.extend(polished["warnings"])
+    polished_solution = question_text.clean_recognized_text(
+        _clean_text(solution, 8000), "", "解析")
+    warnings.extend(polished_solution["warnings"])
+
     return {
         "type": kind,
         "stem": stem,
         "options": options if kind in ("single_choice", "multiple_choice") else [],
         "answer": _clean_text(answer_text, 2000),
-        "solution": _clean_text(solution, 8000),
+        "solution": polished_solution["text"],
         "question_no": question_no,
         "difficulty": difficulty,
     }
@@ -280,13 +298,19 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
     solution_text = _clean_text(document.get("solution") or document.get("analysis"), 8000)
     if not solution_text:
         return {"ok": False, "detail": "模型没给出解析正文；题干可能不完整，补全后再试。"}
+    polished = question_text.clean_recognized_text(solution_text, "", "解析")
+    solution_text = polished["text"]
     question["answer"] = answer_text
     question["solution"] = solution_text
+    note = _raw_text(document.get("note"), 200)
+    if polished["warnings"]:
+        note = "；".join(([note] if note else []) + polished["warnings"])
     return {
         "ok": True,
         "question": question,
         "source": build_exam_source(question),
-        "note": _raw_text(document.get("note"), 200),
+        "note": note,
+        "warnings": polished["warnings"],
         "mock": bool(result.get("mock")),
         "model": binding.model,
     }
@@ -350,15 +374,20 @@ async def recognize(
     if not isinstance(document, dict):
         return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
 
-    question = normalize_question(document, payload)
+    warnings: list[str] = []
+    question = normalize_question(document, payload, warnings)
     if not question["stem"]:
         return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
     source = build_exam_source(question)
+    note = str(result.get("note") or "")[:200]
+    if warnings:
+        note = "；".join(([note] if note else []) + warnings)
     return {
         "ok": True,
         "question": question,
         "source": source,
-        "note": str(result.get("note") or "")[:200],
+        "note": note,
+        "warnings": warnings,
         "mock": bool(result.get("mock")),
         "model": binding.model,
     }

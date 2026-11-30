@@ -97,17 +97,21 @@
     return result;
   }
 
-  // 原卷题干常自带作答括号（全角/半角、中间有空格或没有都算）。
-  // 只要题干里已经有一个空括号，就绝不再追加——否则出现「（ ）（  ）」。
-  var EMPTY_BRACKET = /[（(][ \t\u3000]*[）)]/;
-  // 旧版追加逻辑留下的连体空括号：并成一个，多出的那截直接收掉。
-  var DUP_BRACKET = /([（(][ \t\u3000]*[）)])(?:[ \t]*[（(][ \t\u3000]*[）)])+/g;
+  // 作答位单源口径（同底座 question_text.clean_answer_slot）：
+  // 原卷题干自带的空括号一律删净，末尾落一个 \paren；已有 \paren 只留一个。
+  var EMPTY_BRACKET = /[（(][ \t\u3000]*[）)]/g;
+  var PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?/g;
 
   function ensureChoiceBracket(stem, multi) {
-    var text = String(stem == null ? "" : stem).replace(/\s+$/, "");
-    text = text.replace(DUP_BRACKET, "$1");
+    var text = String(stem == null ? "" : stem).replace(/\s+$/, "").replace(EMPTY_BRACKET, "");
+    var kept = false;
+    text = text.replace(PAREN_TOKEN, function (token) {
+      if (kept) return "";
+      kept = true;
+      return token;
+    });
     if (multi && text.indexOf("（多选）") < 0) text += "（多选）";
-    if (!EMPTY_BRACKET.test(text)) text += "（  ）";
+    if (!kept) text += "\\paren";
     return text;
   }
 

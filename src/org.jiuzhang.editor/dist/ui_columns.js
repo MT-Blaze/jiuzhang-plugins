@@ -60,9 +60,22 @@
 
   var renderTimer = 0;
   var scrollLock = false;
-  var scrollRestore = false;
-
+  var scrollRestore = false; var alignFrame = 0;
   // ---------- 三栏渲染 ----------
+
+  /** 题图异步解码：落地后这一行会把下面整栏顶歪，错开一行；load 不冒泡，只能捕获，一帧合并一次。 */
+  function alignSoon() {
+    if (!alignFrame) alignFrame = window.requestAnimationFrame(function () {
+      alignFrame = 0;
+      if (root && !root.hidden && state.mode !== "compare") alignRows();
+    });
+  }
+
+  function watchAsyncImages() {
+    [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (body) {
+      if (body) ["load", "error"].forEach(function (type) { body.addEventListener(type, alignSoon, true); });
+    });
+  }
 
   /** 这一题自己的配图：真题看 images；没有就退到本批次的原卷页；假数据才用 dev 占位图。 */
   function itemImage(item) {
@@ -93,11 +106,7 @@
       img.alt = picture.page
         ? "第 " + (index + 1) + " 题 · 原卷第 " + picture.page + " 页"
         : "第 " + (index + 1) + " 题原图";
-      // 题图是异步解码的：renderAll 量行高时它还没长完，事后撑高格子会让这一行
-      // 的虚线整体下坠。每张图落地都补一次重对齐，三栏虚线才逐行同线。
-      img.addEventListener("load", function () {
-        window.requestAnimationFrame(alignRows);
-      });
+      // 题图异步解码，落地后由 watchAsyncImages 统一重对齐，这里只管失败兜底。
       img.addEventListener("error", function () {
         if (img.parentNode) {
           img.parentNode.replaceChild(el("p", "ed-img-missing", "原图读取失败"), img);
@@ -428,6 +437,8 @@
         : [imageBodyEl, sourceBodyEl, renderBodyEl];
       for (var index = 0; index < state.items.length; index += 1) {
         var cells = bodies.map(function (body) { return body.children[index]; });
+        // 先清掉上一轮的 minHeight：它只增不减，图片晚到或源码变短会把行一直垫在旧高度上。
+        cells.forEach(function (cell) { if (cell) cell.style.minHeight = ""; });
         var rowH = 0;
         cells.forEach(function (cell) {
           if (!cell) return;
@@ -750,6 +761,7 @@
     window.requestAnimationFrame(function () { scrollLock = false; });
   }
 
+    watchAsyncImages();
     return {
       activeFromScroll: activeFromScroll,
       alignRows: alignRows,

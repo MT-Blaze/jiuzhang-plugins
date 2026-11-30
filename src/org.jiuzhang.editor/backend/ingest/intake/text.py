@@ -11,7 +11,7 @@ from typing import Any
 
 from . import boundaries, exam_zh
 from .docx_extract import DocxExtract, extract_docx_document_full
-from jzo_plugin_sdk.content import dollar_number, question_parser, unit_norm
+from jzo_plugin_sdk.content import dollar_number, question_parser, question_text, unit_norm
 
 __all__ = [
     "DEFAULT_DIFFICULTY",
@@ -183,12 +183,12 @@ def _match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[
 
 
 def _document(stem: str, options: list[dict[str, str]], answer_text: str,
-              blanks: int, solution: str = "", question_no: str = "") -> dict[str, Any]:
+              blanks: int, solution: str = "", question_no: str = "",
+              warnings: list[str] | None = None) -> dict[str, Any]:
     """按解析结果拼一道**契约口径**的题目文档。"""
+    warnings = warnings if warnings is not None else []
     stem = question_parser.normalize_latex(stem)
     stem = dollar_number.unwrap_bare_number_dollars(stem)[0]
-    stem = _FILLIN_RE.sub("＿＿＿＿", stem)
-    document: dict[str, Any] = {"stem": stem, "difficulty": DEFAULT_DIFFICULTY}
     clean_options = [
         {"key": option["key"],
          "content": dollar_number.unwrap_bare_number_dollars(
@@ -199,7 +199,24 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         keys = _match_choice_keys(answer_text, clean_options)
         # 速查表里 2 个以上字母就是多选：答案本身就是最硬的依据，不靠题干自报。
         multi = len(keys) >= 2 or "（多选）" in stem or "(多选)" in stem
-        document["type"] = "multiple_choice" if multi else "single_choice"
+        kind = "multiple_choice" if multi else "single_choice"
+    elif blanks > 0:
+        kind, keys = "fill_blank", []
+    else:
+        kind, keys = "solution", []
+    # 识别/直取出口统一清洗：折行、漏网记号、作答位（军令 #52）。
+    cleaned = question_text.clean_recognized_text(stem, kind, "题干")
+    warnings.extend(cleaned["warnings"])
+    # 存库口径不变：作答位命令在入库这一层仍落成全角下划线。
+    stem = _FILLIN_RE.sub("＿＿＿＿", cleaned["text"])
+    for index, option in enumerate(clean_options):
+        label = "选项%s" % (option["key"] or chr(ord("A") + index))
+        polished = question_text.clean_recognized_text(option["content"], "", label)
+        option["content"] = polished["text"]
+        warnings.extend(polished["warnings"])
+    document: dict[str, Any] = {"stem": stem, "difficulty": DEFAULT_DIFFICULTY}
+    if clean_options:
+        document["type"] = kind
         document["options"] = clean_options
         if keys:
             if document["type"] == "multiple_choice":
@@ -208,16 +225,14 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
             elif len(keys) == 1:
                 document["answer"] = {"kind": "choice", "choice_keys": keys,
                                       "final": keys[0]}
-    elif blanks > 0:
-        document["type"] = "fill_blank"
-        if answer_text:
-            document["answer"] = {"kind": "text", "content": answer_text, "final": answer_text}
     else:
-        document["type"] = "solution"
+        document["type"] = kind
         if answer_text:
             document["answer"] = {"kind": "text", "content": answer_text, "final": answer_text}
     if solution:
-        document["solution"] = question_parser.normalize_latex(solution)
+        polished = question_text.clean_recognized_text(solution, "", "解析")
+        warnings.extend(polished["warnings"])
+        document["solution"] = question_parser.normalize_latex(polished["text"])
     if question_no:
         document["source"] = {"question_no": question_no}
     # 全部识别/文字直取路径都从这里出最终题目 dict：单位归一只做这一遍。
@@ -230,7 +245,8 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     return document
 
 
-def _document_from_exam_zh(block: dict[str, Any]) -> dict[str, Any] | None:
+def _document_from_exam_zh(block: dict[str, Any],
+                           warnings: list[str] | None = None) -> dict[str, Any] | None:
     """一段 exam-zh 源码 → 一道题；拆不出题干就返回 None（如实跳过）。"""
     body, choices = exam_zh.choices_of(block["body"])
     stem = body.strip()
@@ -249,7 +265,7 @@ def _document_from_exam_zh(block: dict[str, Any]) -> dict[str, Any] | None:
     options = [{"key": chr(ord("A") + index), "content": item}
                for index, item in enumerate(choices)]
     blanks = len(_FILLIN_RE.findall(stem))
-    return _document(stem, options, answer_text, blanks, analysis)
+    return _document(stem, options, answer_text, blanks, analysis, warnings=warnings)
 
 
 def _split_numbered(text: str) -> list[tuple[str, str]]:
@@ -347,7 +363,7 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     if blocks:
         documents: list[dict[str, Any]] = []
         for block in blocks:
-            document = _document_from_exam_zh(block)
+            document = _document_from_exam_zh(block, warnings)
             if document is None:
                 warnings.append("有一段 exam-zh 源码没拆出题干，已跳过")
                 continue
@@ -377,6 +393,7 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
             str(parsed.get("answer") or ""),
             int(parsed.get("blanks") or 0),
             question_no=number,
+            warnings=warnings,
         ))
     if not documents:
         warnings.append("这份文件里没拆出任何题目")

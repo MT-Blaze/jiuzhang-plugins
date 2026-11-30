@@ -11,11 +11,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from jzo_plugin_sdk.content import question_text
 from jzo_plugin_sdk.content.question_parser import normalize_latex
 
 OPTION_KEYS = "ABCDEFGH"
-_EMPTY_BRACKET = re.compile(r"[（(][ \t\u3000]*[）)]")
-_DUP_BRACKET = re.compile(r"([（(][ \t\u3000]*[）)])(?:[ \t]*[（(][ \t\u3000]*[）)])+")
 _CHOICES_ENV = re.compile(r"\\begin\{choices\}[\s\S]*?\\end\{choices\}")
 
 
@@ -25,12 +24,9 @@ def _normal(value: Any) -> str:
 
 
 def ensure_choice_bracket(stem: str, multi: bool) -> str:
-    text = _DUP_BRACKET.sub(r"\1", str(stem or "").rstrip())
-    if multi and "（多选）" not in text:
-        text += "（多选）"
-    if not _EMPTY_BRACKET.search(text):
-        text += "（  ）"
-    return text
+    """选择题作答位：规则单源在 ``question_text.clean_answer_slot``（军令 #52）。"""
+    kind = "multiple_choice" if multi else "single_choice"
+    return question_text.clean_answer_slot(str(stem or "").rstrip(), kind)["text"]
 
 
 def answer_text(question: dict[str, Any]) -> str:
