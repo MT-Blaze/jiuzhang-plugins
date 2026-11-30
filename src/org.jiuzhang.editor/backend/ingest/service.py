@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from .route import (
     attach_surface,
     auto_split_pages,
     fill_scan_batch,
+    heartbeat_relay,
     ledger_failure,
     ledger_progress,
     ledger_stats,
@@ -212,6 +214,11 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]
     return result
 
 
+def _landing_step(total: int) -> int:
+    """落池播报步长：少于 20 题逐题报，否则每 10% 报一次。"""
+    return 1 if total < 20 else max(1, (total + 9) // 10)
+
+
 def _image_shell(name: str, page_images: list[dict[str, Any]]) -> dict[str, Any]:
     """图片走全量 OCR 前先落一条占位题：题图立刻可见，正文等模型回填。"""
     entry = page_images[0] if page_images else {}
@@ -264,6 +271,16 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         image_ocr = False
         notes: list[str] = []
         route = {}
+        job_started = time.monotonic()
+        heartbeat = heartbeat_relay(ledger)
+
+        def beat(snapshot: dict[str, Any], _batch: str = batch_id,
+                 _hb: Any = heartbeat) -> None:
+            """识别快照照旧落盘；有实质进展时连带账本再落一次，心跳就能被轮询到。"""
+            save_route(service, _batch, snapshot)
+            if _hb(snapshot):
+                save_route(service, _batch, attach_surface(snapshot, ledger))
+
         progress(f"开始解析 {name}")
         if page_only:
             documents, kind, source_text = [], "pdf", ""
@@ -277,6 +294,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 try:
                     documents, notes, kind, source_text, scan_mode = \
                         await _items_from_file(name, data, formula_entry, formula_reason)
+                    if source_text and kind in ("text", "docx"):
+                        progress(f"{name} 直取 {len(source_text)} 字")
                     progress(f"{name} 解析完成，拆出 {len(documents)} 道题")
                 except Exception as error:  # noqa: BLE001 - 后台单份失败不许带崩整批
                     surface_failure(service, batch_id, ledger, file=name, page_no=1,
@@ -334,7 +353,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                     if not split_notes:
                         progress(f"{name} 自动切题落池完成，逐题识别开工")
                     route = await fill_scan_batch(batch_id, picked_recognize, health,
-                                                  picked_layout, layout, gate_note, text_direct=use_text)
+                                                  picked_layout, layout, gate_note,
+                                                  text_direct=use_text, on_snapshot=beat)
                     ledger_stats(ledger, name, route)
                 else:
                     progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
@@ -364,7 +384,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                     drop_assets(page_images)
                 continue
             progress(f"{name} 占位壳已落池，整页识别开工")
-            route = await fill_scan_batch(batch_id, picked_recognize, health, picked_layout, None, gate_note)
+            route = await fill_scan_batch(batch_id, picked_recognize, health,
+                                          picked_layout, None, gate_note, on_snapshot=beat)
             ledger_stats(ledger, name, route)
             save_route(service, batch_id, attach_surface(route, ledger))
             continue
@@ -385,16 +406,37 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 "pending_id": pending_id,
                 "page_no": 1,
             })
-        try:
-            service.save_draft(items, batch_id=batch_id, origin="ingest",
-                                    page_images=page_images)
-        except Exception as error:  # noqa: BLE001 - 这一份写不进去就留着占位题，不动别的
+        total = len(items)
+        saved = failed = 0
+        if total > service.MAX_BATCH_QUESTIONS:
             surface_failure(service, batch_id, ledger, file=name, page_no=1,
-                            step="落池", error=error, persist=True,
+                            step="落池",
+                            error=service.PendingError(
+                                f"一次最多暂存 {service.MAX_BATCH_QUESTIONS} 道题"),
                             fallback="这一份写不进待审池，占位题留着，可对着原卷补录")
+        else:
+            step = _landing_step(total)
+            for index, item in enumerate(items, start=1):
+                try:
+                    service.save_draft([item], batch_id=batch_id, origin="ingest",
+                                       page_images=page_images)
+                except Exception as error:  # noqa: BLE001 - 单条写不进不拖垮整份
+                    failed += 1
+                    surface_failure(service, batch_id, ledger, file=name,
+                                    page_no=_page_of(doc_pages, index - 1),
+                                    step="落池", error=error,
+                                    fallback="这一条写不进待审池，可对着原卷补录")
+                    continue
+                saved += 1
+                if index % step == 0 or index == total:
+                    progress(f"落池 {index}/{total}")
+        if not saved:
             if page_images:
                 drop_assets(page_images)
+            save_route(service, batch_id, attach_surface(route, ledger))
             continue
-        progress(f"{name} 落池完成，{len(items)} 条待审题就位", "ok")
+        elapsed = time.monotonic() - job_started
+        progress(f"{name} 落池完成：{saved} 题落池，用时 {elapsed:.1f} 秒，失败 {failed}",
+                 "ok" if failed == 0 else "warn")
         log_documents(documents)
         save_route(service, batch_id, attach_surface(route, ledger))

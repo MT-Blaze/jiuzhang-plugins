@@ -8,8 +8,10 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import quality as ingest_quality
 from .render import service as page_render
@@ -57,13 +59,60 @@ def new_ledger() -> dict[str, Any]:
     return {"failures": [], "progress": [], "seq": 0}
 
 
-def ledger_progress(ledger: dict[str, Any], text: str, level: str = "info") -> None:
-    """记一条过程摘要（人话一句）；seq 单调递增，前端据此增量播报不刷屏。"""
+def ledger_progress(ledger: dict[str, Any], text: str, level: str = "info",
+                    kind: str = "", phase: str = "") -> None:
+    """记一条过程摘要（人话一句）；seq 单调递增，前端据此增量播报不刷屏。
+
+    ``kind="heartbeat"`` 标记识别心跳、``phase`` 是阶段键，前端按阶段合并只留最新；
+    普通流水不带这两个键，进度条目形状与旧版完全一致。
+    """
     ledger["seq"] = int(ledger.get("seq") or 0) + 1
-    ledger["progress"].append(
-        {"seq": ledger["seq"], "text": str(text)[:400], "level": str(level)})
+    entry: dict[str, Any] = {"seq": ledger["seq"], "text": str(text)[:400],
+                             "level": str(level)}
+    if kind:
+        entry["kind"] = str(kind)
+    if phase:
+        entry["phase"] = str(phase)
+    ledger["progress"].append(entry)
     if len(ledger["progress"]) > PROGRESS_LIMIT:
         del ledger["progress"][:len(ledger["progress"]) - PROGRESS_LIMIT]
+
+
+HEARTBEAT_SECONDS = 5.0
+
+
+def heartbeat_relay(ledger: dict[str, Any],
+                    clock: Callable[[], float] = time.monotonic
+                    ) -> Callable[[dict[str, Any]], bool]:
+    """引擎快照接进过程流水，返回是否新记一条：阶段/份数一变立即播、完成必播，
+    同阶段 5 秒最多一条；阶段取 recognize_progress.phase，缺省按 note 去数字归一。"""
+    started = clock()
+    state = {"phase": "", "done": -1, "total": 0, "at": 0.0}
+
+    def relay(snapshot: dict[str, Any] | None) -> bool:
+        route = snapshot if isinstance(snapshot, dict) else {}
+        note = str(route.get("note") or "").strip()
+        if not note:
+            return False
+        prog = route.get("recognize_progress") or {}
+        done = int(prog.get("done") or 0)
+        total = int(prog.get("total") or 0)
+        phase = str(prog.get("phase") or "") or re.sub(r"\d+", "#", note)[:80]
+        now = clock()
+        changed = phase != state["phase"] or done != state["done"] or total != state["total"]
+        finished = total > 0 and done >= total
+        if not changed and not finished and now - state["at"] < HEARTBEAT_SECONDS:
+            return False
+        state.update(phase=phase, done=done, total=total, at=now)
+        elapsed = max(0, int(round(now - started)))
+        if total > 0:
+            text = "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
+        else:
+            text = "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
+        ledger_progress(ledger, text, "info", kind="heartbeat", phase=phase)
+        return True
+
+    return relay
 
 
 def failure_reason(error: BaseException, fallback: str) -> str:
@@ -353,7 +402,8 @@ async def fill_scan_batch(
         batch_id: str, recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
         health: dict[str, Any] | None = None, layout_engine: str = layout_router.LAYOUT_AUTO,
         layout: dict[str, Any] | None = None, gate_note: str = "",
-        text_direct: bool = False) -> dict[str, Any]:
+        text_direct: bool = False,
+        on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """切完题后的分诊：算坏题率、打一行静默统计，再交给识别调度员。
 
     返回值就是写回批次的 route：老师重开批次时能看到这次选了哪两个引擎、
@@ -386,7 +436,10 @@ async def fill_scan_batch(
         return route
 
     def progress(snapshot: dict[str, Any]) -> None:
-        save_route(service, batch_id, snapshot)
+        if on_snapshot is not None:
+            on_snapshot(snapshot)
+        else:
+            save_route(service, batch_id, snapshot)
 
     if text_direct:
         filled = await recognize_router.fill_text_batch(

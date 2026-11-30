@@ -182,26 +182,44 @@
 
   // 引擎只记在这一次点击上：拖入与粘贴都只往筐里放，开始解析才带上它。
   var routeWatchTimer = null;
+  // 后台跑多久就听多久；十分钟没有任何新流水才收摊并开口，别让老师干等。
+  var ROUTE_STALL_MS = 600000;
 
-  function watchRoute(ids, recognizeEngine) {
+  function watchRoute(ids) {
     if (!ids || !ids.length) return;
     if (routeWatchTimer) window.clearInterval(routeWatchTimer);
     var seen = {};
     var seenStatus = {};
-    var polls = 0;
-    var maxPolls = recognizeEngine === "mineru" ? 180 : 60;
+    var seqSeen = {};
+    var lastMoveAt = Date.now();
+    var stalled = false;
+
+    function stopWatch() {
+      if (routeWatchTimer) window.clearInterval(routeWatchTimer);
+      routeWatchTimer = null;
+    }
+
+    function checkStall(waiting, pending) {
+      if (stalled || !waiting || Date.now() - lastMoveAt < ROUTE_STALL_MS) return;
+      stalled = true;
+      stopWatch();
+      dockWarn("后台任务 10 分钟无新进度，可在报错诊断查看",
+               pending.length ? "仍在等：" + pending.join("、") : "");
+    }
+
     routeWatchTimer = window.setInterval(function () {
-      polls += 1;
       hostCall("pending.batch_list", {}, 20000).then(function (result) {
         var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
         var waiting = 0;
+        var pending = [];
         cards.forEach(function (card) {
           var id = String((card && card.batch_id) || "");
           if (ids.indexOf(id) < 0) return;
           var route = (card && card.route) || {};
           // 过程流水由 surfaceReport 按 seq 增量播报（ui_failure_surface）；
           // note 只给没有任何 progress 条目的旧批次兜底，同一事实不播两遍。
-          var hasProgress = Array.isArray(route.progress) && route.progress.length > 0;
+          var progress = Array.isArray(route.progress) ? route.progress : [];
+          var hasProgress = progress.length > 0;
           var note = String(route.note || "");
           if (!hasProgress && note && note !== seen[id]) {
             seen[id] = note;
@@ -218,17 +236,27 @@
             dock(text, level === "error" ? "error" : "info", "editor.layout");
           });
           if (surfaceReport) surfaceReport(id, route);
-          if (!route.done) waiting += 1;
+          var newest = 0;
+          progress.forEach(function (step) {
+            var seq = Number(step && step.seq) || 0;
+            if (seq > newest) newest = seq;
+          });
+          if (newest > (seqSeen[id] || 0)) {
+            seqSeen[id] = newest;
+            lastMoveAt = Date.now();
+          }
+          if (!route.done) {
+            waiting += 1;
+            pending.push(id);
+          }
         });
-        if (!waiting || polls >= maxPolls) {
-          window.clearInterval(routeWatchTimer);
-          routeWatchTimer = null;
+        if (!waiting) {
+          stopWatch();
+          return;
         }
+        checkStall(waiting, pending);
       }, function () {
-        if (polls >= maxPolls) {
-          window.clearInterval(routeWatchTimer);
-          routeWatchTimer = null;
-        }
+        checkStall(1, ids);
       });
     }, 5000);
   }
@@ -532,8 +560,8 @@
               var ids = Array.isArray(result.batch_ids)
                 ? result.batch_ids
                 : (result.batch_id ? [result.batch_id] : []);
-              // MinerU 可能排队十几分钟：持续把路由进度写进底部日志，别让老师干等。
-              watchRoute(ids.map(String), pickedRecognize);
+              // 后台解析/识别可能跑很久：持续把路由进度写进底部日志，别让老师干等。
+              watchRoute(ids.map(String));
             }
           }
           basketBusy = false;
@@ -654,6 +682,7 @@
 
     return {
       INGEST_TIMEOUT_MS: INGEST_TIMEOUT_MS,
+      ROUTE_STALL_MS: ROUTE_STALL_MS,
       THUMB_SIDE: THUMB_SIDE,
       applyRegistry: applyRegistry,
       basketAdd: basketAdd,
@@ -676,6 +705,7 @@
       paintThumb: paintThumb,
       renderBasket: renderBasket,
       setBasketBusy: setBasketBusy,
+      watchRoute: watchRoute,
       wireIntake: wireIntake,
     };
   }

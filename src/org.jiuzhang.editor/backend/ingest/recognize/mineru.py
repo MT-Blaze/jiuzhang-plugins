@@ -50,14 +50,20 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                 else "已将 %d 题单题截图整批发送至 MinerU 云端解析..." % len(prepared))
         logger.info(note)
         route["note"] = note
+        route["recognize_progress"] = {"phase": "mineru", "done": 0,
+                                       "total": len(prepared)}
         _progress(on_progress, route)
 
         def poll_progress(settled: int, count: int) -> None:
             route["note"] = "MinerU 云端整批解析中：已回 %d/%d 题" % (settled, count)
+            route["recognize_progress"] = {"phase": "mineru", "done": settled,
+                                           "total": count}
             _progress(on_progress, route)
 
         def poll_batch(number: int, total_batches: int, _first: int, _last: int) -> None:
             route["note"] = "分批识别中（第 %d/%d 批）" % (number, total_batches)
+            route["recognize_progress"] = {"phase": "mineru_batch", "done": number,
+                                           "total": total_batches}
             _progress(on_progress, route)
 
         outcomes = await asyncio.to_thread(
@@ -74,6 +80,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             if not outcome.get("ok"):
                 route["note"] = "第 %d/%d 题 MinerU 没成功（%s），继续下一题。" % (
                     position, total, str(outcome.get("detail") or "")[:120])
+                route["recognize_progress"] = {"phase": "mineru", "done": position,
+                                               "total": total}
                 _progress(on_progress, route)
                 continue
             documents, _notes = build_documents(str(outcome.get("markdown") or ""))

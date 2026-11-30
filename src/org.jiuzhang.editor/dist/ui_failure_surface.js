@@ -23,6 +23,48 @@
     // 防刷屏账：progress 认 seq、failures 认条数，5s 轮询只播增量。
     var seenSeq = {};
     var seenFail = {};
+    // 心跳合并：同一阶段只留最后一条。阶段首条立刻播；同阶段先按住，
+    // 满 60 秒或遇到普通流水、换阶段、收口时再吐最新一条，运行日志不刷屏。
+    var HB_REFRESH_MS = 60000;
+    var hbState = {};
+
+    function phaseOf(step, text) {
+      var phase = String((step && step.phase) || "");
+      if (!phase) phase = String(text || "").replace(/\d+/g, "#").slice(0, 80);
+      return phase;
+    }
+
+    function flushHeartbeat(id, force) {
+      var hb = hbState[id];
+      if (!hb || !hb.pending) return;
+      if (!force && Date.now() - hb.dockedAt < HB_REFRESH_MS) return;
+      var held = hb.pending;
+      hb.pending = null;
+      hb.dockedAt = Date.now();
+      if (held.level === "warn") dockWarn(held.text);
+      else dock(held.text, held.level === "ok" ? "ok" : "info", "editor.ingest");
+    }
+
+    function dockStep(id, step, text, level) {
+      if (step && step.kind === "heartbeat") {
+        var hb = hbState[id] || (hbState[id] = { phase: "", dockedAt: 0, pending: null });
+        var phase = phaseOf(step, text);
+        if (phase !== hb.phase) {
+          flushHeartbeat(id, true);
+          hb.phase = phase;
+          hb.pending = null;
+          hb.dockedAt = Date.now();
+          dock(text, "info", "editor.ingest");
+          return;
+        }
+        hb.pending = { text: text, level: level };
+        flushHeartbeat(id, false);
+        return;
+      }
+      flushHeartbeat(id, true);
+      if (level === "warn") dockWarn(text);
+      else dock(text, level === "ok" ? "ok" : "info", "editor.ingest");
+    }
 
     function failuresOf(route) {
       return (route && Array.isArray(route.failures)) ? route.failures : [];
@@ -81,10 +123,10 @@
         if (!text) return;
         var level = String((step && step.level) || "info");
         if (level === "error") return;
-        if (level === "warn") dockWarn(text);
-        else dock(text, level === "ok" ? "ok" : "info", "editor.ingest");
+        dockStep(id, step, text, level);
       });
       seenSeq[id] = lastSeq;
+      if (route.done) flushHeartbeat(id, true);
     }
 
     /** 定位原卷页：开批次 → 左栏滚到那一页并描边；非整卷批次退到对应题行。 */

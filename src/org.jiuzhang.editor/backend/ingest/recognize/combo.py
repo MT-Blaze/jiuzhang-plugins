@@ -80,6 +80,8 @@ async def run_combo(batch_id: str, items: list[dict[str, Any]], indexes: list[in
         route["note"] = "原文直取第 %d/%d 题：裁出 %d 个缺字/位图公式块，交「%s」转写…" % (
             position, len(indexes), len(spans),
             (entry or {}).get("name") or seat_id or "无")
+        route["recognize_progress"] = {"phase": "combo", "done": position,
+                                       "total": len(indexes)}
         if on_progress:
             try:
                 on_progress(route)

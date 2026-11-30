@@ -261,9 +261,12 @@ async def run_pages(batch_id: str, items: list[dict[str, Any]], indexes: list[in
     total = len(indexes)
     fallback: list[int] = []
     applied: dict[int, tuple[int, dict[str, Any]]] = {}
-    for page_no in sorted(by_page):
+    page_order = sorted(by_page)
+    for page_position, page_no in enumerate(page_order, start=1):
         page_indexes = by_page[page_no]
         route["note"] = "正在按页交本地 MinerU 整页识别（第 %d 页）..." % page_no
+        route["recognize_progress"] = {"phase": "mineru_local_page",
+                                       "done": page_position, "total": len(page_order)}
         _progress(on_progress, route)
         png = _page_png(pages.get(page_no) or {})
         documents: list[dict[str, Any]] = []
@@ -276,6 +279,9 @@ async def run_pages(batch_id: str, items: list[dict[str, Any]], indexes: list[in
             else:
                 route["note"] = "第 %d 页整页识别没成功（%s），改逐题补识别。" % (
                     page_no, str(outcome.get("detail") or "")[:120])
+                route["recognize_progress"] = {"phase": "mineru_local_page",
+                                               "done": page_position,
+                                               "total": len(page_order)}
                 _progress(on_progress, route)
         mapping = _docs_by_number(documents)
         used: set[int] = set()
@@ -324,6 +330,8 @@ async def run_pages(batch_id: str, items: list[dict[str, Any]], indexes: list[in
             continue
         route["note"] = ("第 %d/%d 道整页对不上题号，改单题截图补识别..." %
                          (position, len(fallback)))
+        route["recognize_progress"] = {"phase": "mineru_local_fallback",
+                                       "done": position, "total": len(fallback)}
         _progress(on_progress, route)
         outcome = await asyncio.to_thread(
             parse_image, "补识别第%d道.png" % position, data, endpoint,
@@ -364,6 +372,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             position, total)
         logger.info(note)
         route["note"] = note
+        route["recognize_progress"] = {"phase": "mineru_local", "done": position,
+                                       "total": total}
         _progress(on_progress, route)
         data = recognize_shared.item_image_bytes(item)
         if not data:
@@ -374,6 +384,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         if not outcome.get("ok"):
             route["note"] = "第 %d/%d 题本地 MinerU 没成功（%s），继续下一题。" % (
                 position, total, str(outcome.get("detail") or "")[:120])
+            route["recognize_progress"] = {"phase": "mineru_local", "done": position,
+                                           "total": total}
             _progress(on_progress, route)
             continue
         documents, _notes = build_documents(str(outcome.get("markdown") or ""))

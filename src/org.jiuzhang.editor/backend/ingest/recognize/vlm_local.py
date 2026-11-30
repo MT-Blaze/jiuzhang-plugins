@@ -256,12 +256,16 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             route["note"] = ("第 %d/%d 题未送%s：本批自动重起预算已用完，显性失败。"
                              % (position, total, seat_label))
             logger.warning(route["note"])
+            route["recognize_progress"] = {"phase": "vlm_local", "done": position,
+                                           "total": total}
             _progress(on_progress, route)
             continue
         note = "正在将第 %d/%d 题交%s推理（首载 GGUF 较慢，单题最长等 15 分钟）..." % (
             position, total, seat_label)
         logger.info(note)
         route["note"] = note
+        route["recognize_progress"] = {"phase": "vlm_local", "done": position,
+                                       "total": total}
         _progress(on_progress, route)
         data = recognize_shared.item_image_bytes(item)
         if not data:
@@ -278,6 +282,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         if not outcome.get("ok"):
             route["note"] = "第 %d/%d 题本地 VLM 没成功（%s），继续下一题。" % (
                 position, total, str(outcome.get("detail") or "")[:120])
+            route["recognize_progress"] = {"phase": "vlm_local", "done": position,
+                                           "total": total}
             _progress(on_progress, route)
             continue
         document = recognize_shared.document_from_ai(
