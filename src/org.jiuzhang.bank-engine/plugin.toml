@@ -1,7 +1,7 @@
 schema_version = "1.0"
 id = "org.jiuzhang.bank-engine"
 name = "九章题库"
-version = "3.2.1"
+version = "3.2.2"
 api_version = "1.0"
 kind = "tool"
 description = "九章题库：46 张纯关系表的纯后台数据引擎，注册默认 bank.provider，承接 /api/bank/* 与 /api/basket 全部读写；自身不带任何界面。"

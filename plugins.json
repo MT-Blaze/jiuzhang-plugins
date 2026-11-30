@@ -16,11 +16,11 @@
     {
       "id": "org.jiuzhang.bank-engine",
       "name": "九章题库",
-      "version": "3.2.1",
+      "version": "3.2.2",
       "kind": "tool",
       "api_version": "1.0",
       "description": "九章题库：46 张纯关系表的纯后台数据引擎，注册默认 bank.provider，承接 /api/bank/* 与 /api/basket 全部读写；自身不带任何界面。",
-      "changelog": "3.2.1 字典归属拆分（#SPLIT-03）。①新增 /api/bank/engine/dict/catalog 单源目录，学校/教材/知识点/考向分类由引擎自己给，字典画布不再在底座里抄一份。②题库字典界面迁到独立 bank-console 插件，本引擎仍是纯后台 bank.provider，不带任何界面。③清单描述按实际 46 张表更正。\n1. 新增 questions 状态/修订/作者字段与 question_extensions 扩展表，旧 JSON 列不再复用\n2. schema 升到 v15，启动时幂等迁移；旧 core-bank 库与 pending 库保持原样\n3. 底座 /api/bank/* 全部改走 bank.provider，题库引擎成为唯一实现，旧引擎代码移除\n4. 查重指纹算法下沉 jzo_plugin_sdk，底座与插件共用同一份实现",
+      "changelog": "3.2.2 随题库视图退役移除 /api/bank/provider 回报里的 bank.active_list / bank.active_stats 两条浏览型兼容命令；bank.provider、题篮与题库读写通道不变（#BANK-VIEW-RETIRE）。\n3.2.1 字典归属拆分（#SPLIT-03）。①新增 /api/bank/engine/dict/catalog 单源目录，学校/教材/知识点/考向分类由引擎自己给，字典画布不再在底座里抄一份。②题库字典界面迁到独立 bank-console 插件，本引擎仍是纯后台 bank.provider，不带任何界面。③清单描述按实际 46 张表更正。\n1. 新增 questions 状态/修订/作者字段与 question_extensions 扩展表，旧 JSON 列不再复用\n2. schema 升到 v15，启动时幂等迁移；旧 core-bank 库与 pending 库保持原样\n3. 底座 /api/bank/* 全部改走 bank.provider，题库引擎成为唯一实现，旧引擎代码移除\n4. 查重指纹算法下沉 jzo_plugin_sdk，底座与插件共用同一份实现",
       "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",
       "mirrors": [
         "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.bank-engine.zip",

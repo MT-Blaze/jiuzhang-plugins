@@ -37,7 +37,7 @@ _PLUGIN_ID_RE = re.compile(r"^[a-z0-9]+(\.[a-z0-9-]+)+$")
 SHARED_METHODS = (
     "bank.get", "bank.topics", "bank.topic_notes", "bank.review", "bank.sources",
     "bank.create", "bank.update", "bank.delete",
-    "bank.active_list", "bank.active_stats", "basket.active_add",
+    "basket.active_add",
 )
 PER_TAB_METHODS = ("bank.list", "bank.stats", "bank.random", "basket.add", "basket.remove")
 
