@@ -45,7 +45,7 @@
   var engineTitles = {}; var comboIds = [];
   var AUTO_TITLES = {
     edLayoutEngine: "自动：图片卷先本地 OCR 切题，不达标退回文本层 → 本机 YOLO → 云端。",
-    edRecognizeEngine: "自动：按卷型分流——纯图卷走默认整题座；文字卷文字直取＋公式裁图送默认公式座，失败显性不偷换。"
+    edRecognizeEngine: "自动：PDF 一律按原卷扫描，整页交默认整题座转写；未就绪显性报错不偷换。"
   };
 
   function currentLayoutEngine() {

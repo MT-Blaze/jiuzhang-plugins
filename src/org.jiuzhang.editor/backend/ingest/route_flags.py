@@ -17,19 +17,13 @@ def route_payload(kind: str, health: dict[str, Any],
     has_layer = bool(health.get("has_text_layer")) if text_layer is None else bool(text_layer)
     note = ""
     if kind == "scan_image":
-        if has_layer:
-            if math_loss:
-                note = ("文本层缺数学字形 %d 个（%d 行）：正文先直取，缺字按坐标补公式；"
-                        "补不动的题整题识别，不拿残缺题干当成品。" % (
-                            int(health.get("missing_chars") or 0),
-                            int(health.get("missing_lines") or 0)))
-            else:
-                note = "文本卷：正文原文直取，题块内位图公式裁图补回原位。"
-        elif math_loss:
-            note = ("文本层缺数学字形 %d 个（%d 行）：原文直取已停用，改走切图识别；"
+        if math_loss:
+            note = ("文本层缺数学字形 %d 个（%d 行）：改走切图识别；"
                     "不会拿残缺题干当成品。" % (
                         int(health.get("missing_chars") or 0),
                         int(health.get("missing_lines") or 0)))
+        elif has_layer:
+            note = "本卷有文本层，只用于定位题块，正文由切图识别转写。"
         else:
             note = "纯扫描件：文本层读不出字，已退回切图模式，可逐框确认或点【AI识题】。"
     elif garbled:

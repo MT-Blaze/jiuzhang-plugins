@@ -263,25 +263,24 @@ def attach_layout(route: dict[str, Any], layout: dict[str, Any] | None) -> dict[
     return route
 
 
-def auto_split_shell(page_no: int, number: Any, asset_id: str, title: str,
-                     region: dict[str, Any] | None = None) -> dict[str, Any]:
-    """自动切图生成的一道待审题；纯本地提取由 ``recognize_local`` 统一实现。"""
-    return recognize_local.build_document(region, page_no, number, asset_id, title)
+def auto_split_shell(page_no: int, number: Any, asset_id: str, title: str
+                     ) -> dict[str, Any]:
+    """自动切图生成的一道待审题；题块一律先落显性占位壳交切图识别。"""
+    return recognize_local.build_document(page_no, number, asset_id, title)
 
 
 def auto_split_pages(name: str, data: bytes, batch_id: str,
                      page_images: list[dict[str, Any]],
                      layout: dict[str, Any] | None = None,
-                     ledger: dict[str, Any] | None = None,
-                     text_direct: bool = True) -> list[str]:
+                     ledger: dict[str, Any] | None = None) -> list[str]:
     """把页图上的题块全部裁成待审题；失败只记警告，绝不拖垮页图与手动框选。
 
     题块坐标是页面图像素，``page_render.crop_pdf_regions`` 换回 PDF 点后
     按 300 dpi 直接从原 PDF 裁图。19 块一次落池，顺序就是卷面顺序。
     裁前先过题号链门禁（回跳/密度），OCR 卷再判跨页续段并纵拼（T8）。
 
-    ``text_direct=False`` 用于纯图/乱码卷：题块照样落池，但正文不取文本层，
-    先交占位壳再由切图识别填；宁可显性待识别，也不落残缺题干。
+    每个题块先落一道显性占位壳，正文由切图识别回填；宁可显性待识别，
+    也不落残缺题干。
     """
     import base64
 
@@ -317,8 +316,7 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
             region.update(trace.get(key) or {})
             asset_id = "img_auto_%d_%d" % key
             items.append({
-                "question": auto_split_shell(page_no, crop.get("no"), asset_id,
-                                             title, region if text_direct else None),
+                "question": auto_split_shell(page_no, crop.get("no"), asset_id, title),
                 "assets": [{"id": asset_id,
                             "data_url": "data:image/png;base64,"
                                         + base64.b64encode(crop["png"]).decode("ascii")}]
@@ -361,35 +359,28 @@ def _engine_note(picked: str, kind: str, auto_note: str) -> str:
 def scan_route(layout_engine: str = layout_router.LAYOUT_AUTO,
                recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
                health: dict[str, Any] | None = None,
-               gate_note: str = "",
-               text_direct: bool = False) -> dict[str, Any]:
+               gate_note: str = "") -> dict[str, Any]:
     """本次解析走哪条路：只描述计划，真正的坏题率等切完再算。
 
-    ``text_direct=True``：文本层可用且没乱码，正文原文直取，只补缺字/位图
-    公式；``False``：按纯扫描件整页 OCR。自动分流在两种路上都不偷换座位。
+    PDF 一律按纯扫描件整页识别；文本层只用于定位题块，不取正文。
+    自动分流在具体档上不偷换座位。
     """
     health = health or {}
     picked_layout = layout_router.normalize_engine(layout_engine)
     picked_recognize = recognize_router.normalize_engine(recognize_engine)
-    route = route_payload("scan_image", health, text_layer=text_direct)
+    route = route_payload("scan_image", health)
     route["layout_engine"] = picked_layout
     route["recognize_engine"] = picked_recognize
     route["phase"] = "parsing"
     route["done"] = False
-    if text_direct:
-        recognize_note = ("识别：PDF 文本层可用，正文原文直取，只把缺字/位图公式"
-                          "裁图补回原位；补不动的题整题识别兜底。")
-    else:
-        recognize_note = ("识别：PDF 统一按原卷扫描，整页交本地 OCR 转写，"
-                          "不取文本层、不裁公式块、不猜公式。")
+    recognize_note = ("识别：PDF 统一按原卷扫描，整页交本地 OCR 转写，"
+                      "不取文本层、不裁公式块、不猜公式。")
     route["note"] = (
         _engine_note(picked_layout, "layout",
                      "版面：自动，原卷页图用文本层/本机 YOLO 定位题块，不达标才退回云端。")
         + _engine_note(picked_recognize, "recognize", recognize_note))
-    if text_direct:
-        route["note"] += " 本卷文本层可用，正文优先直取，数学缺字按坐标补。"
-    elif health.get("has_text_layer"):
-        route["note"] += " 本卷有文本层，只用于定位题块，正文仍由本地 OCR 转写。"
+    if health.get("has_text_layer"):
+        route["note"] += " 本卷有文本层，只用于定位题块，正文仍由切图识别转写。"
     append_notes(route, [gate_note])
     return route
 
@@ -412,13 +403,12 @@ async def fill_scan_batch(
         batch_id: str, recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
         health: dict[str, Any] | None = None, layout_engine: str = layout_router.LAYOUT_AUTO,
         layout: dict[str, Any] | None = None, gate_note: str = "",
-        text_direct: bool = False,
         on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """切完题后的分诊：算坏题率、打一行静默统计，再交给识别调度员。
 
     返回值就是写回批次的 route：老师重开批次时能看到这次选了哪两个引擎、
     实际由谁探出题块、坏题率多少、最后补回几道；闸口归一原因不被识别汇总吞掉。
-    ``text_direct=True`` 走文字卷组合路（原文直取＋公式回填），否则整页 OCR。
+    PDF 一律整页识别；版面能读到答案区时再补一次答案速查回填。
     """
     from ..pending import service
 
@@ -428,8 +418,7 @@ async def fill_scan_batch(
         items = []
     report = ingest_quality.triage_documents([item.get("question") for item in items])
     log_stats(report)
-    route = scan_route(layout_engine, recognize_engine, health, gate_note,
-                       text_direct=text_direct)
+    route = scan_route(layout_engine, recognize_engine, health, gate_note)
     attach_layout(route, layout)
     if layout:
         route["layout_detected"] = str(layout.get("engine") or "")
@@ -451,13 +440,9 @@ async def fill_scan_batch(
         else:
             save_route(service, batch_id, snapshot)
 
-    if text_direct:
-        filled = await recognize_router.fill_text_batch(
-            batch_id, items, recognize_engine, report, route, progress)
-    else:
-        filled = await recognize_router.fill_batch(
-            batch_id, items, recognize_engine, report, route, progress)
-    if layout and not text_direct:
+    filled = await recognize_router.fill_batch(
+        batch_id, items, recognize_engine, report, route, progress)
+    if layout:
         from . import answer_backfill
 
         answer_backfill.backfill(batch_id, items, layout, filled)
