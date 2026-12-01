@@ -457,4 +457,8 @@ async def fill_scan_batch(
     else:
         filled = await recognize_router.fill_batch(
             batch_id, items, recognize_engine, report, route, progress)
+    if layout:
+        from . import answer_backfill
+
+        answer_backfill.backfill(batch_id, items, layout, filled)
     return append_notes(filled, [gate_note])

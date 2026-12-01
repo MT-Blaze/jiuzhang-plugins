@@ -19,6 +19,7 @@ MINERU_WHOLE_WAIT_SECONDS = 900.0
 MAX_WHOLE_PAGES = 40
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
+BACKFILL_STEP = "答案回填"
 # 题号行：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
 _HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
 # 答案区标题即停（v1 不解析答案段）：短行内出现这些词就算，不限行首。
@@ -34,24 +35,34 @@ _ANSWER_KEY_RE = re.compile(
     r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
 _MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
 
-def split_markdown(markdown: str) -> list[tuple[int, str]]:
-    """整卷 Markdown → [(题号, 块文本)]；遇答案区截断，块内一字不动。"""
+def split_with_tail(markdown: str) -> tuple[list[tuple[int, str]], str]:
+    """整卷 Markdown → ([(题号, 块文本)], 截断点之后的原始行)。
+
+    题块切法与 ``split_markdown`` 完全同一条；答案区标题/速查行触发截断时，
+    截断点（含）之后的原文按行拼成 tail，交给答案回填解析。
+    """
     blocks: list[tuple[int, list[str]]] = []
     seen: set[int] = set()
     sections: set[str] = set()
-    for line in str(markdown or "").split("\n"):
+    lines = str(markdown or "").split("\n")
+    cut = len(lines)
+    for index, line in enumerate(lines):
         text = line.strip()
         if (len(_MARKER_RE.sub("", text)) <= _ANSWER_HEAD_MAX
                 and any(key in text for key in _ANSWER_HEAD_KEYS)):
+            cut = index
             break
         if _ANSWER_HEAD_RE.match(text):
+            cut = index
             break
         if _ANSWER_KEY_RE.match(line):
+            cut = index
             break
         section = _SECTION_RE.match(line)
         if section:
             title = re.sub(r"\s+", "", section.group(1))
             if title in sections:  # 同名小节第二次出现＝答案区从头再来
+                cut = index
                 break
             sections.add(title)
             continue
@@ -65,7 +76,14 @@ def split_markdown(markdown: str) -> list[tuple[int, str]]:
             blocks.append((number, [_MARKER_RE.sub("", line, count=1)]))
         elif blocks:
             blocks[-1][1].append(line)
-    return [(number, "\n".join(body).strip()) for number, body in blocks if "\n".join(body).strip()]
+    parsed = [(number, "\n".join(body).strip())
+              for number, body in blocks if "\n".join(body).strip()]
+    return parsed, "\n".join(lines[cut:]).strip()
+
+
+def split_markdown(markdown: str) -> list[tuple[int, str]]:
+    """整卷 Markdown → [(题号, 块文本)]；遇答案区截断，块内一字不动。"""
+    return split_with_tail(markdown)[0]
 
 def decide(batch_id: str) -> dict[str, Any]:
     """整卷分支条件：批次原卷是 PDF、页数 ≤40、副本读得出。"""
@@ -133,8 +151,14 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
              "整卷 MinerU 解析失败（%s），保留本地切图。" % reason[:120], 0, total)
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
-    parsed = split_markdown(str(outcome.get("markdown") or ""))
+    parsed, tail = split_with_tail(str(outcome.get("markdown") or ""))
     route["markdown_questions"] = [number for number, _text in parsed]
+    entries: dict[int, Any] = {}
+    backfill_notes: list[str] = []
+    if tail:
+        from ..intake import solutions as intake_solutions
+
+        entries = intake_solutions.parse(tail, detailed=True, conflicts=backfill_notes)
     _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed), 0, len(parsed))
     if not parsed:
         reason = "整卷 Markdown 里没拆出题目"
@@ -160,6 +184,11 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             base = items[index].get("question") if isinstance(
                 items[index].get("question"), dict) else {}
             document = recognize_shared.merge_local(_document_of(block, number), base)
+            entry = entries.get(number)
+            if entry is not None:
+                from ..intake import text as intake_text
+
+                intake_text.apply_entry(document, entry, backfill_notes)
             if recognize_shared.save_back(items[index], document, batch_id,
                                           "ingest.mineru"):
                 filled_indexes.append(index)
@@ -173,6 +202,13 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             _append_failure(route, WHOLE_STEP,
                             "整卷 Markdown 没认出第 %d 题（本地切图保留）" % number,
                             page_no=int(items[index].get("page_no") or 0))
+    if entries:
+        covered = sum(1 for entry in entries.values()
+                      if str(entry.answer or "").strip() or str(entry.solution or "").strip())
+        reason = "答案区回填：认出 %d 题，有答案或解析 %d 题" % (len(entries), covered)
+        if backfill_notes:
+            reason += "；" + "；".join(str(note) for note in backfill_notes[:5])
+        _append_failure(route, BACKFILL_STEP, reason, severity="warn")
     filled = len(filled_indexes)
     return {"ok": filled > 0, "attempted": total, "filled": filled,
             "filled_indexes": filled_indexes, "whole": True,

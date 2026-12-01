@@ -9,7 +9,7 @@ import re
 import zipfile
 from typing import Any
 
-from . import boundaries, exam_zh
+from . import boundaries, exam_zh, solutions
 from .docx_extract import DocxExtract, extract_docx_document_full
 from jzo_plugin_sdk.content import dollar_number, question_parser, question_text, unit_norm
 
@@ -23,6 +23,7 @@ __all__ = [
     "MAX_FILES",
     "MAX_IMAGE_BYTES",
     "TEXT_SUFFIXES",
+    "apply_entry",
     "build_documents",
     "classify",
     "decode_bytes",
@@ -65,6 +66,10 @@ _ASK_RE = re.compile(
 )
 # 数学内容的痕迹：有公式、等号、上下标或数字。
 _MATH_HINT_RE = re.compile(r"(\$|=|＝|≠|≤|≥|×|÷|\^|\d)")
+# 题面里的「（多选）9．」前缀：不剥掉的话题号链在第 9 题断掉，后面全被并进上一题。
+_MULTI_MARK_RE = re.compile(
+    r"^(\s*)[（(]\s*(?:多选|单选)\s*[)）]\s*(?=\d{1,3}\s*[.．、:：])")
+_DOC_NO_RE = re.compile(r"\d{1,3}")
 
 
 class IngestError(Exception):
@@ -180,6 +185,98 @@ def _match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[
         if option["content"].strip() == text:
             return [option["key"]]
     return []
+
+
+def _existing_final(answer: Any) -> str:
+    """已有答案的最终值：choice 取 final，text 取 content/字符串。"""
+    if isinstance(answer, dict):
+        return str(answer.get("final") or answer.get("content") or "").strip()
+    return str(answer or "").strip()
+
+
+def _existing_keys(answer: Any) -> list[str]:
+    if isinstance(answer, dict):
+        return [str(key) for key in answer.get("choice_keys") or []]
+    return []
+
+
+def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
+                warnings: list[str]) -> None:
+    """把答案区的一条记录原地补进题目文档：**只填空**，已有内容一律不覆盖。
+
+    选项题按选项字母回填，≥2 个字母判多选；填空题写 text 答案；解答题不写答案。
+    解析只在题目原本没有解析时补，清洗走与单题识别同一套 ``clean_recognized_text``。
+    """
+    label = "第 %d 题" % entry.no
+    incoming = str(entry.answer or "").strip()
+    options = document.get("options") or []
+    existing = document.get("answer")
+    if incoming and options:
+        keys = _match_choice_keys(incoming, options)
+        old_keys = _existing_keys(existing)
+        if keys:
+            if old_keys and sorted(old_keys) != sorted(keys):
+                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                                % (label, "".join(keys), "".join(old_keys)))
+            elif not old_keys:
+                if len(keys) >= 2:
+                    document["type"] = "multiple_choice"
+                elif document.get("type") not in ("single_choice", "multiple_choice"):
+                    document["type"] = "single_choice"
+                document["answer"] = {"kind": "choice", "choice_keys": keys,
+                                      "final": "".join(keys)}
+        elif old_keys or _existing_final(existing):
+            warnings.append("%s：答案区「%s」对不上选项，保留已有" % (label, incoming))
+        else:
+            warnings.append("%s：答案区「%s」对不上选项，留空" % (label, incoming))
+    elif incoming and document.get("type") == "fill_blank":
+        old_final = _existing_final(existing)
+        if old_final and old_final != incoming:
+            warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                            % (label, incoming, old_final))
+        elif not old_final:
+            document["answer"] = {"kind": "text", "content": incoming,
+                                  "final": incoming}
+    if entry.solution:
+        old_solution = str(document.get("solution") or "").strip()
+        polished = question_text.clean_recognized_text(entry.solution, "", "解析")
+        warnings.extend(polished["warnings"])
+        new_solution = question_parser.normalize_latex(polished["text"]).strip()
+        if not new_solution:
+            return
+        if old_solution and old_solution != new_solution:
+            warnings.append("%s：解析与已有内容不一致，保留已有" % label)
+        elif not old_solution:
+            document["solution"] = new_solution
+
+
+def _document_no(document: dict[str, Any]) -> int | None:
+    source = document.get("source") if isinstance(document.get("source"), dict) else {}
+    match = _DOC_NO_RE.search(str(source.get("question_no") or ""))
+    return int(match.group()) if match else None
+
+
+def _apply_appendix(documents: list[dict[str, Any]],
+                    entries: dict[int, solutions.AnswerEntry],
+                    warnings: list[str]) -> None:
+    """逐题把附录条目合进题面文档；答案卷多出来的题号如实警示。"""
+    seen: set[int] = set()
+    for document in documents:
+        number = _document_no(document)
+        if number is None:
+            continue
+        seen.add(number)
+        entry = entries.get(number)
+        if entry is not None:
+            apply_entry(document, entry, warnings)
+    for number in sorted(entries):
+        if number not in seen:
+            warnings.append("答案卷有第 %d 题，题面卷没有对应题目" % number)
+
+
+def _strip_multi_marks(text: str) -> str:
+    """题面行的「（多选）9．」前缀剥掉，让题号链连续到第 9 题。"""
+    return "\n".join(_MULTI_MARK_RE.sub(r"\1", line) for line in text.split("\n"))
 
 
 def _document(stem: str, options: list[dict[str, str]], answer_text: str,
@@ -314,19 +411,32 @@ def _longest_number_run(heads: list[tuple[int, int]]) -> list[tuple[int, int]]:
     """找出最长的一段「题号连续递增」的题号链。
 
     只有连续递增才算一列题；孤零零一个「2.」多半是句子里的数字，不切。
+    题内分数碎片会把长链打散成「6、」「5、」这类小碎段：若碎段之后题号
+    正好接回上一段末号+1，就把两段接成一条，碎段本身不算题。
     """
-    best: list[tuple[int, int]] = []
-    current: list[tuple[int, int]] = []
+    runs: list[list[tuple[int, int]]] = []
     for head in heads:
-        if current and head[1] == current[-1][1] + 1:
-            current.append(head)
+        if runs and head[1] == runs[-1][-1][1] + 1:
+            runs[-1].append(head)
         else:
-            if len(current) > len(best):
-                best = current
-            current = [head]
-    if len(current) > len(best):
-        best = current
-    return best
+            runs.append([head])
+    merged: list[list[tuple[int, int]]] = []
+    index = 0
+    while index < len(runs):
+        current = list(runs[index])
+        cursor = index + 1
+        while (cursor < len(runs) and cursor - index <= 6
+               and len(runs[cursor]) < 3
+               and runs[cursor][0][1] != current[-1][1] + 1):
+            cursor += 1
+        if (cursor < len(runs)
+                and runs[cursor][0][1] == current[-1][1] + 1):
+            current.extend(runs[cursor])
+            index = cursor + 1
+        else:
+            index += 1
+        merged.append(current)
+    return max(merged, key=len) if merged else []
 
 
 def _split_paragraphs(text: str) -> list[str]:
@@ -356,10 +466,14 @@ def _looks_like_question(segment: str, parsed: dict[str, Any]) -> bool:
 def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     """整段文本 → 一批题目文档（契约口径）与警告。
 
-    先认 exam-zh 版式；认不出再按题号切；再不行按空行切。
+    先劈答案区：题面段才切题，附录段只取答案/解析按题号回填；原卷没有的答案
+    绝不编造，附录里解析也照抄原文。题面切法：先认 exam-zh 版式，再按题号切，
+    最后按空行切。
     """
     warnings: list[str] = []
-    blocks = exam_zh.split_exam_zh(text)
+    body, tail = solutions.split_tail(text)
+    entries = solutions.parse(tail, detailed=True) if tail else {}
+    blocks = exam_zh.split_exam_zh(body)
     if blocks:
         documents: list[dict[str, Any]] = []
         for block in blocks:
@@ -369,10 +483,11 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
                 continue
             documents.append(document)
         if documents:
+            _apply_appendix(documents, entries, warnings)
             return documents, warnings
     documents = []
     from . import shapes
-    normalized, shape_warnings = shapes.normalize(text)
+    normalized, shape_warnings = shapes.normalize(_strip_multi_marks(body))
     warnings.extend(shape_warnings)
     segments = _split_numbered(normalized)
     single = len(segments) == 1
@@ -395,6 +510,7 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
             question_no=number,
             warnings=warnings,
         ))
+    _apply_appendix(documents, entries, warnings)
     if not documents:
         warnings.append("这份文件里没拆出任何题目")
     return documents, warnings
