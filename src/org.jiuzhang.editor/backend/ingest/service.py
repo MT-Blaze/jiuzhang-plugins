@@ -53,6 +53,7 @@ from .intake.text import (
     decode_text,
     extract_docx_text,
 )
+from . import word_mineru
 from .layout import router as layout_router
 from .recognize import router as recognize_router
 
@@ -286,6 +287,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             documents, kind, source_text = [], "pdf", ""
         else:
             kind = classify(name)
+            if kind == "docx" and word_mineru.is_picked(recognize_engine):
+                await word_mineru.run_job(
+                    name=name, data=data, batch_id=batch_id, pending_id=pending_id,
+                    route=route, ledger=ledger, progress=progress)
+                save_route(service, batch_id, attach_surface(route, ledger))
+                continue
             image_ocr = kind == "image" and len(data) <= MAX_IMAGE_BYTES
             if image_ocr:
                 # 图片本身就是页图：先落占位壳，再交给识别引擎（本地 → AI/MinerU）。

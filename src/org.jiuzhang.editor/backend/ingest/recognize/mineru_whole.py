@@ -130,6 +130,36 @@ async def try_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[in
     return await _run_whole(batch_id, items, indexes, binding, route,
                             on_progress, decision)
 
+async def run_word_document(name: str, data: bytes, binding: Any,
+                            route: dict[str, Any],
+                            on_progress: Callable[[dict[str, Any]], None] | None = None
+                            ) -> dict[str, Any]:
+    """Word 原文件整卷送 MinerU：原 ``.docx`` 字节直接进 v4 批接口。
+
+    只有用户在识别引擎里显式选中 MinerU 才会走到这里；不转 PDF、不数页、
+    不套 40 页上限，失败原因原样回传，由调用方保留占位并显性记账。
+    """
+    route["word_document"] = True  # 明示这不是 PDF 整卷，别让人误读成 PDF 路
+    route["markdown_questions"] = []
+    # 文件名保留 .docx 后缀（后缀大小写统一小写），原字节不改一个 bit。
+    stem = str(name).rsplit(".", 1)[0] if "." in str(name) else str(name)
+    send_name = stem + ".docx"
+    _say(route, on_progress, "Word 原文件整卷送 MinerU（按页计额度）...", 0, 1)
+    outcomes = await asyncio.to_thread(
+        mineru_extract.extract_batch,
+        [(send_name, data)], binding.base_url, binding.api_key,
+        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS)
+    outcome = outcomes[0] if outcomes else {}
+    if not outcome.get("ok"):
+        detail = str(outcome.get("detail") or "").strip() or "接口没返回成功"
+        return {"ok": False, "markdown": "", "detail": detail}
+    markdown = str(outcome.get("markdown") or "")
+    if not markdown.strip():
+        return {"ok": False, "markdown": "", "detail": "MinerU 结果包里没有 Markdown"}
+    return {"ok": True, "markdown": markdown,
+            "detail": str(outcome.get("detail") or "")}
+
+
 async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                      binding: Any, route: dict[str, Any],
                      on_progress: Callable[[dict[str, Any]], None] | None,
