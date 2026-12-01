@@ -79,6 +79,25 @@ def _auto_seat() -> tuple[str, dict[str, Any] | None]:
     return seat, (registry.entry_state(seat) if seat else None)
 
 
+def whole_binding(engine: Any) -> ai_center.TaskBinding | None:
+    """整卷座位解析的唯一一处：切题前预取与正式派发都问它，绝不各判一套。
+
+    显式 MinerU、或自动档默认整题座就是 MinerU 且已就绪，才返回可用绑定；
+    其余（别的引擎、默认座未就绪、没有账号）一律 None——不整卷、不发云。
+    """
+    picked = normalize_engine(engine)
+    if picked == RECOGNIZE_AUTO:
+        seat, entry = _auto_seat()
+        if not seat or entry is None:
+            return None
+        if entry.get("state") != "ready" or not entry.get("enabled", True):
+            return None
+        picked = normalize_engine(seat)
+    if plan(picked) != ("mineru",):
+        return None
+    return ai_center.find_mineru()
+
+
 async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
                        total: int, route: dict[str, Any],
                        on_progress: Callable[[dict[str, Any]], None] | None,
@@ -101,7 +120,7 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
             route["note"] = reason + (("，%d 道保持本地切图" % len(pending)) if pending else "")
             _surface(route, "识别·云端 AI OCR", reason, str(ai.get("detail") or ""))
     elif steps == ("mineru",):
-        binding = ai_center.find_mineru()
+        binding = whole_binding(picked)
         if binding is None:
             route["mode"] = picked
             reason = "MinerU 没有可用的账号：先在【API 配置】里指派云端解析，保留本地切图待人工核对。"

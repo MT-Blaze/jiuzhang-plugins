@@ -20,21 +20,22 @@ from __future__ import annotations
 from jzo_plugin_sdk import wire# noqa: E402
 import concurrent.futures
 import http.client
-import io
 import secrets
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from typing import Any, Callable
+
+from . import mineru_download
 
 REQUEST_TIMEOUT = 30
 UPLOAD_TIMEOUT = 120
-# 结果包下载：单包最多 3 次、每次 180s，失败退避 2s/5s；整卷与单题批送共用。
-RESULT_DOWNLOAD_TIMEOUT = 180
-RESULT_DOWNLOAD_ATTEMPTS = 3
-RESULT_RETRY_DELAYS = (2.0, 5.0)
+# 结果包下载口径（次数、退避、总预算、IPv4-only、无字节自停）只在
+# ``mineru_download`` 一处定；这三个旧名保留给既有调用方与用例引用，值同源。
+RESULT_DOWNLOAD_TIMEOUT = int(mineru_download.RESULT_DOWNLOAD_BUDGET)
+RESULT_DOWNLOAD_ATTEMPTS = mineru_download.RESULT_DOWNLOAD_ATTEMPTS
+RESULT_RETRY_DELAYS = mineru_download.RESULT_RETRY_DELAYS
 POLL_SECONDS = 2.0
 # 单题截图可能排队很久：按 15 分钟等，逐题发送时由调用方显式传值。
 MAX_WAIT_SECONDS = 900.0
@@ -90,37 +91,17 @@ def _put_raw(url: str, data: bytes, timeout: float) -> None:
         connection.close()
 
 
-def _pick_markdown(blob: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(".md")]
-        if not names:
-            return ""
-        preferred = next(
-            (name for name in names if name.rsplit("/", 1)[-1].lower() == "full.md"), names[0]
-        )
-        return archive.read(preferred).decode("utf-8", errors="replace")
+def _download_markdown(url: str, sleep: Callable[[float], None],
+                       clock: Callable[[], float] = time.monotonic,
+                       on_stage: Callable[[dict[str, Any]], None] | None = None
+                       ) -> dict[str, Any]:
+    """结果包 → Markdown：整段 180 秒总预算、只走 IPv4，细节全在 ``mineru_download``。
 
-
-def _download_markdown(url: str,
-                       sleep: Callable[[float], None]) -> dict[str, Any]:
-    """结果包 → Markdown：下载/解压失败重试 3 次（每次 180s，退避 2s、5s）。"""
-    detail = "MinerU 没有返回结果包地址"
-    for attempt in range(RESULT_DOWNLOAD_ATTEMPTS):
-        if not url:
-            break
-        if attempt:
-            sleep(RESULT_RETRY_DELAYS[attempt - 1])
-        try:
-            markdown = _pick_markdown(_request(url, timeout=RESULT_DOWNLOAD_TIMEOUT))
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError,
-                zipfile.BadZipFile) as exc:
-            detail = f"MinerU 结果包下载/解压失败：{exc}"
-            continue
-        if not markdown.strip():
-            return {"ok": False, "detail": "MinerU 结果包里没有 Markdown"}
-        return {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
-                "detail": "MinerU 已识别"}
-    return {"ok": False, "detail": detail}
+    申请/上传/轮询一字不动（``_request`` 语义不动），只把取结果包这一段单独接出来：
+    host 没有 A 记录、20 秒没新字节、总预算到点都当场收口，失败原因带现场。
+    """
+    return mineru_download.download_markdown(
+        url, sleep=sleep, clock=clock, on_stage=on_stage)
 
 
 def extract(name: str, data: bytes, base_url: str, token: str, *,
@@ -202,7 +183,7 @@ def extract(name: str, data: bytes, base_url: str, token: str, *,
                       + (f"（最后状态：{last_state}）" if last_state else ""),
         }
 
-    return _download_markdown(result_url, sleep)
+    return _download_markdown(result_url, sleep, clock)
 
 
 def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
@@ -379,11 +360,15 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
         outcomes[offset + i] = {"ok": False, "detail": detail}
 
     def load_page(i: int) -> dict[str, Any]:
-        return _download_markdown(zip_urls[i], sleep)
+        # 整批只有 1 份（整卷/Word/单文件）：结果包每次尝试、心跳都往上报；
+        # 逐题批送是多份包并行，阶段事件会互相覆盖，只回诊断串不报阶段。
+        return _download_markdown(zip_urls[i], sleep, clock,
+                                  on_stage if total == 1 else None)
 
     had_download = bool(zip_urls)
     if had_download:
-        stage_report("download")
+        if total > 1:
+            stage_report("download")
         with concurrent.futures.ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
             futures = {pool.submit(load_page, i): i for i in zip_urls}
             for future in concurrent.futures.as_completed(futures):

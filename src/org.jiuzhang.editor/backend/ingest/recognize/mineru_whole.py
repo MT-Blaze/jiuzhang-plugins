@@ -12,8 +12,10 @@ import re
 from contextlib import closing
 from typing import Any, Callable
 
+from . import mineru_download
 from . import mineru_extract
 from . import shared as recognize_shared
+from .whole_anchor import HEAD_RE, document_of, region_anchors, repair
 
 MINERU_WHOLE_WAIT_SECONDS = 900.0
 MAX_WHOLE_PAGES = 40
@@ -27,6 +29,7 @@ STAGE_LABELS = {
     "apply": "申请上传地址",
     "upload": "上传原文件",
     "download": "下载结果包",
+    "unpack": "解压结果包",
     "done": "结果包已下载，准备拆题",
 }
 # 等待期 state 翻人话：排队/解析中/其他原样注明。
@@ -42,8 +45,69 @@ def stage_label(stage: str, state: str = "") -> str:
     if stage == "wait":
         return WAIT_LABELS.get(state, "云端处理中（%s）" % state if state else "云端排队中")
     return STAGE_LABELS.get(stage, stage or "云端处理中")
-# 题号行：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
-_HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
+
+
+def stage_phase(stage: str, attempt: int = 0,
+                prefix: str = "mineru_whole") -> str:
+    """阶段 → 进度栏 phase：下载按「第几次」分开，重试时人眼能看出是新的一轮。"""
+    if stage == "download" and attempt:
+        return "%s_download_%d" % (prefix, attempt)
+    return prefix + "_" + (stage or "wait")
+
+
+def _budget_text(seconds: int) -> str:
+    if seconds >= 60 and seconds % 60 == 0:
+        return "%d 分钟" % (seconds // 60)
+    return "%d 秒" % seconds
+
+
+def event_text(event: dict[str, Any]) -> str:
+    """结果包阶段事件 → 老师看得懂的一行：第几次、用了多久、收了多少、总预算。"""
+    data = event if isinstance(event, dict) else {}
+    stage = str(data.get("stage") or "")
+    state = str(data.get("state") or "")
+    attempt = int(data.get("attempt") or 0)
+    attempts = int(data.get("attempts") or 0)
+    # 只有下载/解压这两步分「第几次」；收口那行不该挂次数，免得读成还在重试。
+    rounds = ("第 %d/%d 次" % (attempt, attempts)
+              if attempts and stage in ("download", "unpack") else "")
+    reason = str(data.get("reason") or "").strip()
+    if state == "retry":
+        return "结果包下载重试（%s）：%s" % (rounds or "下一次", reason or "本次没取回来")
+    parts = [stage_label(stage, state)]
+    if rounds:
+        parts.append(rounds)
+    received = int(data.get("received") or 0)
+    total = int(data.get("total") or 0)
+    if received:
+        parts.append("已收 %s%s" % (mineru_download.size_text(received),
+                                   "/" + mineru_download.size_text(total) if total else ""))
+    elapsed = int(data.get("elapsed") or 0)
+    budget = int(data.get("budget") or 0)
+    if elapsed:
+        parts.append("用时 %d 秒" % elapsed)
+    if budget:
+        parts.append("总预算 %s" % _budget_text(budget))
+    return "，".join(parts)
+
+
+def stage_snapshot(event: dict[str, Any], *, total: int = 0, eta_text: str = "",
+                   pipeline: str = PIPELINE_PDF, prefix: str = "mineru_whole"
+                   ) -> dict[str, Any]:
+    """阶段事件 → route 补丁；预取心跳、正式结算与 Word 整卷共用这一处文案与 phase。"""
+    data = event if isinstance(event, dict) else {}
+    stage = str(data.get("stage") or "")
+    text = event_text(data)
+    return {
+        "note": pipeline + " · " + text,
+        "recognize_progress": {
+            "phase": stage_phase(stage, int(data.get("attempt") or 0), prefix),
+            "pipeline": pipeline, "stage": stage, "stage_text": text,
+            "eta_text": eta_text, "done": 0, "total": total,
+        },
+    }
+
+
 # 答案区标题即停（v1 不解析答案段）：短行内出现这些词就算，不限行首。
 _ANSWER_HEAD_KEYS = ("参考答案", "答案与解析", "答案解析", "试题解析", "【答案】")
 _ANSWER_HEAD_MAX = 40
@@ -88,7 +152,7 @@ def split_with_tail(markdown: str) -> tuple[list[tuple[int, str]], str]:
                 break
             sections.add(title)
             continue
-        match = _HEAD_RE.match(line)
+        match = HEAD_RE.match(line)
         if match:
             number = int(match.group(1) or match.group(2))
             if number in seen:  # 同号重复（分节重启/答案区漏截）续进当前题
@@ -107,6 +171,30 @@ def split_markdown(markdown: str) -> list[tuple[int, str]]:
     """整卷 Markdown → [(题号, 块文本)]；遇答案区截断，块内一字不动。"""
     return split_with_tail(markdown)[0]
 
+
+def decide_pdf(name: str, data: bytes) -> dict[str, Any]:
+    """按原卷字节判整卷条件：读得出、0 < 页数 ≤40。
+
+    切题前预取（``whole_prefetch``）与批次 ``decide`` 共用这一处判据，
+    绝不各判一套；判据里不碰批库，预取也就不必等切题、不必读第二遍库。
+    """
+    try:
+        import pypdfium2
+
+        document = pypdfium2.PdfDocument(data)
+        try:
+            pages = len(document)
+        finally:
+            document.close()
+    except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
+        return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
+    if not 0 < pages <= MAX_WHOLE_PAGES:
+        reason = ("原卷共 %d 页，超过整卷一次送的上限 %d 页" % (pages, MAX_WHOLE_PAGES)
+                  if pages > MAX_WHOLE_PAGES else "原卷没有可用页面")
+        return {"ok": False, "reason": reason}
+    return {"ok": True, "name": str(name or "原卷.pdf"), "data": data, "pages": pages}
+
+
 def decide(batch_id: str) -> dict[str, Any]:
     """整卷分支条件：批次原卷是 PDF、页数 ≤40、副本读得出。"""
     from ...pending import assets
@@ -124,33 +212,46 @@ def decide(batch_id: str) -> dict[str, Any]:
     if path is None:
         return {"ok": False, "reason": "批次里没有原卷 PDF 副本"}
     try:
-        import pypdfium2
-
         data = path.read_bytes()
-        document = pypdfium2.PdfDocument(data)
-        try:
-            pages = len(document)
-        finally:
-            document.close()
     except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
         return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
-    if not 0 < pages <= MAX_WHOLE_PAGES:
-        reason = ("原卷共 %d 页，超过整卷一次送的上限 %d 页" % (pages, MAX_WHOLE_PAGES)
-                  if pages > MAX_WHOLE_PAGES else "原卷没有可用页面")
-        return {"ok": False, "reason": reason}
-    return {"ok": True, "name": path.name, "data": data, "pages": pages}
+    return decide_pdf(path.name, data)
+
+
+def send(binding: Any, decision: dict[str, Any],
+         on_stage: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
+    """原卷整卷发云并等结果：预取线程与正式派发共用这一处，不各写一套。
+
+    同步函数，调用方自己决定放 ``asyncio.to_thread`` 还是放预取线程。
+    """
+    outcomes = mineru_extract.extract_batch(
+        [(str(decision.get("name") or "原卷.pdf"), decision["data"])],
+        binding.base_url, binding.api_key,
+        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
+        on_stage=on_stage)
+    return outcomes[0] if outcomes else {}
+
 
 async def try_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                     binding: Any, route: dict[str, Any],
-                    on_progress: Callable[[dict[str, Any]], None] | None
+                    on_progress: Callable[[dict[str, Any]], None] | None,
+                    prefetched: Any = None
                     ) -> dict[str, Any] | None:
-    """条件满足就走整卷并返回结果；不满足返回 None，回退原因留在 route 上。"""
-    decision = decide(batch_id)
+    """条件满足就走整卷并返回结果；不满足返回 None，回退原因留在 route 上。
+
+    ``prefetched`` 是切题前已发云的整卷任务（``whole_prefetch``）：条件与座位
+    直接复用它那一次，不再重判、绝不二次上传。
+    """
+    if prefetched is not None:
+        decision = prefetched.decision
+        binding = prefetched.binding or binding
+    else:
+        decision = decide(batch_id)
     if not decision.get("ok"):
         route["whole_fallback"] = str(decision.get("reason") or "未满足整卷条件")
         return None
     return await _run_whole(batch_id, items, indexes, binding, route,
-                            on_progress, decision)
+                            on_progress, decision, prefetched)
 
 async def run_word_document(name: str, data: bytes, binding: Any,
                             route: dict[str, Any],
@@ -171,15 +272,10 @@ async def run_word_document(name: str, data: bytes, binding: Any,
     send_name = stem + ".docx"
 
     def on_stage(event: dict[str, Any]) -> None:
-        stage = str((event or {}).get("stage") or "")
-        state = str((event or {}).get("state") or "")
-        label = stage_label(stage, state)
-        route["recognize_progress"] = {
-            "phase": "word_mineru_" + stage, "pipeline": PIPELINE_WORD,
-            "stage": stage, "stage_text": label, "eta_text": WORD_ETA_TEXT,
-            "done": 0, "total": 0,
-        }
-        route["note"] = PIPELINE_WORD + " · " + label
+        patch = stage_snapshot(event or {}, eta_text=WORD_ETA_TEXT,
+                               pipeline=PIPELINE_WORD, prefix="word_mineru")
+        route["recognize_progress"] = patch["recognize_progress"]
+        route["note"] = patch["note"]
         if on_snapshot is not None:
             try:
                 on_snapshot(route)
@@ -206,7 +302,8 @@ async def run_word_document(name: str, data: bytes, binding: Any,
 async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                      binding: Any, route: dict[str, Any],
                      on_progress: Callable[[dict[str, Any]], None] | None,
-                     decision: dict[str, Any]) -> dict[str, Any]:
+                     decision: dict[str, Any], prefetched: Any = None
+                     ) -> dict[str, Any]:
     total = len(indexes)
     pages = int(decision["pages"])
     route["pdf_pages"] = pages
@@ -217,27 +314,26 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     route["eta_text"] = eta_text
 
     def on_stage(event: dict[str, Any]) -> None:
-        stage = str((event or {}).get("stage") or "")
+        patch = stage_snapshot(event or {}, total=total, eta_text=eta_text)
         state = str((event or {}).get("state") or "")
-        route["recognize_progress"] = {
-            "phase": "mineru_whole_" + stage, "pipeline": PIPELINE_PDF,
-            "stage": stage, "stage_text": stage_label(stage, state),
-            "eta_text": eta_text, "done": 0, "total": total,
-        }
+        route["recognize_progress"] = patch["recognize_progress"]
+        if state == "retry":
+            route["note"] = patch["note"]  # 重试行进人话流水，下次心跳会带出去
         if on_progress is not None:
             try:
                 on_progress(route)
             except Exception:  # noqa: BLE001 - 进度写不进去不该打断识别
                 pass
 
-    _say(route, on_progress, "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
-    outcomes = await asyncio.to_thread(
-        mineru_extract.extract_batch,
-        [(str(decision.get("name") or "原卷.pdf"), decision["data"])],
-        binding.base_url, binding.api_key,
-        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
-        on_stage=on_stage)
-    outcome = outcomes[0] if outcomes else {}
+    if prefetched is not None:
+        # 切题期间已发云：这里只等它收口，绝不再发第二遍。
+        _say(route, on_progress,
+             "整卷已在切题期间发云（%d 页），等云端结果回填..." % pages, 0, total)
+        outcome = await prefetched.settle(on_stage)
+    else:
+        _say(route, on_progress,
+             "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
+        outcome = await asyncio.to_thread(send, binding, decision, on_stage)
     if not outcome.get("ok"):
         reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         _record_failure(route, reason, reason)
@@ -246,6 +342,18 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
     parsed, tail = split_with_tail(str(outcome.get("markdown") or ""))
+    queues: dict[int, list[int]] = {}
+    for index in indexes:
+        base = items[index].get("question") if isinstance(
+            items[index].get("question"), dict) else {}
+        source = base.get("source") if isinstance(base.get("source"), dict) else {}
+        match = re.search(r"\d{1,3}", str(source.get("question_no") or ""))
+        if match:
+            queues.setdefault(int(match.group()), []).append(index)
+    # 无号题（原卷/ Markdown 里没有题号）按本地页区域文字锚点切出，只搬原文。
+    parsed, repairs = repair(parsed, sorted(queues), region_anchors(batch_id))
+    if repairs:
+        route["markdown_repairs"] = repairs
     route["markdown_questions"] = [number for number, _text in parsed]
     entries: dict[int, Any] = {}
     backfill_notes: list[str] = []
@@ -259,14 +367,6 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         _record_failure(route, reason, "")
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
-    queues: dict[int, list[int]] = {}
-    for index in indexes:
-        base = items[index].get("question") if isinstance(
-            items[index].get("question"), dict) else {}
-        source = base.get("source") if isinstance(base.get("source"), dict) else {}
-        match = re.search(r"\d{1,3}", str(source.get("question_no") or ""))
-        if match:
-            queues.setdefault(int(match.group()), []).append(index)
     filled_indexes: list[int] = []
     for position, (number, block) in enumerate(parsed, start=1):
         waiting = queues.get(number)
@@ -277,7 +377,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         else:
             base = items[index].get("question") if isinstance(
                 items[index].get("question"), dict) else {}
-            document = recognize_shared.merge_local(_document_of(block, number), base)
+            document = recognize_shared.merge_local(document_of(block, number), base)
             entry = entries.get(number)
             if entry is not None:
                 from ..intake import text as intake_text
@@ -307,21 +407,6 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     return {"ok": filled > 0, "attempted": total, "filled": filled,
             "filled_indexes": filled_indexes, "whole": True,
             "detail": "" if filled == total else "只有 %d/%d 道回来了" % (filled, total)}
-
-def _document_of(block: str, number: int) -> dict[str, Any]:
-    """一块 Markdown → 契约题目；走既有 shapes＋parse_question 单段口径。"""
-    from ..service import _document
-    from ..intake import shapes
-    from jzo_plugin_sdk.content import question_parser
-
-    text = _HEAD_RE.sub("", shapes.normalize(block)[0], count=1).strip()
-    parsed = question_parser.parse_question(text)
-    options = [{"key": str(option.get("label") or ""),
-                "content": str(option.get("text") or "")}
-               for option in parsed.get("options") or [] if isinstance(option, dict)]
-    return _document(str(parsed.get("stem") or text).strip(), options,
-                     str(parsed.get("answer") or ""), int(parsed.get("blanks") or 0),
-                     "", str(number))
 
 def _record_failure(route: dict[str, Any], reason: str, detail: str) -> None:
     """整卷失败只记一条：同 step 已存在就地更新，不重复追加。"""

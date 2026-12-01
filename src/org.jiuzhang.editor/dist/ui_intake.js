@@ -193,6 +193,7 @@
     var seqSeen = {};
     var lastMoveAt = Date.now();
     var stalled = false;
+    var lastSig = null;
 
     function stopWatch() {
       if (routeWatchTimer) window.clearInterval(routeWatchTimer);
@@ -212,10 +213,14 @@
         var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
         var waiting = 0;
         var pending = [];
+        var sig = [];
         cards.forEach(function (card) {
           var id = String((card && card.batch_id) || "");
           if (ids.indexOf(id) < 0) return;
           var route = (card && card.route) || {};
+          // 只认计数字段做轻量签名：变化才重画批次卡，进度流水不进签名免得每拍刷。
+          sig.push(id + "|" + (Number(card.pending_count) || 0) + "/"
+            + (Number(card.total) || 0) + "|" + (route.done ? 1 : 0));
           // 过程流水由 surfaceReport 按 seq 增量播报（ui_failure_surface）；
           // note 只给没有任何 progress 条目的旧批次兜底，同一事实不播两遍。
           var progress = Array.isArray(route.progress) ? route.progress : [];
@@ -250,7 +255,13 @@
             pending.push(id);
           }
         });
+        var sigText = sig.join(";");
+        if (sigText !== lastSig) {
+          lastSig = sigText;
+          refreshBatches();
+        }
         if (!waiting) {
+          refreshBatches();
           stopWatch();
           return;
         }

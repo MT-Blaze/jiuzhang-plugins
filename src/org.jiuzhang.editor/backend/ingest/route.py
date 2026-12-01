@@ -219,6 +219,31 @@ def attach_surface(route: dict[str, Any], ledger: dict[str, Any]) -> dict[str, A
     return route
 
 
+def merge_ledger(target: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    """把另一线程攒下的账本并回主账本：失败按 file+step 去重，流水重排 seq。
+
+    切题放进线程池后它记的流水先落在自己的账本里；回到事件循环再并回来，
+    主账本（含云端阶段心跳）的 seq 仍然单调递增，谁也不覆盖谁。
+    """
+    if not source:
+        return target
+    seen = {(entry.get("file"), entry.get("step"))
+            for entry in target.get("failures") or []}
+    for entry in source.get("failures") or []:
+        key = (entry.get("file"), entry.get("step"))
+        if key in seen:
+            continue
+        seen.add(key)
+        target.setdefault("failures", []).append(entry)
+    for row in source.get("progress") or []:
+        target["seq"] = int(target.get("seq") or 0) + 1
+        target.setdefault("progress", []).append({**row, "seq": target["seq"]})
+    overflow = len(target.get("progress") or []) - PROGRESS_LIMIT
+    if overflow > 0:
+        del target["progress"][:overflow]
+    return target
+
+
 def surface_failure(service: Any, batch_id: str, ledger: dict[str, Any], *,
                     file: str, page_no: int, step: str, error: BaseException,
                     fallback: str, persist: bool = False) -> None:
@@ -470,11 +495,6 @@ async def fill_scan_batch(
         "bad": int(report["bad"]),
         "rate": round(float(report["rate"]) * 100.0, 1),
     }
-    if not items:
-        route["note"] += " 这次没切出题目，可在左栏逐框确认。"
-        route["phase"] = "done"
-        route["done"] = True
-        return route
 
     def progress(snapshot: dict[str, Any]) -> None:
         if on_snapshot is not None:
@@ -482,8 +502,39 @@ async def fill_scan_batch(
         else:
             save_route(service, batch_id, snapshot)
 
+    if not items:
+        from .recognize import whole_prefetch
+
+        # 切题前发云、本地却没落下占位：云端结果不凭空落池，等它收口记一条提醒。
+        prefetched = whole_prefetch.take(batch_id)
+        if prefetched is not None:
+            def stage(event: dict[str, Any]) -> None:
+                patch = whole_prefetch.snapshot(event)
+                route["note"] = patch["note"]
+                route["recognize_progress"] = patch["recognize_progress"]
+                # 交回去的必须是 route 本身：落盘方拿它整份快照覆盖，别传半张。
+                progress(route)
+
+            await whole_prefetch.settle_empty(prefetched, route, stage)
+        route["note"] += " 这次没切出题目，可在左栏逐框确认。"
+        route["phase"] = "done"
+        route["done"] = True
+        return route
+
     filled = await recognize_router.fill_batch(
         batch_id, items, recognize_engine, report, route, progress)
+    try:  # 回填后按成品重算坏题账，失败保留切题前的旧 stats
+        latest = service.list_batch_questions(batch_id).get("items") or []
+        fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
+        if int(fresh.get("total") or 0) > 0:
+            filled["stats"] = {
+                "total": int(fresh["total"]),
+                "bad": int(fresh["bad"]),
+                "rate": round(float(fresh["rate"]) * 100.0, 1),
+            }
+            log_stats(fresh)
+    except Exception:  # noqa: BLE001 - 统计读不通不能打断回填返回
+        pass
     if layout:
         from . import answer_backfill
 

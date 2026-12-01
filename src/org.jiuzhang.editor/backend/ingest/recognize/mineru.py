@@ -27,17 +27,34 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
               binding: ai_center.TaskBinding | None,
               route: dict[str, Any],
               on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    """原卷 PDF 满足整卷条件就整卷送，否则整批发送单题截图；返回成功下标。"""
+    """原卷 PDF 满足整卷条件就整卷送，否则整批发送单题截图；返回成功下标。
+
+    切题前已发云的整卷（``whole_prefetch``）在这里取走并交给整卷结算复用：
+    只发一次，取到了就不再重发；最终不走整卷的由调用方 ``discard`` 作废。
+    """
+    from . import mineru_whole, whole_prefetch
+
+    prefetched = whole_prefetch.take(batch_id)
     if not indexes:
+        if prefetched is not None:
+            # 切题前已发云、本地却没落下可回填的占位：不落假题，如实记一条。
+            def stage(event: dict[str, Any]) -> None:
+                patch = mineru_whole.stage_snapshot(event or {})
+                route["recognize_progress"] = patch["recognize_progress"]
+                route["note"] = patch["note"]
+                _progress(on_progress, route)
+
+            await whole_prefetch.settle_empty(prefetched, route, stage)
         return {"ok": True, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有需要交给 MinerU 的题"}
     if binding is None:
+        if prefetched is not None:
+            prefetched.cancel()
         return {"ok": False, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有可用的 MinerU 账号"}
-    from . import mineru_whole
 
     handled = await mineru_whole.try_whole(batch_id, items, indexes, binding, route,
-                                           on_progress)
+                                           on_progress, prefetched=prefetched)
     if handled is not None:
         return handled
     from ..service import build_documents

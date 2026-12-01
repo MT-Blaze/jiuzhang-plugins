@@ -58,6 +58,7 @@ from .intake.text import (
 from . import word_mineru
 from .layout import router as layout_router
 from .recognize import router as recognize_router
+from .recognize import whole_prefetch
 
 __all__ = ["classify", "decode_text", "extract_docx_text", "build_documents",
            "ingest_files", "stage_ingest", "run_ingest_jobs"]
@@ -353,24 +354,48 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                     finish_route(route)
                     save_route(service, batch_id, attach_surface(route, ledger))
                     continue
-                # 自动切图入池：坐标已算好，每个题块先落显性占位壳，交切图识别。
-                split_notes = auto_split_pages(name, data, batch_id, page_images, layout,
-                                               ledger)
-                if split_notes:
-                    ledger_failure(ledger, file=name, page_no=0, step="自动切题",
-                                   reason="；".join(split_notes),
-                                   detail="\n".join(split_notes))
-                    save_route(service, batch_id, attach_surface(route, ledger))
-                if any((entry.get("regions") or []) for entry in page_images):
-                    if not split_notes:
-                        progress(f"{name} 自动切题落池完成，逐题识别开工")
-                    route = await fill_scan_batch(batch_id, picked_recognize, health,
-                                                  picked_layout, layout, gate_note,
-                                                  on_snapshot=beat)
-                    scan_filled = True
-                    ledger_stats(ledger, name, route)
-                else:
-                    progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
+                # 整卷发云与本地切题并行：座位解析与正式派发同源（whole_binding），
+                # 云任务在切题前发一次，切完再按题号回填，绝不发第二遍。
+                prefetch = whole_prefetch.start(batch_id, name, data, picked_recognize)
+                try:
+                    split_notes = await whole_prefetch.split_with_cloud(
+                        lambda local: auto_split_pages(name, data, batch_id, page_images,
+                                                       layout, local),
+                        prefetch, ledger,
+                        lambda: save_route(service, batch_id,
+                                           attach_surface(route, ledger)))
+                    if split_notes:
+                        ledger_failure(ledger, file=name, page_no=0, step="自动切题",
+                                       reason="；".join(split_notes),
+                                       detail="\n".join(split_notes))
+                        save_route(service, batch_id, attach_surface(route, ledger))
+                    if any((entry.get("regions") or []) for entry in page_images):
+                        if not split_notes:
+                            progress(f"{name} 自动切题落池完成，逐题识别开工")
+                        route = await fill_scan_batch(batch_id, picked_recognize, health,
+                                                      picked_layout, layout, gate_note,
+                                                      on_snapshot=beat)
+                        scan_filled = True
+                        ledger_stats(ledger, name, route)
+                    else:
+                        progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
+                        if prefetch is not None:
+                            # 云端结果不凭空落池：等它收口，记一条提醒再补完成旗标。
+                            relay = whole_prefetch.progress_relay(
+                                ledger,
+                                lambda: save_route(service, batch_id,
+                                                   attach_surface(route, ledger)))
+
+                            def stage(event: dict[str, Any],
+                                      _relay: Any = relay) -> None:
+                                patch = whole_prefetch.snapshot(event)
+                                route["note"] = patch["note"]
+                                route["recognize_progress"] = patch["recognize_progress"]
+                                _relay(event)
+
+                            await whole_prefetch.settle_empty(prefetch, route, stage)
+                finally:
+                    whole_prefetch.discard(batch_id)
             if not scan_filled:
                 # 0 题块/无页图/跳过识别调度：任务到此为止，补完成旗标让前端收摊。
                 finish_route(route)
