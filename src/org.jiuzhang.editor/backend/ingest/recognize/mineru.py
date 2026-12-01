@@ -1,10 +1,11 @@
-"""MinerU 云端识别：本地切好单题截图后整批发送、逐题回填。
+"""MinerU 云端识别：扫描卷整卷送，其余单题截图整批发送、逐题回填。
 
-绝不整卷上传，也绝不把别家题的结果套到这一道上：一批 N 份单题截图一次
-申请上传地址，轮询按 data_id 认行，题↔结果一一对应。整批等待上限沿用
-15 分钟口径；到点已回的行照回填，未回的行逐题显性失败账本，不整批作废。
-超过单批上限时由 ``mineru_batching`` 拆批顺序发送，前一批回来才发下一批；
-进度逐题写回批次路由，老师在底部日志里看得见「已回 N/M 题」。
+2026-12-01 起纯图 PDF 原卷优先整卷上传（条件与回退在 ``mineru_whole``）：
+一个文件、一次申请、一个结果包，回整卷 Markdown 按题号回填。整卷条件不满足
+才退回单题批送：一批 N 份单题截图一次申请上传地址，轮询按 data_id 认行，
+题↔结果一一对应。整批等待上限沿用 15 分钟口径；到点已回的行照回填，未回的
+行逐题显性失败账本，不整批作废。超过单批上限时由 ``mineru_batching`` 拆批
+顺序发送，前一批回来才发下一批；进度逐题写回批次路由。
 """
 
 from __future__ import annotations
@@ -26,14 +27,22 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
               binding: ai_center.TaskBinding | None,
               route: dict[str, Any],
               on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    """整批发送 MinerU；返回成功下标，供调度员决定要不要再降级。"""
+    """原卷 PDF 满足整卷条件就整卷送，否则整批发送单题截图；返回成功下标。"""
     if not indexes:
         return {"ok": True, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有需要交给 MinerU 的题"}
     if binding is None:
         return {"ok": False, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有可用的 MinerU 账号"}
+    from . import mineru_whole
+
+    handled = await mineru_whole.try_whole(batch_id, items, indexes, binding, route,
+                                           on_progress)
+    if handled is not None:
+        return handled
     from ..service import build_documents
+
+    fallback = str(route.pop("whole_fallback", "") or "")
 
     total = len(indexes)
     prepared: list[tuple[int, int, bytes]] = []
@@ -118,6 +127,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                                            "total": total}
             _progress(on_progress, route)
     filled = len(filled_indexes)
+    if fallback:
+        route["note"] = "%s（整卷一次送未走：%s）" % (route.get("note") or "", fallback)
     failed_total = failed_api + failed_parse + failed_backfill + skipped
     if failed_total:
         extra = ("、截图缺失 %d" % skipped) if skipped else ""

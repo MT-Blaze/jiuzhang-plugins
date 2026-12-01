@@ -31,6 +31,10 @@ from typing import Any, Callable
 
 REQUEST_TIMEOUT = 30
 UPLOAD_TIMEOUT = 120
+# 结果包下载：单包最多 3 次、每次 180s，失败退避 2s/5s；整卷与单题批送共用。
+RESULT_DOWNLOAD_TIMEOUT = 180
+RESULT_DOWNLOAD_ATTEMPTS = 3
+RESULT_RETRY_DELAYS = (2.0, 5.0)
 POLL_SECONDS = 2.0
 # 单题截图可能排队很久：按 15 分钟等，逐题发送时由调用方显式传值。
 MAX_WAIT_SECONDS = 900.0
@@ -93,6 +97,28 @@ def _pick_markdown(blob: bytes) -> str:
             (name for name in names if name.rsplit("/", 1)[-1].lower() == "full.md"), names[0]
         )
         return archive.read(preferred).decode("utf-8", errors="replace")
+
+
+def _download_markdown(url: str,
+                       sleep: Callable[[float], None]) -> dict[str, Any]:
+    """结果包 → Markdown：下载/解压失败重试 3 次（每次 180s，退避 2s、5s）。"""
+    detail = "MinerU 没有返回结果包地址"
+    for attempt in range(RESULT_DOWNLOAD_ATTEMPTS):
+        if not url:
+            break
+        if attempt:
+            sleep(RESULT_RETRY_DELAYS[attempt - 1])
+        try:
+            markdown = _pick_markdown(_request(url, timeout=RESULT_DOWNLOAD_TIMEOUT))
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError,
+                zipfile.BadZipFile) as exc:
+            detail = f"MinerU 结果包下载/解压失败：{exc}"
+            continue
+        if not markdown.strip():
+            return {"ok": False, "detail": "MinerU 结果包里没有 Markdown"}
+        return {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
+                "detail": "MinerU 已识别"}
+    return {"ok": False, "detail": detail}
 
 
 def extract(name: str, data: bytes, base_url: str, token: str, *,
@@ -174,19 +200,7 @@ def extract(name: str, data: bytes, base_url: str, token: str, *,
                       + (f"（最后状态：{last_state}）" if last_state else ""),
         }
 
-    try:
-        blob = _request(result_url, timeout=UPLOAD_TIMEOUT)
-        markdown = _pick_markdown(blob)
-    except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError,
-            zipfile.BadZipFile) as exc:
-        return {"ok": False, "detail": f"MinerU 结果包下载/解压失败：{exc}"}
-    if not markdown.strip():
-        return {"ok": False, "detail": "MinerU 结果包里没有 Markdown"}
-    return {
-        "ok": True,
-        "markdown": markdown[:MAX_MARKDOWN_CHARS],
-        "detail": "MinerU 已识别",
-    }
+    return _download_markdown(result_url, sleep)
 
 
 def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
@@ -338,19 +352,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
         outcomes[offset + i] = {"ok": False, "detail": detail}
 
     def load_page(i: int) -> dict[str, Any]:
-        url = zip_urls[i]
-        if not url:
-            return {"ok": False, "detail": "MinerU 没有返回结果包地址"}
-        try:
-            blob = _request(url, timeout=UPLOAD_TIMEOUT)
-            markdown = _pick_markdown(blob)
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError,
-                zipfile.BadZipFile) as exc:
-            return {"ok": False, "detail": f"MinerU 结果包下载/解压失败：{exc}"}
-        if not markdown.strip():
-            return {"ok": False, "detail": "MinerU 结果包里没有 Markdown"}
-        return {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
-                "detail": "MinerU 已识别"}
+        return _download_markdown(zip_urls[i], sleep)
 
     if zip_urls:
         with concurrent.futures.ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:

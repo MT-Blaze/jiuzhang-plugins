@@ -116,7 +116,14 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
             mineru["binding"] = True
             pending = recognize_shared.remaining(pending, mineru)
             route["mode"] = picked
-            if mineru.get("ok") and not pending:
+            if mineru.get("whole"):
+                # 整卷路自己只记一条「识别·MinerU（整卷）」账，这里不再补聚合账。
+                if mineru.get("ok"):
+                    route["note"] = "整卷 MinerU 完成：%d/%d 道回填成功。" % (
+                        mineru["filled"], mineru["attempted"])
+                elif not route.get("note"):
+                    route["note"] = "整卷 MinerU 解析失败，保留本地切图待人工核对。"
+            elif mineru.get("ok") and not pending:
                 route["note"] = "MinerU 逐题解析完成：%d/%d 道回填成功。" % (
                     mineru["filled"], mineru["attempted"])
             else:

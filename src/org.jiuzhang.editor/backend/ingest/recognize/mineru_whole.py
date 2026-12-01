@@ -1,0 +1,200 @@
+"""MinerU 云端整卷识别：纯图 PDF 原卷一次送，回整卷 Markdown 按题号回填。
+
+扫描卷不再把单题截图各打一个结果包（结果包下载超时曾丢 13/17 题），改为整卷
+一次申请、一个结果包；失败只记一条「识别·MinerU（整卷）」错，绝不自动改走单题
+批送；非 PDF / 超 40 页 / 副本缺失维持单题批送，回退原因写进 route note。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from contextlib import closing
+from typing import Any, Callable
+
+from . import mineru_extract
+from . import shared as recognize_shared
+
+MINERU_WHOLE_WAIT_SECONDS = 900.0
+MAX_WHOLE_PAGES = 40
+WHOLE_STEP = "识别·MinerU（整卷）"
+MISSING_STEP = "整卷识别·漏切"
+# 题号行：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
+_HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
+# 答案区标题即停（v1 不解析答案段）；限制长度，免得题干里的「答案：」被误判。
+_ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*(参考答案|答案与解析|答案解析|答案)[^\n]{0,20}$")
+_MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
+
+def split_markdown(markdown: str) -> list[tuple[int, str]]:
+    """整卷 Markdown → [(题号, 块文本)]；遇答案标题截断，块内一字不动。"""
+    blocks: list[tuple[int, list[str]]] = []
+    seen: set[int] = set()
+    for line in str(markdown or "").split("\n"):
+        if _ANSWER_HEAD_RE.match(line):
+            break
+        match = _HEAD_RE.match(line)
+        if match:
+            number = int(match.group(1) or match.group(2))
+            if number in seen:  # 同号重复（分节重启/答案区漏截）续进当前题
+                blocks[-1][1].append(line)
+                continue
+            seen.add(number)
+            blocks.append((number, [_MARKER_RE.sub("", line, count=1)]))
+        elif blocks:
+            blocks[-1][1].append(line)
+    return [(number, "\n".join(body).strip()) for number, body in blocks if "\n".join(body).strip()]
+
+def decide(batch_id: str) -> dict[str, Any]:
+    """整卷分支条件：批次原卷是 PDF、页数 ≤40、副本读得出。"""
+    from ...pending import assets
+    from ...pending.batch import batches
+    from ...pending.db import connect
+
+    try:
+        with closing(connect()) as con:
+            row = batches.batch_row(con, batch_id)
+            backup = str(row["source_backup"] or "") if row is not None else ""
+        path = next((item for item in assets.backup_paths(backup)
+                     if item.suffix.lower() == ".pdf"), None)
+    except Exception as exc:  # noqa: BLE001 - 副本清单损坏只回退单题
+        return {"ok": False, "reason": "原卷副本清单读不出（%s）" % exc}
+    if path is None:
+        return {"ok": False, "reason": "批次里没有原卷 PDF 副本"}
+    try:
+        import pypdfium2
+
+        data = path.read_bytes()
+        document = pypdfium2.PdfDocument(data)
+        try:
+            pages = len(document)
+        finally:
+            document.close()
+    except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
+        return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
+    if not 0 < pages <= MAX_WHOLE_PAGES:
+        reason = ("原卷共 %d 页，超过整卷一次送的上限 %d 页" % (pages, MAX_WHOLE_PAGES)
+                  if pages > MAX_WHOLE_PAGES else "原卷没有可用页面")
+        return {"ok": False, "reason": reason}
+    return {"ok": True, "name": path.name, "data": data, "pages": pages}
+
+async def try_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
+                    binding: Any, route: dict[str, Any],
+                    on_progress: Callable[[dict[str, Any]], None] | None
+                    ) -> dict[str, Any] | None:
+    """条件满足就走整卷并返回结果；不满足返回 None，回退原因留在 route 上。"""
+    decision = decide(batch_id)
+    if not decision.get("ok"):
+        route["whole_fallback"] = str(decision.get("reason") or "未满足整卷条件")
+        return None
+    return await _run_whole(batch_id, items, indexes, binding, route,
+                            on_progress, decision)
+
+async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
+                     binding: Any, route: dict[str, Any],
+                     on_progress: Callable[[dict[str, Any]], None] | None,
+                     decision: dict[str, Any]) -> dict[str, Any]:
+    total = len(indexes)
+    route["pdf_pages"] = int(decision["pages"])
+    route["markdown_questions"] = []
+    _say(route, on_progress, "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % route["pdf_pages"], 0, total)
+    outcomes = await asyncio.to_thread(
+        mineru_extract.extract_batch,
+        [(str(decision.get("name") or "原卷.pdf"), decision["data"])],
+        binding.base_url, binding.api_key,
+        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS)
+    outcome = outcomes[0] if outcomes else {}
+    if not outcome.get("ok"):
+        reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"
+        _record_failure(route, reason, reason)
+        _say(route, on_progress,
+             "整卷 MinerU 解析失败（%s），保留本地切图。" % reason[:120], 0, total)
+        return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
+                "whole": True, "detail": reason}
+    parsed = split_markdown(str(outcome.get("markdown") or ""))
+    route["markdown_questions"] = [number for number, _text in parsed]
+    _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed), 0, len(parsed))
+    if not parsed:
+        reason = "整卷 Markdown 里没拆出题目"
+        _record_failure(route, reason, "")
+        return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
+                "whole": True, "detail": reason}
+    queues: dict[int, list[int]] = {}
+    for index in indexes:
+        base = items[index].get("question") if isinstance(
+            items[index].get("question"), dict) else {}
+        source = base.get("source") if isinstance(base.get("source"), dict) else {}
+        match = re.search(r"\d{1,3}", str(source.get("question_no") or ""))
+        if match:
+            queues.setdefault(int(match.group()), []).append(index)
+    filled_indexes: list[int] = []
+    for position, (number, block) in enumerate(parsed, start=1):
+        waiting = queues.get(number)
+        index = waiting.pop(0) if waiting else None
+        if index is None:
+            _append_failure(route, MISSING_STEP, "整卷认出第 %d 题，本地漏切" % number,
+                            severity="warn")
+        else:
+            base = items[index].get("question") if isinstance(
+                items[index].get("question"), dict) else {}
+            document = recognize_shared.merge_local(_document_of(block, number), base)
+            if recognize_shared.save_back(items[index], document, batch_id,
+                                          "ingest.mineru"):
+                filled_indexes.append(index)
+            else:
+                _append_failure(route, WHOLE_STEP,
+                                "第 %d 题回填失败（池子写入被拒）" % number)
+        _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
+             % (position, len(parsed)), position, len(parsed))
+    for number, waiting in queues.items():
+        for index in waiting:
+            _append_failure(route, WHOLE_STEP,
+                            "整卷 Markdown 没认出第 %d 题（本地切图保留）" % number,
+                            page_no=int(items[index].get("page_no") or 0))
+    filled = len(filled_indexes)
+    return {"ok": filled > 0, "attempted": total, "filled": filled,
+            "filled_indexes": filled_indexes, "whole": True,
+            "detail": "" if filled == total else "只有 %d/%d 道回来了" % (filled, total)}
+
+def _document_of(block: str, number: int) -> dict[str, Any]:
+    """一块 Markdown → 契约题目；走既有 shapes＋parse_question 单段口径。"""
+    from ..service import _document
+    from ..intake import shapes
+    from jzo_plugin_sdk.content import question_parser
+
+    text = _HEAD_RE.sub("", shapes.normalize(block)[0], count=1).strip()
+    parsed = question_parser.parse_question(text)
+    options = [{"key": str(option.get("label") or ""),
+                "content": str(option.get("text") or "")}
+               for option in parsed.get("options") or [] if isinstance(option, dict)]
+    return _document(str(parsed.get("stem") or text).strip(), options,
+                     str(parsed.get("answer") or ""), int(parsed.get("blanks") or 0),
+                     "", str(number))
+
+def _record_failure(route: dict[str, Any], reason: str, detail: str) -> None:
+    """整卷失败只记一条：同 step 已存在就地更新，不重复追加。"""
+    entry = {"file": "", "page_no": 0, "step": WHOLE_STEP,
+             "reason": str(reason)[:400], "detail": str(detail)[:4000],
+             "retryable": True, "severity": "error"}
+    for existing in route.setdefault("failures", []):
+        if existing.get("step") == WHOLE_STEP and existing.get("severity") == "error":
+            existing.update(entry)
+            return
+    route["failures"].append(entry)
+
+def _append_failure(route: dict[str, Any], step: str, reason: str, *,
+                    page_no: int = 0, severity: str = "error") -> None:
+    route.setdefault("failures", []).append(
+        {"file": "", "page_no": int(page_no or 0), "step": step,
+         "reason": str(reason)[:400], "detail": "", "retryable": True,
+         "severity": severity})
+
+def _say(route: dict[str, Any], callback: Callable[[dict[str, Any]], None] | None,
+         note: str, done: int, total: int) -> None:
+    route["note"] = note
+    route["recognize_progress"] = {"phase": "mineru_whole", "done": done,
+                                   "total": total}
+    if callback is not None:
+        try:
+            callback(route)
+        except Exception:  # noqa: BLE001 - 进度写不进去不该打断识别
+            pass
