@@ -9,7 +9,8 @@ import re
 import zipfile
 from typing import Any
 
-from . import boundaries, exam_zh, solutions
+from . import boundaries, exam_zh, math_wrap, solutions
+from .answer_apply import apply_entry, match_choice_keys
 from .docx_extract import DocxExtract, extract_docx_document_full
 from jzo_plugin_sdk.content import dollar_number, question_parser, question_text, unit_norm
 
@@ -170,86 +171,6 @@ def extract_docx_document(data: bytes) -> tuple[str, list[str], bool]:
     return extracted.text, extracted.warnings, extracted.page_only
 
 
-def _match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[str]:
-    """把答案文字对上选项字母：对不上就返回空（**绝不猜**）。"""
-    text = str(answer_text or "").strip()
-    if not text:
-        return []
-    upper = text.upper()
-    letters = re.findall(r"[A-H]", upper)
-    residue = re.sub(r"[A-H\s,，、;；]", "", upper)
-    if letters and not residue:
-        keys = [item for item in letters if item in {option["key"] for option in options}]
-        return list(dict.fromkeys(keys))
-    for option in options:
-        if option["content"].strip() == text:
-            return [option["key"]]
-    return []
-
-
-def _existing_final(answer: Any) -> str:
-    """已有答案的最终值：choice 取 final，text 取 content/字符串。"""
-    if isinstance(answer, dict):
-        return str(answer.get("final") or answer.get("content") or "").strip()
-    return str(answer or "").strip()
-
-
-def _existing_keys(answer: Any) -> list[str]:
-    if isinstance(answer, dict):
-        return [str(key) for key in answer.get("choice_keys") or []]
-    return []
-
-
-def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
-                warnings: list[str]) -> None:
-    """把答案区的一条记录原地补进题目文档：**只填空**，已有内容一律不覆盖。
-
-    选项题按选项字母回填，≥2 个字母判多选；填空题写 text 答案；解答题不写答案。
-    解析只在题目原本没有解析时补，清洗走与单题识别同一套 ``clean_recognized_text``。
-    """
-    label = "第 %d 题" % entry.no
-    incoming = str(entry.answer or "").strip()
-    options = document.get("options") or []
-    existing = document.get("answer")
-    if incoming and options:
-        keys = _match_choice_keys(incoming, options)
-        old_keys = _existing_keys(existing)
-        if keys:
-            if old_keys and sorted(old_keys) != sorted(keys):
-                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
-                                % (label, "".join(keys), "".join(old_keys)))
-            elif not old_keys:
-                if len(keys) >= 2:
-                    document["type"] = "multiple_choice"
-                elif document.get("type") not in ("single_choice", "multiple_choice"):
-                    document["type"] = "single_choice"
-                document["answer"] = {"kind": "choice", "choice_keys": keys,
-                                      "final": "".join(keys)}
-        elif old_keys or _existing_final(existing):
-            warnings.append("%s：答案区「%s」对不上选项，保留已有" % (label, incoming))
-        else:
-            warnings.append("%s：答案区「%s」对不上选项，留空" % (label, incoming))
-    elif incoming and document.get("type") == "fill_blank":
-        old_final = _existing_final(existing)
-        if old_final and old_final != incoming:
-            warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
-                            % (label, incoming, old_final))
-        elif not old_final:
-            document["answer"] = {"kind": "text", "content": incoming,
-                                  "final": incoming}
-    if entry.solution:
-        old_solution = str(document.get("solution") or "").strip()
-        polished = question_text.clean_recognized_text(entry.solution, "", "解析")
-        warnings.extend(polished["warnings"])
-        new_solution = question_parser.normalize_latex(polished["text"]).strip()
-        if not new_solution:
-            return
-        if old_solution and old_solution != new_solution:
-            warnings.append("%s：解析与已有内容不一致，保留已有" % label)
-        elif not old_solution:
-            document["solution"] = new_solution
-
-
 def _document_no(document: dict[str, Any]) -> int | None:
     source = document.get("source") if isinstance(document.get("source"), dict) else {}
     match = _DOC_NO_RE.search(str(source.get("question_no") or ""))
@@ -293,7 +214,7 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         for option in options
     ]
     if clean_options:
-        keys = _match_choice_keys(answer_text, clean_options)
+        keys = match_choice_keys(answer_text, clean_options)
         # 速查表里 2 个以上字母就是多选：答案本身就是最硬的依据，不靠题干自报。
         multi = len(keys) >= 2 or "（多选）" in stem or "(多选)" in stem
         kind = "multiple_choice" if multi else "single_choice"
@@ -304,8 +225,8 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     # 识别/直取出口统一清洗：折行、漏网记号、作答位（军令 #52）。
     cleaned = question_text.clean_recognized_text(stem, kind, "题干")
     warnings.extend(cleaned["warnings"])
-    # 存库口径不变：作答位命令在入库这一层仍落成全角下划线。
-    stem = _FILLIN_RE.sub("＿＿＿＿", cleaned["text"])
+    # 作答位命令保留 \fillin 原样入库（军令 #52）。
+    stem = cleaned["text"]
     for index, option in enumerate(clean_options):
         label = "选项%s" % (option["key"] or chr(ord("A") + index))
         polished = question_text.clean_recognized_text(option["content"], "", label)
@@ -332,6 +253,8 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         document["solution"] = question_parser.normalize_latex(polished["text"])
     if question_no:
         document["source"] = {"question_no": question_no}
+    # 裸数学保守包 $...$：只处理题干与选项，在单位归一之前补一次。
+    math_wrap.apply_document(document)
     # 全部识别/文字直取路径都从这里出最终题目 dict：单位归一只做这一遍。
     unit_pending: list[dict[str, Any]] = []
     document = unit_norm.normalize_question(document, unit_pending)
@@ -493,6 +416,9 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     single = len(segments) == 1
     for segment, number in segments:
         parsed = question_parser.parse_question(segment)
+        note = str(parsed.get("option_note") or "").strip()
+        if note:
+            warnings.append("第 %s 题：%s" % (number or "无号", note))
         if not str(parsed.get("stem") or "").strip():
             continue
         numbered = bool(number) or (single and bool(_HEAD_NUM_RE.match(segment)))

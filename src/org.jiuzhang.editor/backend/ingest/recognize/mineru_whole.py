@@ -116,6 +116,9 @@ _ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*答案[^\n]{0,20}$")
 # 小节标题：答案区整段重来时会重复出现同一批（一、单选题 / 四、解答题…）。
 _SECTION_RE = re.compile(
     r"^\s*#{0,6}\s*([一二三四五六七八九十]{1,2}\s*[、.．]\s*(?:单选题|多选题|填空题|解答题))")
+# 整行卷头「# 第Ⅱ卷（共92分）」：跳过，不粘上一题、不触发截断；只认整行纯卷头（可带一个括号说明），带正文的行不动。
+_VOLUME_HEAD_RE = re.compile(
+    r"^\s*#{0,6}\s*第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*卷(?:\s*[（(][^）)]*[）)])?\s*$")
 # 答案速查行：「1-4 BBDA 5-8 DCCA」，容忍全角数字/字母与空格。
 _ANSWER_KEY_RE = re.compile(
     r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
@@ -144,6 +147,8 @@ def split_with_tail(markdown: str) -> tuple[list[tuple[int, str]], str]:
         if _ANSWER_KEY_RE.match(line):
             cut = index
             break
+        if _VOLUME_HEAD_RE.match(line):
+            continue
         section = _SECTION_RE.match(line)
         if section:
             title = re.sub(r"\s+", "", section.group(1))

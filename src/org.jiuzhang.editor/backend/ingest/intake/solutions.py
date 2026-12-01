@@ -27,6 +27,9 @@ _FW = str.maketrans("０１２３４５６７８９ＡＢＣＤＥＦＧＨａ�
 _STOP_RE = re.compile(r"【(?:分析|解答|点评|答案|详解)】")
 _SECTION_RE = re.compile(
     r"^\s*[一二三四五六七八九十]{1,2}\s*[、.．]\s*(单选题|多选题|选择题|填空题|解答题)")
+# 段标题 → 题型：速查表与逐题块都靠它知道答案该按哪种题回填。
+_KINDS = {"单选题": "choice", "多选题": "choice", "选择题": "choice",
+          "填空题": "fill", "解答题": "solution"}
 _RANGE_RE = re.compile(r"(\d{1,2})\s*[-—–－~～]\s*(\d{1,2})\s*([A-H]{1,12})")
 _SINGLE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:[、.．:：]\s*|\s+)([A-H]{1,8})(?![A-Za-z0-9])")
@@ -41,6 +44,9 @@ _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 # 逐题块块头：容忍「（多选）9．」前缀；块内分数、得分点里的「2 ．」不算新题。
 _BLOCK_HEAD = re.compile(
     r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*(\d{1,2})\s*[.．、]")
+# 无标记解答块块首只有一层题号前缀（「15．」「（多选）9、」），剥掉后正文照抄。
+_BLOCK_PREFIX = re.compile(
+    r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*\d{1,2}\s*[.．、]\s*")
 _SCORE_HINT_RE = re.compile(r"\d+\s*分\s*[)）]")
 _MARK_RE = re.compile(r"【(答案|分析|解答|点评)】")
 _TRAIL_PUNCT = " 　\t．。.,，；;：:"
@@ -53,6 +59,7 @@ class AnswerEntry:
     no: int
     answer: str = ""
     solution: str = ""
+    kind: str = ""
 
 
 def _clean_title(line: str) -> str:
@@ -101,14 +108,15 @@ def _norm_answer(value: str) -> str:
     return re.sub(r"\s+", "", text).upper()
 
 
-def _add_choice(entries: dict[int, AnswerEntry], no: int, keys: str) -> None:
+def _add_choice(entries: dict[int, AnswerEntry], no: int, keys: str,
+                kind: str = "") -> None:
     letters = [ch for ch in keys.translate(_FW).upper() if "A" <= ch <= "H"]
     if not letters or no in entries:
         return
-    entries[no] = AnswerEntry(no, "".join(letters), "")
+    entries[no] = AnswerEntry(no, "".join(letters), "", kind or "choice")
 
 
-def _scan_line(line: str, entries: dict[int, AnswerEntry]) -> None:
+def _scan_line(line: str, entries: dict[int, AnswerEntry], kind: str = "") -> None:
     """一行速查表：先拆范围式，再拆单题式，最后拆「12、1」这种填空式。"""
     text = line.translate(_FW)
     mask = list(text)
@@ -121,13 +129,13 @@ def _scan_line(line: str, entries: dict[int, AnswerEntry]) -> None:
         start, stop, letters = int(match.group(1)), int(match.group(2)), match.group(3)
         for offset in range(stop - start + 1):
             if offset < len(letters):
-                _add_choice(entries, start + offset, letters[offset])
+                _add_choice(entries, start + offset, letters[offset], kind)
         blank(match.start(), match.end())
 
     rest = "".join(mask)
     mask = list(rest)
     for match in _SINGLE_RE.finditer(rest):
-        _add_choice(entries, int(match.group(1)), match.group(2))
+        _add_choice(entries, int(match.group(1)), match.group(2), kind)
         blank(match.start(), match.end())
 
     rest = "".join(mask)
@@ -140,11 +148,11 @@ def _scan_line(line: str, entries: dict[int, AnswerEntry]) -> None:
         if value and _CJK_RE.match(value[0]):
             continue
         if no not in entries:
-            entries[no] = AnswerEntry(no, value, "")
+            entries[no] = AnswerEntry(no, value, "", kind or "fill")
 
 
 def _table_pair(lines: list[str], index: int,
-                entries: dict[int, AnswerEntry]) -> int:
+                entries: dict[int, AnswerEntry], kind: str = "") -> int:
     """「题号 1 2 3…」＋下一行「答案 B B B…」两行一对；多出的题号留空。"""
     numbers = [int(token) for token in _NUMBER_TOKEN_RE.findall(lines[index])]
     cursor = index + 1
@@ -165,12 +173,13 @@ def _table_pair(lines: list[str], index: int,
         if no in entries:
             continue
         answer = tokens[order] if order < len(tokens) else ""
-        entries[no] = AnswerEntry(no, answer, "")
+        entries[no] = AnswerEntry(no, answer, "", kind or "choice")
     return cursor + 1
 
 
 def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
+    current_kind = ""
     index = 0
     while index < len(lines):
         raw = lines[index].strip()
@@ -181,22 +190,31 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
             break
         if _BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw):
             break  # 已经进逐题块正文，速查表收尾
-        section = _SECTION_RE.match(raw)
+        section = _SECTION_RE.match(_clean_title(raw))
         if section:
             if section.group(1) == "解答题":
                 break
+            current_kind = _KINDS.get(section.group(1), current_kind)
             index += 1
             continue
         if _clean_title(raw).startswith("题号"):
-            index = _table_pair(lines, index, entries)
+            index = _table_pair(lines, index, entries, current_kind)
             continue
-        _scan_line(raw, entries)
+        _scan_line(raw, entries, current_kind)
         index += 1
     return entries
 
 
-def _sections_of(body: str) -> tuple[str, str]:
-    """逐题块正文 → (答案, 解析)；解析保留【分析】【解答】【点评】原文。"""
+def _sections_of(body: str, kind: str = "") -> tuple[str, str]:
+    """逐题块正文 → (答案, 解析)；解析保留【分析】【解答】【点评】原文。
+
+    完全没有【】标记的块只有解答段可以整段当解析；选择题/填空题的无标记块返回
+    空，否则速查表「1. B 2. B」会被当成逐题块塞进假解析。
+    """
+    if not _has_marker(body):
+        if kind != "solution":
+            return "", ""
+        return "", _BLOCK_PREFIX.sub("", body, count=1).strip()
     parts = _MARK_RE.split(body)
     answer: list[str] = []
     solution: list[str] = []
@@ -216,10 +234,16 @@ def _has_marker(body: str) -> bool:
     return bool(_MARK_RE.search(body))
 
 
-def _block_bodies(lines: list[str]) -> dict[int, str]:
-    """按块头切逐题块；块内的分数/得分点不是新题（重复号或非顺号一律当正文）。"""
-    bodies: dict[int, str] = {}
+def _block_bodies(lines: list[str]) -> dict[int, tuple[str, str]]:
+    """按块头切逐题块 → {题号: (块正文, 块所在段的题型)}。
+
+    块内的分数/得分点不是新题（重复号或非顺号一律当正文）；段标题行先收块再切换
+    题型，标题本身不塞进上一题解析。
+    """
+    bodies: dict[int, tuple[str, str]] = {}
     current: int | None = None
+    current_kind = ""
+    kind = ""
     buffer: list[str] = []
     last_no = 0
 
@@ -229,12 +253,19 @@ def _block_bodies(lines: list[str]) -> dict[int, str]:
         joined = "\n".join(buffer).strip()
         if not joined:
             return
-        if current not in bodies:
-            bodies[current] = joined
-        elif not _has_marker(bodies[current]) and _has_marker(joined):
-            bodies[current] = joined
+        saved = bodies.get(current)
+        if saved is None:
+            bodies[current] = (joined, current_kind)
+        elif not _has_marker(saved[0]) and _has_marker(joined):
+            bodies[current] = (joined, current_kind)
 
     for line in lines:
+        section = _SECTION_RE.match(_clean_title(line))
+        if section:
+            flush()
+            current, buffer = None, []
+            kind = _KINDS.get(section.group(1), "")
+            continue
         match = _BLOCK_HEAD.match(line)
         starts = False
         if match:
@@ -246,6 +277,7 @@ def _block_bodies(lines: list[str]) -> dict[int, str]:
             if starts:
                 flush()
                 current, buffer, last_no = no, [line], no
+                current_kind = kind
         if not starts:
             buffer.append(line)
     flush()
@@ -254,9 +286,9 @@ def _block_bodies(lines: list[str]) -> dict[int, str]:
 
 def _parse_blocks(lines: list[str], conflicts: list[str] | None) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
-    for no, body in _block_bodies(lines).items():
-        answer, solution = _sections_of(body)
-        entries[no] = AnswerEntry(no, answer, solution)
+    for no, (body, kind) in _block_bodies(lines).items():
+        answer, solution = _sections_of(body, kind)
+        entries[no] = AnswerEntry(no, answer, solution, kind)
     return entries
 
 
@@ -278,5 +310,6 @@ def parse(data, detailed: bool = True,
                 conflicts.append("第 %d 题：速查表「%s」与解析块「%s」不一致，按解析块"
                                  % (no, quick.answer, block.answer))
             answer = block.answer
-        entries[no] = AnswerEntry(no, answer, block.solution)
+        entries[no] = AnswerEntry(no, answer, block.solution,
+                                  block.kind or quick.kind)
     return entries
