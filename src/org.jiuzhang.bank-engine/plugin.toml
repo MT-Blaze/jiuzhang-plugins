@@ -1,7 +1,7 @@
 schema_version = "1.0"
 id = "org.jiuzhang.bank-engine"
 name = "九章题库"
-version = "4.0.0"
+version = "4.0.1"
 api_version = "1.0"
 kind = "tool"
 description = "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考向，数据全部本机落库。"

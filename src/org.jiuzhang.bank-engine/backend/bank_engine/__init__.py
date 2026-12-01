@@ -1,4 +1,4 @@
-"""题库引擎 v2：35 表关系库、全量种子与无 JSON 的 DAO / 服务接口。"""
+"""题库引擎 v2：46 表关系库、全量种子与无 JSON 的 DAO / 服务接口。"""
 
 from .builder import build_engine
 from .models import (

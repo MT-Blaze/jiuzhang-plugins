@@ -352,6 +352,28 @@
     refreshTimer = window.setTimeout(function () { loadAll(false); }, REFRESH_DEBOUNCE_MS);
   }
 
+  // ---------- 命令执行（command.execute） ----------
+  // 宿主把 command_id 与 context 转发到本页签；这里只走 Host API 取数，
+  // 不依赖 DOM 与激活状态（宿主会为命令自动开页签）。
+  var COMMAND_GRADES = ["高一", "高二", "高三"];
+  var COMMAND_DIFFICULTIES = ["L1", "L2", "L3", "L4"];
+  var COMMAND_TYPES = ["single_choice", "multiple_choice", "fill_blank", "solution"];
+
+  function cut(value, max) {
+    if (typeof value !== "string") return "";
+    return value.length > max ? value.slice(0, max) : value;
+  }
+
+  function pick(value, allowed) {
+    return allowed.indexOf(value) >= 0 ? value : "";
+  }
+
+  function clampLimit(value) {
+    var limit = Number(value);
+    if (!isFinite(limit)) return 5;
+    return Math.max(1, Math.min(20, Math.round(limit)));
+  }
+
   // ---------- 协议入口 ----------
   window.addEventListener("message", function (event) {
     var msg = event.data;
@@ -414,6 +436,58 @@
         }
         var html = '<article class="db-rendered">' + escapeHtml(question.stem) + "</article>";
         reply(event.source, msg.id, { html: html, height: 96 });
+        return;
+      }
+      if (msg.method === "command.execute") {
+        var commandPayload = msg.payload || {};
+        var commandContext = commandPayload.context;
+        if (typeof commandContext !== "object" || commandContext === null || Array.isArray(commandContext)) {
+          commandContext = {};
+        }
+        var commandId = cut(commandPayload.command_id, 120);
+        if (commandId === "org.jiuzhang.action.data.bank_stats") {
+          call("bank.stats", {}).then(function (result) {
+            reply(event.source, msg.id, result);
+          }, function (error) {
+            fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
+          });
+        } else if (commandId === "org.jiuzhang.action.data.bank_search") {
+          call("bank.list", {
+            q: cut(commandContext.query, 100),
+            grade: pick(commandContext.grade, COMMAND_GRADES),
+            difficulty: pick(commandContext.difficulty, COMMAND_DIFFICULTIES),
+            type: pick(commandContext.type, COMMAND_TYPES),
+            page: 1,
+            page_size: clampLimit(commandContext.limit)
+          }).then(function (result) {
+            var items = ((result && result.items) || []).map(function (item) {
+              return {
+                id: item.id,
+                type: item.type,
+                difficulty: item.difficulty,
+                stem: cut(item.stem, 120)
+              };
+            });
+            reply(event.source, msg.id, { total: result.total, items: items });
+          }, function (error) {
+            fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
+          });
+        } else if (commandId === "org.jiuzhang.action.data.bank_topics") {
+          call("bank.topics", {
+            parent_id: cut(commandContext.parent_id, 64),
+            q: cut(commandContext.search, 60)
+          }).then(function (result) {
+            reply(event.source, msg.id, {
+              total: result.total,
+              items: result.items,
+              parent_id: result.parent_id
+            });
+          }, function (error) {
+            fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
+          });
+        } else {
+          fail(event.source, msg.id, "UNSUPPORTED_COMMAND", "不认识的题库命令：" + commandId);
+        }
         return;
       }
       if (msg.method === "theme.changed" || msg.method === "locale.changed"
