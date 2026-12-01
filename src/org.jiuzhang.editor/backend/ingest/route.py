@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 from . import quality as ingest_quality
 from .render import service as page_render
+from .render import tailcut
 from .layout import router as layout_router
 from .recognize import (
     crosspage, guards, local as recognize_local, router as recognize_router,
@@ -288,8 +289,10 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
 
     lines_by_page = (layout or {}).get("lines_by_page") or {}
     columns = (layout or {}).get("columns") or {}
-    notes = guards.apply_chain_guards(page_images, lines_by_page,
-                                      ledger=ledger, file=name)
+    notes = tailcut.split_unlabelled_tail(page_images, lines_by_page,
+                                          ledger=ledger, file=name)
+    notes += guards.apply_chain_guards(page_images, lines_by_page,
+                                       ledger=ledger, file=name)
     crops, crop_notes = page_render.crop_pdf_regions(data, page_images)
     notes += crop_notes
     if not crops:
