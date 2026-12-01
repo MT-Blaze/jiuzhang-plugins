@@ -35,6 +35,7 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
     notes: list[str] = []
     lines_by_page = lines_by_page or {}
     previous_max = 0
+    past_backward = False
     for entry in sorted(page_images or [], key=lambda e: int(e.get("page") or 0)):
         try:
             page_no = int(entry.get("page") or 0)
@@ -43,19 +44,25 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
         numbers = _numbers(entry.get("regions") or [])
         if not numbers:
             if lines_by_page.get(page_no) and ledger is not None:
-                reason = ("OCR 认出 %d 行但题号链没命中，本页未自动切题，可在左栏框选切题"
-                          % len(lines_by_page[page_no]))
+                if past_backward:
+                    reason = ("本页 OCR 认出 %d 行但题号链没命中，疑似解析页续页，"
+                              "已跳过自动切题" % len(lines_by_page[page_no]))
+                else:
+                    reason = ("OCR 认出 %d 行但题号链没命中，本页未自动切题，可在左栏框选切题"
+                              % len(lines_by_page[page_no]))
                 ledger_failure(ledger, file=file, page_no=page_no,
-                               step=f"自动切题·P{page_no}", reason=reason, detail=reason)
+                               step=f"自动切题·P{page_no}", reason=reason, detail=reason,
+                               severity="info" if past_backward else "error")
             continue
         if previous_max and min(numbers) <= previous_max:
-            reason = ("本页题号从 %d 回跳（上一页已切到 %d），疑似答案区重复编号，"
-                      "未自动切题，可在左栏框选切题" % (min(numbers), previous_max))
+            reason = ("本页题号从 %d 回跳（上一页已切到 %d），疑似答案/解析页，"
+                      "已跳过自动切题" % (min(numbers), previous_max))
             entry["regions"] = []
+            past_backward = True
             if ledger is not None:
                 ledger_failure(ledger, file=file, page_no=page_no,
-                               step=f"自动切题·P{page_no}", reason=reason, detail=reason)
-            notes.append(f"第 {page_no} 页{reason}")
+                               step=f"自动切题·P{page_no}", reason=reason, detail=reason,
+                               severity="info")
             continue
         previous_max = max(previous_max, max(numbers))
     total = sum(len(entry.get("regions") or []) for entry in page_images or [])
@@ -66,4 +73,29 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
         notes.append("题号密度 %d 块 / %d 页 = %.2f 低于下限 %.1f，题号链不可信，"
                      "未自动切题，可在左栏框选切题"
                      % (total, pages, total / pages, MIN_QUESTION_DENSITY))
+    _report_missing(ledger, file, page_images)
     return notes
+
+
+def _report_missing(ledger: dict[str, Any] | None, file: str,
+                    page_images: list[dict[str, Any]]) -> None:
+    """存活题块缺号提醒：只报 1..最大题号内的小缺口，整卷没切出时不打扰。"""
+    if ledger is None:
+        return
+    alive = _numbers([r for entry in page_images or []
+                      for r in (entry.get("regions") or [])])
+    if not alive:
+        return
+    top = max(alive)
+    if top > 30:
+        return
+    have = set(alive)
+    missing = [n for n in range(1, top + 1) if n not in have]
+    if not missing or len(missing) > 3:
+        return
+    from ..route import ledger_failure
+
+    reason = "题号链缺第 %s 题，可能漏切，可在左栏框选补切" % "、".join(
+        str(n) for n in missing)
+    ledger_failure(ledger, file=file, page_no=0, step="自动切题·漏题",
+                   reason=reason, detail=reason, severity="warn")

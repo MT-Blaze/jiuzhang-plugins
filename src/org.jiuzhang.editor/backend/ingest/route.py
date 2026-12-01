@@ -137,18 +137,25 @@ def failure_detail(error: BaseException) -> str:
 
 
 def ledger_failure(ledger: dict[str, Any], *, file: str, page_no: int, step: str,
-                   reason: str, detail: str, retryable: bool = True) -> None:
-    """记一条失败成因：按 file+step 去重追加，同时落一条 error 级过程行。"""
+                   reason: str, detail: str, retryable: bool = True,
+                   severity: str = "error") -> None:
+    """记一条成因：按 file+step 去重追加，同时落一条对应级别的过程行。
+
+    ``severity="info"``（解析页已跳过）/``"warn"``（漏题提醒）只做提示，
+    前端失败徽标按 severity 只数 error；默认 error 与老调用点行为一致。
+    """
     key = (str(file), str(step))
     for entry in ledger["failures"]:
         if (entry.get("file"), entry.get("step")) == key:
             return
+    level = severity if severity in ("info", "warn") else "error"
     ledger["failures"].append({
         "file": str(file), "page_no": int(page_no or 0), "step": str(step),
         "reason": str(reason)[:400], "detail": str(detail)[:4000],
-        "retryable": bool(retryable),
+        "retryable": bool(retryable), "severity": level,
     })
-    ledger_progress(ledger, "%s %s失败：%s" % (file, step, reason), "error")
+    verb = "失败：" if level == "error" else "提示："
+    ledger_progress(ledger, "%s %s%s%s" % (file, step, verb, reason), level)
 
 
 def attach_surface(route: dict[str, Any], ledger: dict[str, Any]) -> dict[str, Any]:

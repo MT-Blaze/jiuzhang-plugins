@@ -70,11 +70,27 @@
       return (route && Array.isArray(route.failures)) ? route.failures : [];
     }
 
-    /** 「N 份」按文件数：一份卷子两步失败也只算一份。 */
+    /** 老批次条目没有 severity 字段，按 error 认，向后兼容。 */
+    function severityOf(entry) {
+      var severity = String((entry && entry.severity) || "error");
+      return severity === "info" || severity === "warn" ? severity : "error";
+    }
+
+    function isError(entry) {
+      return severityOf(entry) === "error";
+    }
+
+    function severityTag(entry) {
+      var severity = severityOf(entry);
+      return severity === "info" ? "已跳过" : (severity === "warn" ? "提醒" : "");
+    }
+
+    /** 「N 份」按文件数：一份卷子两步失败也只算一份；file 为空的批次级账不计份。 */
     function fileCount(failures) {
       var names = [];
       failures.forEach(function (entry) {
         var name = String((entry && entry.file) || "");
+        if (!name) return;
         if (names.indexOf(name) < 0) names.push(name);
       });
       return names.length;
@@ -82,8 +98,10 @@
 
     /** 失败摘要与底座 progress 的 error 行同一口径，两本账才认得出同一条。 */
     function failureText(entry) {
+      var verb = severityOf(entry) === "info" ? "已跳过："
+        : (severityOf(entry) === "warn" ? "提醒：" : "失败：");
       return String(entry.file || "") + " " + String(entry.step || "")
-        + "失败：" + String(entry.reason || "");
+        + verb + String(entry.reason || "");
     }
 
     /** 「看完整诊断」：带 locate 的 region.dock 请宿主认旧账、描边滚到它，不新记一行。 */
@@ -109,6 +127,8 @@
       var known = Number(seenFail[id]) || 0;
       if (failures.length > known) {
         failures.slice(known).forEach(function (entry) {
+          // info/warn 由对应级别的 progress 行播报，这里只补 error 那面，避免双播。
+          if (!isError(entry)) return;
           dockWarn(failureText(entry), String(entry.detail || ""));
         });
         seenFail[id] = failures.length;
@@ -165,9 +185,11 @@
     function failureRow(card, entry) {
       var item = el("div", "ed-fail-item");
       var pageNo = Number(entry.page_no) || 0;
+      var tag = severityTag(entry);
       var head = String(entry.file || "")
         + (pageNo > 0 ? " · 第 " + pageNo + " 页" : "")
-        + " · " + String(entry.step || "");
+        + " · " + String(entry.step || "")
+        + (tag ? " · " + tag : "");
       item.appendChild(el("p", "ed-fail-head", head));
       item.appendChild(el("p", "ed-fail-reason", String(entry.reason || "")));
       var actions = el("div", "ed-fail-actions");
@@ -193,18 +215,21 @@
       return item;
     }
 
-    /** 批次卡徽标：图标+数字（不只靠颜色），点开内联失败清单，不弹窗。 */
+    /** 批次卡徽标：只数 error（file 为空不算份）；info/warn 不冒充失败，
+     * 但清单里照列并标「已跳过」「提醒」。点开内联清单，不弹窗。 */
     function renderBatchBadge(card, row) {
       var failures = failuresOf(card && card.route);
-      if (!failures.length) return;
-      var count = fileCount(failures);
+      var errors = failures.filter(isError);
+      if (!errors.length) return;
+      var count = fileCount(errors);
+      var label = count > 0 ? (count + " 份未自动切出") : "识别未完成";
       var badge = el("button", "ed-batch-failbadge");
       badge.type = "button";
       badge.setAttribute("aria-expanded", "false");
       badge.setAttribute("aria-label",
-        "批次 " + card.batch_id + " 有 " + count + " 份未自动切出，点开失败清单");
+        "批次 " + card.batch_id + " " + label + "，点开失败清单");
       badge.appendChild(el("span", "ed-fail-icon", "⚠"));
-      badge.appendChild(el("span", "ed-fail-text", count + " 份未自动切出"));
+      badge.appendChild(el("span", "ed-fail-text", label));
       var list = el("div", "ed-fail-list");
       list.hidden = true;
       failures.forEach(function (entry) { list.appendChild(failureRow(card, entry)); });
@@ -219,12 +244,12 @@
       row.appendChild(list);
     }
 
-    /** 原卷页徽标：有 failures 的页挂图标+数字；点击 → 报错诊断定位 + 本页描边。
+    /** 原卷页徽标：只挂 error 条目的页；点击 → 报错诊断定位 + 本页描边。
      * page_no=0 是批次级失败（如自动切题整批没切出），它波及每一页，故每页都挂。 */
     function renderPageBadge(page, pageNo, frame, cell) {
       var failures = failuresOf(state.route).filter(function (entry) {
         var entryPage = Number(entry && entry.page_no) || 0;
-        return entryPage === pageNo || entryPage === 0;
+        return isError(entry) && (entryPage === pageNo || entryPage === 0);
       });
       if (!failures.length) return;
       var badge = el("button", "ed-page-failbadge");

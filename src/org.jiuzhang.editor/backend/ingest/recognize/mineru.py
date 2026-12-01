@@ -43,6 +43,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             continue
         prepared.append((position, index, data))
     filled_indexes: list[int] = []
+    failed_api = failed_parse = failed_backfill = skipped = 0
+    problems: list[str] = []
     if prepared:
         rounds = mineru_batching.batch_count(len(prepared))
         note = ("已将 %d 题单题截图分 %d 批发送至 MinerU 云端解析..." % (len(prepared), rounds)
@@ -76,23 +78,56 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             on_progress=poll_progress,
             on_batch=poll_batch,
         )
-        for (position, index, _data), outcome in zip(prepared, outcomes):
-            if not outcome.get("ok"):
-                route["note"] = "第 %d/%d 题 MinerU 没成功（%s），继续下一题。" % (
-                    position, total, str(outcome.get("detail") or "")[:120])
-                route["recognize_progress"] = {"phase": "mineru", "done": position,
-                                               "total": total}
-                _progress(on_progress, route)
-                continue
-            documents, _notes = build_documents(str(outcome.get("markdown") or ""))
-            if not documents:
-                continue
-            document = recognize_shared.merge_local(
-                documents[0], items[index].get("question") or {})
-            if recognize_shared.save_back(items[index], document, batch_id,
-                                          "ingest.mineru"):
-                filled_indexes.append(index)
+        outcome_by_index = {index: outcome
+                            for (_position, index, _data), outcome in zip(prepared, outcomes)}
+        for position, index in enumerate(indexes, start=1):
+            item = items[index]
+            base = item.get("question") if isinstance(item.get("question"), dict) else {}
+            source = base.get("source") if isinstance(base.get("source"), dict) else {}
+            question_no = str(source.get("question_no") or "?")
+            try:
+                page_no = int(item.get("page_no") or 0)
+            except (TypeError, ValueError):
+                page_no = 0
+            head = "第%d题（P%d第%s题）" % (index + 1, page_no, question_no)
+            outcome = outcome_by_index.get(index)
+            if outcome is None:
+                skipped += 1
+                reason = "单题截图没取到，没发云端"
+            elif not outcome.get("ok"):
+                failed_api += 1
+                reason = (str(outcome.get("detail") or "").strip()
+                          or "接口没返回成功")
+            else:
+                documents, _notes = build_documents(str(outcome.get("markdown") or ""))
+                if not documents:
+                    failed_parse += 1
+                    reason = "返回内容解析不出题目"
+                else:
+                    document = recognize_shared.merge_local(documents[0], base)
+                    if recognize_shared.save_back(item, document, batch_id,
+                                                  "ingest.mineru"):
+                        filled_indexes.append(index)
+                        continue
+                    failed_backfill += 1
+                    reason = "回填失败"
+            problems.append(head + "：" + reason)
+            route["note"] = "第 %d/%d 题 MinerU 没回填（%s），继续下一题。" % (
+                position, total, reason[:120])
+            route["recognize_progress"] = {"phase": "mineru", "done": position,
+                                           "total": total}
+            _progress(on_progress, route)
     filled = len(filled_indexes)
+    failed_total = failed_api + failed_parse + failed_backfill + skipped
+    if failed_total:
+        extra = ("、截图缺失 %d" % skipped) if skipped else ""
+        reason = ("MinerU %d/%d 题没回填（接口失败 %d、返回无题 %d、回填失败 %d%s）"
+                  % (failed_total, total, failed_api, failed_parse,
+                     failed_backfill, extra))
+        detail = "\n".join(problems)
+        if len(detail) > 4000:
+            detail = detail[:3998] + "\n等"
+        _record_aggregate(route, reason, detail)
     return {
         "ok": filled > 0,
         "attempted": total,
@@ -100,6 +135,19 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         "filled_indexes": filled_indexes,
         "detail": "" if filled == total else ("只有 %d/%d 道回来了" % (filled, total)),
     }
+
+
+def _record_aggregate(route: dict[str, Any], reason: str, detail: str) -> None:
+    """逐题失败聚合成一条批次级账：同 step 已存在则就地更新，不重复追加。"""
+    failures = route.setdefault("failures", [])
+    entry = {"file": "", "page_no": 0, "step": "识别·MinerU",
+             "reason": reason[:400], "detail": detail[:4000],
+             "retryable": True, "severity": "error"}
+    for existing in failures:
+        if existing.get("step") == "识别·MinerU":
+            existing.update(entry)
+            return
+    failures.append(entry)
 
 
 def _progress(callback: Callable[[dict[str, Any]], None] | None,
