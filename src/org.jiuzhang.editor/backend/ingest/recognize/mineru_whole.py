@@ -21,17 +21,40 @@ WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
 # 题号行：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
 _HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
-# 答案区标题即停（v1 不解析答案段）；限制长度，免得题干里的「答案：」被误判。
-_ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*(参考答案|答案与解析|答案解析|答案)[^\n]{0,20}$")
+# 答案区标题即停（v1 不解析答案段）：短行内出现这些词就算，不限行首。
+_ANSWER_HEAD_KEYS = ("参考答案", "答案与解析", "答案解析", "试题解析", "【答案】")
+_ANSWER_HEAD_MAX = 40
+# 裸「答案」单行标题（行首命中、尾部 ≤20 字）恢复原 2.27.8 口径。
+_ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*答案[^\n]{0,20}$")
+# 小节标题：答案区整段重来时会重复出现同一批（一、单选题 / 四、解答题…）。
+_SECTION_RE = re.compile(
+    r"^\s*#{0,6}\s*([一二三四五六七八九十]{1,2}\s*[、.．]\s*(?:单选题|多选题|填空题|解答题))")
+# 答案速查行：「1-4 BBDA 5-8 DCCA」，容忍全角数字/字母与空格。
+_ANSWER_KEY_RE = re.compile(
+    r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
 _MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
 
 def split_markdown(markdown: str) -> list[tuple[int, str]]:
-    """整卷 Markdown → [(题号, 块文本)]；遇答案标题截断，块内一字不动。"""
+    """整卷 Markdown → [(题号, 块文本)]；遇答案区截断，块内一字不动。"""
     blocks: list[tuple[int, list[str]]] = []
     seen: set[int] = set()
+    sections: set[str] = set()
     for line in str(markdown or "").split("\n"):
-        if _ANSWER_HEAD_RE.match(line):
+        text = line.strip()
+        if (len(_MARKER_RE.sub("", text)) <= _ANSWER_HEAD_MAX
+                and any(key in text for key in _ANSWER_HEAD_KEYS)):
             break
+        if _ANSWER_HEAD_RE.match(text):
+            break
+        if _ANSWER_KEY_RE.match(line):
+            break
+        section = _SECTION_RE.match(line)
+        if section:
+            title = re.sub(r"\s+", "", section.group(1))
+            if title in sections:  # 同名小节第二次出现＝答案区从头再来
+                break
+            sections.add(title)
+            continue
         match = _HEAD_RE.match(line)
         if match:
             number = int(match.group(1) or match.group(2))
