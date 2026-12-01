@@ -16,7 +16,7 @@ from .intake.text import build_documents
 from .recognize import mineru_whole
 from .recognize import router as recognize_router
 from .render import service as page_render
-from .route import ledger_failure, route_payload
+from .route import finish_route, ledger_failure, route_payload, start_route
 
 WORD_STEP = "识别·Word整卷"
 # 与 recognize/router.py 的通道名 steps == ("mineru",) 同源；只在 plan 上比对。
@@ -33,18 +33,21 @@ def is_picked(engine: Any) -> bool:
 
 async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
                   route: dict[str, Any], ledger: dict[str, Any],
-                  progress: Callable[[str, str], None]) -> int:
+                  progress: Callable[[str, str], None],
+                  on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> int:
     """整份 Word 走 MinerU 整卷；返回落池题数（0＝保留占位且已显性记账）。"""
     from ..pending import service as pending_service
 
     route.update(route_payload("text", {"has_text_layer": True}, True))
+    start_route(route)
     binding = ai_center.find_mineru()
     if binding is None:
         return _fail(name, ledger, route,
                      "MinerU 没有可用的账号：先在【API 配置】里指派云端解析")
     outcome = await mineru_whole.run_word_document(
         name, data, binding, route,
-        on_progress=lambda snapshot: progress(str(snapshot.get("note") or ""), "info"))
+        on_progress=lambda snapshot: progress(str(snapshot.get("note") or ""), "info"),
+        on_snapshot=on_snapshot)
     if not outcome.get("ok"):
         return _fail(name, ledger, route, str(outcome.get("detail") or "接口没返回成功"))
     markdown = str(outcome.get("markdown") or "")
@@ -74,6 +77,7 @@ async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
     extra = [str(item) for item in [*notes, *page_notes] if str(item).strip()]
     if extra:
         route["note"] += "；" + "；".join(extra[:4])
+    finish_route(route)
     progress(route["note"], "ok")
     return saved
 
@@ -109,4 +113,5 @@ def _fail(name: str, ledger: dict[str, Any], route: dict[str, Any], reason: str)
     ledger_failure(ledger, file=name, page_no=1, step=WORD_STEP,
                    reason=reason, detail="")
     route["note"] = "Word 直送 MinerU 失败：%s（保留占位，未改回直取）" % reason[:200]
+    finish_route(route)
     return 0

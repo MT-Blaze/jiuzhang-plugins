@@ -287,6 +287,8 @@
     questionFromParsed: questionFromParsed,
     // 循环引用：renderAll 归更下面的 uiColumns，本块排得靠前，只能等它就位后再取。
     renderAll: function () { return uiColumns.renderAll.apply(uiColumns, arguments); },
+    // 循环引用：watchRoute 归更下面的 uiIntake，组合根执行时它还没建，只能懒取。
+    watchRoute: function () { return uiIntake.watchRoute.apply(uiIntake, arguments); },
     // 独立的整批删除按钮模块（可整块下架）。
     renderDeleteBatchButton: function (card, row) { uiBatchDelete.renderDeleteBatchButton(card, row); uiBatchReturn.renderReturnBatchButton(card, row); }, // §2 打回按钮住删除旁（整块下架：还原本行单调用）
     // 失败徽标+清单（可整块下架）。

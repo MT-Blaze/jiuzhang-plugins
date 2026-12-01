@@ -46,6 +46,8 @@ MAX_MARKDOWN_CHARS = 600_000
 # 故 40 页/批；生产路径的分批调度见 mineru_batching。
 BATCH_MAX_FILES = 40
 UPLOAD_WORKERS = 4
+# 等待期心跳：云端 state 不变也每 20 秒报一次，证明后台还活着。
+STAGE_HEARTBEAT_SECONDS = 20.0
 
 
 def _api_root(base_url: str) -> str:
@@ -208,6 +210,7 @@ def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
                   sleep: Callable[[float], None] = time.sleep,
                   clock: Callable[[], float] = time.monotonic,
                   on_progress: Callable[[int, int], None] | None = None,
+                  on_stage: Callable[[dict[str, Any]], None] | None = None,
                   ) -> list[dict[str, Any]]:
     """整批提交 N 份文件并等结果；返回与入参同序的 outcome 列表。
 
@@ -216,6 +219,7 @@ def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
     done 行并行取 zip 解 Markdown，failed/error 行逐份 err_msg。
     整批共用 wait 上限：到点已 done 的行照回填，未 done 的行逐题显性失败，不整批作废。
     on_progress(已结算份数, 总份数) 在结算数变化时回调（done＋failed 都算已回）。
+    on_stage 按 apply→upload→wait→download→done 报阶段；回调异常一律吞掉。
     """
     total = len(files)
     if not total:
@@ -231,7 +235,7 @@ def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
     outcomes: list[dict[str, Any] | None] = [None] * total
     for start in range(0, total, BATCH_MAX_FILES):
         _extract_chunk(files[start:start + BATCH_MAX_FILES], start, root, token,
-                       version, wait, sleep, clock, on_progress, outcomes)
+                       version, wait, sleep, clock, on_progress, on_stage, outcomes)
     return [outcome if outcome is not None
             else {"ok": False, "detail": "MinerU 没有返回这份文件的结果"}
             for outcome in outcomes]
@@ -241,6 +245,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
                    token: str, version: str, wait: float,
                    sleep: Callable[[float], None], clock: Callable[[], float],
                    on_progress: Callable[[int, int], None] | None,
+                   on_stage: Callable[[dict[str, Any]], None] | None,
                    outcomes: list[dict[str, Any] | None]) -> None:
     """一批（≤BATCH_MAX_FILES 份）的申请→上传→轮询→取包；outcome 写回全局同序表。"""
     count = len(chunk)
@@ -248,6 +253,16 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
     data_ids = ["jzo-%d-%s" % (offset + i, secrets.token_hex(4))
                 for i in range(count)]
     zip_urls: dict[int, str] = {}
+    began = clock()
+
+    def stage_report(stage: str, state: str = "") -> None:
+        if on_stage is None:
+            return
+        try:
+            on_stage({"stage": stage, "state": state,
+                      "elapsed": max(0.0, clock() - began)})
+        except Exception:  # noqa: BLE001 - 阶段回调写不进去不该打断识别
+            pass
 
     def notify() -> None:
         if on_progress is None:
@@ -263,6 +278,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
             outcomes[offset + i] = {"ok": False, "detail": detail}
         notify()
 
+    stage_report("apply")
     try:
         raw = _request(
             root + "/file-urls/batch",
@@ -293,6 +309,7 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
         fail_all("MinerU 没有返回 batch_id，或上传地址数量与文件数不符")
         return
 
+    stage_report("upload")
     uploaded: list[int] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
         futures = {pool.submit(_put_raw, str(urls[i]), chunk[i][1], UPLOAD_TIMEOUT): i
@@ -314,6 +331,9 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
     last_states: dict[int, str] = {}
     deadline = clock() + max(1.0, wait)
     poll_error = ""
+    last_wait_state = ""
+    last_wait_at = began
+    stage_report("wait")
     while pending and clock() < deadline:
         sleep(POLL_SECONDS)
         try:
@@ -342,6 +362,13 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
                     "ok": False, "detail": f"MinerU 解析失败：{detail}"}
                 pending.discard(i)
         notify()
+        if pending:
+            state_now = last_states.get(min(pending), "")
+            if (state_now != last_wait_state
+                    or clock() - last_wait_at >= STAGE_HEARTBEAT_SECONDS):
+                last_wait_state = state_now
+                last_wait_at = clock()
+                stage_report("wait", state_now)
     for i in sorted(pending):
         if poll_error:
             detail = poll_error
@@ -354,7 +381,9 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
     def load_page(i: int) -> dict[str, Any]:
         return _download_markdown(zip_urls[i], sleep)
 
-    if zip_urls:
+    had_download = bool(zip_urls)
+    if had_download:
+        stage_report("download")
         with concurrent.futures.ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
             futures = {pool.submit(load_page, i): i for i in zip_urls}
             for future in concurrent.futures.as_completed(futures):
@@ -362,3 +391,4 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
                 outcomes[offset + i] = future.result()
                 del zip_urls[i]
                 notify()
+        stage_report("done")

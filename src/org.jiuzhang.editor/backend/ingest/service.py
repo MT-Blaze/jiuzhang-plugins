@@ -28,6 +28,7 @@ from .route import (
     attach_surface,
     auto_split_pages,
     fill_scan_batch,
+    finish_route,
     heartbeat_relay,
     ledger_failure,
     ledger_progress,
@@ -38,6 +39,7 @@ from .route import (
     route_payload,
     save_route,
     scan_route,
+    start_route,
     surface_failure,
 )
 from .intake.text import (
@@ -290,7 +292,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             if kind == "docx" and word_mineru.is_picked(recognize_engine):
                 await word_mineru.run_job(
                     name=name, data=data, batch_id=batch_id, pending_id=pending_id,
-                    route=route, ledger=ledger, progress=progress)
+                    route=route, ledger=ledger, progress=progress, on_snapshot=beat)
                 save_route(service, batch_id, attach_surface(route, ledger))
                 continue
             image_ocr = kind == "image" and len(data) <= MAX_IMAGE_BYTES
@@ -330,7 +332,9 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             health = page_render.pdf_text_health(data)
             # 健康度仍算：供版面探测与提示；PDF 一律切图识别，不再按文本层分流。
             route = scan_route(picked_layout, picked_recognize, health, gate_note)
+            start_route(route)
             append_notes(route, notes + page_notes)
+            scan_filled = False
             if page_images:
                 layout = await layout_router.run_scan(name, data, page_images, picked_layout, health)
                 apply_layout(page_images, layout)
@@ -346,6 +350,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                     step="挂页图", error=error, persist=True,
                                     fallback="原卷页图挂到批次上失败，批次留着，可重新拖入这份文件")
                     drop_assets(page_images)
+                    finish_route(route)
+                    save_route(service, batch_id, attach_surface(route, ledger))
                     continue
                 # 自动切图入池：坐标已算好，每个题块先落显性占位壳，交切图识别。
                 split_notes = auto_split_pages(name, data, batch_id, page_images, layout,
@@ -361,9 +367,13 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                     route = await fill_scan_batch(batch_id, picked_recognize, health,
                                                   picked_layout, layout, gate_note,
                                                   on_snapshot=beat)
+                    scan_filled = True
                     ledger_stats(ledger, name, route)
                 else:
                     progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
+            if not scan_filled:
+                # 0 题块/无页图/跳过识别调度：任务到此为止，补完成旗标让前端收摊。
+                finish_route(route)
             if pending_id:
                 # 老式占位轮留下的那条占位题：页图已挂上，清掉它不再占池。
                 try:
@@ -399,6 +409,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         health = text_health.text_health(source_text)
         route = route_payload("image" if kind == "image" else "text", health,
                                False if kind == "image" else None)
+        start_route(route)
         append_notes(route, notes + page_notes)
         items: list[dict[str, Any]] = []
         if documents:
@@ -439,10 +450,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         if not saved:
             if page_images:
                 drop_assets(page_images)
+            finish_route(route)
             save_route(service, batch_id, attach_surface(route, ledger))
             continue
         elapsed = time.monotonic() - job_started
         progress(f"{name} 落池完成：{saved} 题落池，用时 {elapsed:.1f} 秒，失败 {failed}",
                  "ok" if failed == 0 else "warn")
         log_documents(documents)
+        finish_route(route)
         save_route(service, batch_id, attach_surface(route, ledger))

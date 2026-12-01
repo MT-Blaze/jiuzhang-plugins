@@ -20,6 +20,28 @@ MAX_WHOLE_PAGES = 40
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
 BACKFILL_STEP = "答案回填"
+PIPELINE_PDF = "PDF整卷→MinerU 云端"
+PIPELINE_WORD = "Word 整卷→MinerU 云端"
+WORD_ETA_TEXT = "预计 3–10 分钟，上限 15 分钟"
+STAGE_LABELS = {
+    "apply": "申请上传地址",
+    "upload": "上传原文件",
+    "download": "下载结果包",
+    "done": "结果包已下载，准备拆题",
+}
+# 等待期 state 翻人话：排队/解析中/其他原样注明。
+WAIT_LABELS = {
+    "": "云端排队中", "pending": "云端排队中", "queued": "云端排队中",
+    "waiting": "云端排队中", "running": "云端解析中",
+    "converting": "云端解析中", "processing": "云端解析中",
+}
+
+
+def stage_label(stage: str, state: str = "") -> str:
+    """MinerU 阶段 → 老师看得懂的短语；未知 state 原样挂出，绝不吞成空白。"""
+    if stage == "wait":
+        return WAIT_LABELS.get(state, "云端处理中（%s）" % state if state else "云端排队中")
+    return STAGE_LABELS.get(stage, stage or "云端处理中")
 # 题号行：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
 _HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
 # 答案区标题即停（v1 不解析答案段）：短行内出现这些词就算，不限行首。
@@ -132,23 +154,44 @@ async def try_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[in
 
 async def run_word_document(name: str, data: bytes, binding: Any,
                             route: dict[str, Any],
-                            on_progress: Callable[[dict[str, Any]], None] | None = None
+                            on_progress: Callable[[dict[str, Any]], None] | None = None,
+                            on_snapshot: Callable[[dict[str, Any]], None] | None = None
                             ) -> dict[str, Any]:
     """Word 原文件整卷送 MinerU：原 ``.docx`` 字节直接进 v4 批接口。
 
     只有用户在识别引擎里显式选中 MinerU 才会走到这里；不转 PDF、不数页、
     不套 40 页上限，失败原因原样回传，由调用方保留占位并显性记账。
+    阶段事件走 ``on_snapshot`` 合并心跳，不往普通流水里每 20 秒刷一条。
     """
     route["word_document"] = True  # 明示这不是 PDF 整卷，别让人误读成 PDF 路
     route["markdown_questions"] = []
+    route["eta_text"] = WORD_ETA_TEXT
     # 文件名保留 .docx 后缀（后缀大小写统一小写），原字节不改一个 bit。
     stem = str(name).rsplit(".", 1)[0] if "." in str(name) else str(name)
     send_name = stem + ".docx"
+
+    def on_stage(event: dict[str, Any]) -> None:
+        stage = str((event or {}).get("stage") or "")
+        state = str((event or {}).get("state") or "")
+        label = stage_label(stage, state)
+        route["recognize_progress"] = {
+            "phase": "word_mineru_" + stage, "pipeline": PIPELINE_WORD,
+            "stage": stage, "stage_text": label, "eta_text": WORD_ETA_TEXT,
+            "done": 0, "total": 0,
+        }
+        route["note"] = PIPELINE_WORD + " · " + label
+        if on_snapshot is not None:
+            try:
+                on_snapshot(route)
+            except Exception:  # noqa: BLE001 - 进度写不进去不该打断识别
+                pass
+
     _say(route, on_progress, "Word 原文件整卷送 MinerU（按页计额度）...", 0, 1)
     outcomes = await asyncio.to_thread(
         mineru_extract.extract_batch,
         [(send_name, data)], binding.base_url, binding.api_key,
-        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS)
+        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
+        on_stage=on_stage)
     outcome = outcomes[0] if outcomes else {}
     if not outcome.get("ok"):
         detail = str(outcome.get("detail") or "").strip() or "接口没返回成功"
@@ -165,14 +208,35 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                      on_progress: Callable[[dict[str, Any]], None] | None,
                      decision: dict[str, Any]) -> dict[str, Any]:
     total = len(indexes)
-    route["pdf_pages"] = int(decision["pages"])
+    pages = int(decision["pages"])
+    route["pdf_pages"] = pages
     route["markdown_questions"] = []
-    _say(route, on_progress, "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % route["pdf_pages"], 0, total)
+    # 历史 7 页 448–593 秒：按 75 秒/页估，夹在 2–15 分钟之间，只作心理预期不参与超时。
+    estimate = min(900, max(120, pages * 75))
+    eta_text = "预计约 %d 分钟，上限 15 分钟" % int(round(estimate / 60.0))
+    route["eta_text"] = eta_text
+
+    def on_stage(event: dict[str, Any]) -> None:
+        stage = str((event or {}).get("stage") or "")
+        state = str((event or {}).get("state") or "")
+        route["recognize_progress"] = {
+            "phase": "mineru_whole_" + stage, "pipeline": PIPELINE_PDF,
+            "stage": stage, "stage_text": stage_label(stage, state),
+            "eta_text": eta_text, "done": 0, "total": total,
+        }
+        if on_progress is not None:
+            try:
+                on_progress(route)
+            except Exception:  # noqa: BLE001 - 进度写不进去不该打断识别
+                pass
+
+    _say(route, on_progress, "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
     outcomes = await asyncio.to_thread(
         mineru_extract.extract_batch,
         [(str(decision.get("name") or "原卷.pdf"), decision["data"])],
         binding.base_url, binding.api_key,
-        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS)
+        model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
+        on_stage=on_stage)
     outcome = outcomes[0] if outcomes else {}
     if not outcome.get("ok"):
         reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"

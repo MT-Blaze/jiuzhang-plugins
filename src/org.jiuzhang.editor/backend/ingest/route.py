@@ -46,6 +46,20 @@ def save_route(service: Any, batch_id: str, route: dict[str, Any]) -> None:
         pass
 
 
+def start_route(route: dict[str, Any]) -> dict[str, Any]:
+    """解析开工：阶段 parsing、未完成；已有快照不覆盖。"""
+    route.setdefault("phase", "parsing")
+    route["done"] = False
+    return route
+
+
+def finish_route(route: dict[str, Any]) -> dict[str, Any]:
+    """解析收口：无论成功失败都写完成，前端 watchRoute 才能收摊。"""
+    route["phase"] = "done"
+    route["done"] = True
+    return route
+
+
 # ---------------------------------------------------------------- 失败显性化账本
 # 口径（2026-11-18 拍板）：过程进运行日志、成因进报错诊断、成因落盘挂批次。
 # 账本随每次解析在内存里累积，经 save_route 落进 route_json 的 failures/progress
@@ -82,13 +96,39 @@ def ledger_progress(ledger: dict[str, Any], text: str, level: str = "info",
 HEARTBEAT_SECONDS = 5.0
 
 
+def _elapsed_text(seconds: int) -> str:
+    """秒数说人话：不足一分钟报秒，否则报分秒。"""
+    if seconds < 60:
+        return "%d 秒" % seconds
+    return "%d 分 %d 秒" % (seconds // 60, seconds % 60)
+
+
+def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
+               elapsed: int) -> str:
+    """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有就沿用旧文案。"""
+    stage = str(prog.get("stage") or "")
+    if not stage:
+        if total > 0:
+            return "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
+        return "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
+    label = str(prog.get("stage_text") or stage)
+    parts = (["已回 %d/%d" % (done, total)] if total > 0 else []) \
+        + ["已用 " + _elapsed_text(elapsed)]
+    eta = str(prog.get("eta_text") or "")
+    if eta:
+        parts.append(eta)
+    pipeline = str(prog.get("pipeline") or "")
+    head = (pipeline + " · " + label) if pipeline else label
+    return "%s（%s）" % (head, "；".join(parts))
+
+
 def heartbeat_relay(ledger: dict[str, Any],
                     clock: Callable[[], float] = time.monotonic
                     ) -> Callable[[dict[str, Any]], bool]:
     """引擎快照接进过程流水，返回是否新记一条：阶段/份数一变立即播、完成必播，
     同阶段 5 秒最多一条；阶段取 recognize_progress.phase，缺省按 note 去数字归一。"""
     started = clock()
-    state = {"phase": "", "done": -1, "total": 0, "at": 0.0}
+    state = {"phase": "", "done": -1, "total": 0, "stage": "", "label": "", "at": 0.0}
 
     def relay(snapshot: dict[str, Any] | None) -> bool:
         route = snapshot if isinstance(snapshot, dict) else {}
@@ -98,18 +138,20 @@ def heartbeat_relay(ledger: dict[str, Any],
         prog = route.get("recognize_progress") or {}
         done = int(prog.get("done") or 0)
         total = int(prog.get("total") or 0)
+        stage = str(prog.get("stage") or "")
+        label = str(prog.get("stage_text") or "")
         phase = str(prog.get("phase") or "") or re.sub(r"\d+", "#", note)[:80]
         now = clock()
-        changed = phase != state["phase"] or done != state["done"] or total != state["total"]
+        changed = (phase != state["phase"] or done != state["done"]
+                   or total != state["total"] or stage != state["stage"]
+                   or label != state["label"])
         finished = total > 0 and done >= total
         if not changed and not finished and now - state["at"] < HEARTBEAT_SECONDS:
             return False
-        state.update(phase=phase, done=done, total=total, at=now)
+        state.update(phase=phase, done=done, total=total, stage=stage,
+                     label=label, at=now)
         elapsed = max(0, int(round(now - started)))
-        if total > 0:
-            text = "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
-        else:
-            text = "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
+        text = _beat_text(prog, note, done, total, elapsed)
         ledger_progress(ledger, text, "info", kind="heartbeat", phase=phase)
         return True
 

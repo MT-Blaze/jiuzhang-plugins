@@ -547,6 +547,10 @@
         || (!rows.length && pages.length > 0);
       // 解析路由体检（终极军令 任务二）：通道与乱码提示照实转达，绝不自动调 AI。
       state.route = (result && result.route && typeof result.route === "object") ? result.route : {};
+      // F5 后重开仍在跑的批次：路由明确未完成才恢复观看，已完成/无路由不添定时器。
+      if (state.route.done === false && typeof deps.watchRoute === "function") {
+        deps.watchRoute([id]);
+      }
       state.items = rows.map(function (row, index) {
         var doc = (row && row.question) || {};
         var item = makeItem(doc, buildExamSource(doc), index);
