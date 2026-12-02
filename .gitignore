@@ -1,0 +1,8 @@
+# Python 缓存与字节码
+__pycache__/
+*.py[cod]
+
+# 本地运行产物（日志、模型勾选、按需下载的模型）
+*.log
+model_prefs.toml
+models/

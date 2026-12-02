@@ -26,10 +26,10 @@ from backend.bank_engine import builder, seeding, service  # noqa: E402
 from backend.bank_engine.models import Textbook  # noqa: E402
 from app.core.plugins.contract import manifests  # noqa: E402
 
-CONSOLE_DIR = ROOT / "static" / "js" / "dict_console"
+CONSOLE_DIR = PLUGIN_ROOT / "dist" / "dict"
 NEW_FILES = [
-    ROOT / "static" / "dict_console.html",
-    ROOT / "static" / "css" / "dict_console.css",
+    PLUGIN_ROOT / "dist" / "dict.html",
+    *sorted(CONSOLE_DIR.glob("*.css")),
     *sorted(CONSOLE_DIR.glob("*.js")),
 ]
 
@@ -109,13 +109,19 @@ class ConsoleSkeletonTest(unittest.TestCase):
             self.assertLess(lines, 500, f"{path.name} 超过 500 行红线：{lines}")
 
     def test_html_references_all_resolve(self) -> None:
-        html = (ROOT / "static" / "dict_console.html").read_text(encoding="utf-8")
-        refs = re.findall(r'(?:src|href)="(/static/[^"]+)"', html)
+        html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
+        refs = re.findall(
+            r'(?:src|href)="(/(?:static|bank-console/assets)/[^"]+)"', html
+        )
         self.assertTrue(refs)
         for ref in refs:
             # 引用带 ?v= 缓存版本号，落盘检查只认路径部分
-            path = ref.split("?", 1)[0].split("#", 1)[0].lstrip("/")
-            self.assertTrue((ROOT / path).is_file(), f"引用的资源不存在：{ref}")
+            path = ref.split("?", 1)[0].split("#", 1)[0]
+            if path.startswith("/bank-console/assets/"):
+                target = CONSOLE_DIR / path.rsplit("/", 1)[1]
+            else:
+                target = ROOT / path.lstrip("/")
+            self.assertTrue(target.is_file(), f"引用的资源不存在：{ref}")
 
     def test_console_js_never_uses_innerhtml(self) -> None:
         for path in CONSOLE_DIR.glob("*.js"):
@@ -123,7 +129,7 @@ class ConsoleSkeletonTest(unittest.TestCase):
 
     def test_no_json_files_in_console_tree(self) -> None:
         self.assertEqual(list(CONSOLE_DIR.rglob("*.json")), [])
-        self.assertFalse((ROOT / "static" / "dict_console.json").exists())
+        self.assertFalse((PLUGIN_ROOT / "dist" / "dict.json").exists())
 
     def test_workspace_has_no_standalone_dict_entry(self) -> None:
         html = (ROOT / "static" / "workspace.html").read_text(encoding="utf-8")
@@ -151,8 +157,8 @@ class ConsoleSkeletonTest(unittest.TestCase):
         self.assertIn('call("dict.catalog")', source)
         self.assertIn('call("dict.open"', source)
         stage_dict = (ROOT / "static" / "js" / "stage_dict.js").read_text(encoding="utf-8")
-        self.assertIn("DcCatalog", stage_dict)
-        self.assertIn("/dict?embedded=1&cat=", stage_dict)
+        self.assertIn("JzoStageDict", stage_dict)
+        self.assertIn("?embedded=1&cat=", stage_dict)
 
     def test_dashboard_rail_is_three_categories_and_globals(self) -> None:
         """2026-11-11 极简令：右栏与字典控制台同构——全局设置 + 三大主分类。"""

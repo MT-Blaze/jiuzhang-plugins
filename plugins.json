@@ -33,7 +33,7 @@
     {
       "id": "org.jiuzhang.paper-gen",
       "name": "组卷排版",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "kind": "tool",
       "api_version": "1.0",
       "description": "把题篮里的真题排成 A4 练习卷：自动分页、公式渲染、答案可选、可直接打印为 PDF。",

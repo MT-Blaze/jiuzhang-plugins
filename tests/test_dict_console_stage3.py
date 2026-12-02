@@ -51,7 +51,7 @@ from backend.bank_engine.models import (  # noqa: E402
     ReferenceHit,
 )
 
-CONSOLE_DIR = ROOT / "static" / "js" / "dict_console"
+CONSOLE_DIR = PLUGIN_ROOT / "dist" / "dict"
 
 
 class MigrationTest(unittest.TestCase):
@@ -727,7 +727,7 @@ class LinkageRedLineTest(unittest.TestCase):
         paths = [
             PLUGIN_ROOT / "backend" / "bank_engine" / "dao_linkage.py",
             PLUGIN_ROOT / "backend" / "bank_engine" / "migrate_v7.py",
-            ROOT / "static" / "css" / "dict_console_linkage.css",
+            CONSOLE_DIR / "dict_console_linkage.css",
             CONSOLE_DIR / "tree_add.js",
         ] + sorted(CONSOLE_DIR.glob("linkage*.js"))
         self.assertGreaterEqual(len(list(CONSOLE_DIR.glob("linkage*.js"))), 4)
@@ -748,21 +748,23 @@ class LinkageRedLineTest(unittest.TestCase):
             self.assertNotRegex(text, r"execute(?:script|many)?\(f['\"]", name)
 
     def test_teaching_category_wires_linkage_modules(self) -> None:
-        html = (ROOT / "static" / "dict_console.html").read_text(encoding="utf-8")
+        html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
         for name in (
             "tree_add", "linkage_dnd", "linkage_tags", "linkage_guide",
             "linkage_tree", "linkage", "linkage_add", "linkage_directions",
         ):
-            self.assertIn("dict_console/" + name + ".js", html)
+            self.assertIn("/bank-console/assets/" + name + ".js", html)
         self.assertIn("dict_console_linkage.css", html)
-        catalog = (CONSOLE_DIR / "catalog.js").read_text(encoding="utf-8")
+        catalog = (PLUGIN_ROOT / "backend" / "bank_engine" / "console_catalog.py").read_text(
+            encoding="utf-8")
         # 知识点与考向不再各自挂 linkage 标记，统一收进 knowledge-linkage 这张联动子页签
-        self.assertIn('{ key: "knowledge-linkage", label: "知识点与考向", mode: "linkage" }', catalog)
-        self.assertEqual(catalog.count('sub: "knowledge-linkage"'), 2)
+        self.assertIn(
+            '"key": "knowledge-linkage", "label": "知识点与考向", "mode": "linkage"', catalog)
+        self.assertEqual(catalog.count('"sub": "knowledge-linkage"'), 2)
 
     def test_ghost_row_is_the_only_inline_add_entry(self) -> None:
         tree = (CONSOLE_DIR / "linkage_tree.js").read_text(encoding="utf-8")
-        css = (ROOT / "static" / "css" / "dict_console_linkage.css").read_text(encoding="utf-8")
+        css = (CONSOLE_DIR / "dict_console_linkage.css").read_text(encoding="utf-8")
         shared = (CONSOLE_DIR / "entity_textbooks.js").read_text(encoding="utf-8")
         add = (CONSOLE_DIR / "linkage_add.js").read_text(encoding="utf-8")
         tree_add = (CONSOLE_DIR / "tree_add.js").read_text(encoding="utf-8")

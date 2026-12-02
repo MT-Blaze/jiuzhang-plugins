@@ -33,7 +33,7 @@ from backend.bank_engine.models import (  # noqa: E402
     TextbookVersion,
 )
 
-CONSOLE_DIR = ROOT / "static" / "js" / "dict_console"
+CONSOLE_DIR = PLUGIN_ROOT / "dist" / "dict"
 
 DICT_TABLES = {
     "dict_question_types": (
@@ -209,20 +209,21 @@ class WritableDictSpecTest(unittest.TestCase):
 
 class SubTabsWiringTest(unittest.TestCase):
     def test_new_assets_exist_and_are_loaded(self) -> None:
-        html = (ROOT / "static" / "dict_console.html").read_text(encoding="utf-8")
-        for ref in (
-            "/static/css/dict_console_subtabs.css",
-            "/static/css/dict_console_entities.css",
-            "/static/js/dict_console/subtabs.js",
-            "/static/js/dict_console/chapter_ops.js",
-            "/static/js/dict_console/entity_shared.js",
-            "/static/js/dict_console/entity_schools.js",
-            "/static/js/dict_console/textbook_stage_tree.js",
-            "/static/js/dict_console/entity_textbook_add.js",
-            "/static/js/dict_console/entity_textbooks.js",
+        html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
+        for name in (
+            "dict_console_subtabs.css",
+            "dict_console_entities.css",
+            "subtabs.js",
+            "chapter_ops.js",
+            "entity_shared.js",
+            "entity_schools.js",
+            "textbook_stage_tree.js",
+            "entity_textbook_add.js",
+            "entity_textbooks.js",
         ):
+            ref = "/bank-console/assets/" + name
             self.assertIn(ref, html)
-            self.assertTrue((ROOT / ref.lstrip("/")).is_file(), ref)
+            self.assertTrue((CONSOLE_DIR / name).is_file(), ref)
 
     def test_new_assets_stay_under_500_lines(self) -> None:
         for name in (
@@ -233,7 +234,7 @@ class SubTabsWiringTest(unittest.TestCase):
             path = CONSOLE_DIR / name
             self.assertLess(len(path.read_text(encoding="utf-8").splitlines()), 500, name)
         for css_name in ("dict_console_subtabs.css", "dict_console_entities.css"):
-            css = ROOT / "static" / "css" / css_name
+            css = CONSOLE_DIR / css_name
             self.assertLess(len(css.read_text(encoding="utf-8").splitlines()), 500, css_name)
 
     def test_subtabs_js_never_uses_innerhtml_or_eval(self) -> None:
@@ -247,17 +248,30 @@ class SubTabsWiringTest(unittest.TestCase):
             self.assertNotRegex(text, r"\beval\s*\(", name)
 
     def test_catalog_declares_required_subtabs(self) -> None:
-        catalog = (CONSOLE_DIR / "catalog.js").read_text(encoding="utf-8")
+        from backend.bank_engine import console_catalog
+
+        names = {
+            item["name"] for category in console_catalog.CATEGORIES
+            for item in category["items"]
+        }
+        sub_labels = {
+            sub["label"] for category in console_catalog.CATEGORIES
+            for sub in category["subs"]
+        }
         for label in (
             "学科", "年级", "题型", "难度", "题目质量", "考试类型",
             "行政区划与学校", "教材与章节",
             "知识点与考向", "学科思想", "解题方法", "核心素养",
         ):
-            self.assertIn('label: "' + label + '"', catalog)
-        self.assertIn('mode: "linkage"', catalog)
-        self.assertIn('mode: "regions-schools"', catalog)
-        self.assertIn('mode: "textbooks-chapters"', catalog)
-        self.assertNotIn('mode: "chapters"', catalog)
+            self.assertIn(label, names | sub_labels)
+        modes = {
+            sub.get("mode") for category in console_catalog.CATEGORIES
+            for sub in category["subs"]
+        }
+        self.assertIn("linkage", modes)
+        self.assertIn("regions-schools", modes)
+        self.assertIn("textbooks-chapters", modes)
+        self.assertNotIn("chapters", modes)
 
     def test_category_panel_uses_subtabs_only(self) -> None:
         panels = (CONSOLE_DIR / "panels.js").read_text(encoding="utf-8")
@@ -273,14 +287,15 @@ class SubTabsWiringTest(unittest.TestCase):
         self.assertNotIn("dc-table-readonly", table)
         self.assertIn("DcRowOps.addRow", table)
         self.assertIn("DcRowOps.deleteRow", table)
-        css = (ROOT / "static" / "css" / "dict_console_subtabs.css").read_text(encoding="utf-8")
+        css = (CONSOLE_DIR / "dict_console_subtabs.css").read_text(encoding="utf-8")
         self.assertNotIn("dc-table-readonly", css)
         catalog = (CONSOLE_DIR / "catalog.js").read_text(encoding="utf-8")
         self.assertNotIn("editable", catalog)
 
     def test_state_memory_wired_in_main_and_subtabs(self) -> None:
         main = (CONSOLE_DIR / "main.js").read_text(encoding="utf-8")
-        self.assertIn("jzo.dictConsole.subtabs.v1", main)
+        self.assertIn("subMemory", main)
+        self.assertIn('params.set("sub"', main)
         self.assertIn("replaceState", main)
         subtabs = (CONSOLE_DIR / "subtabs.js").read_text(encoding="utf-8")
         self.assertIn('pane.style.display = on ? "block" : "none"', subtabs)
