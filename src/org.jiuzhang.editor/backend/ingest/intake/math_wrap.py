@@ -27,8 +27,8 @@ _CJK = re.compile(r"[\u4e00-\u9fff]")
 _UPPER_WORD = re.compile(r"(?<![A-Za-z0-9_\\])([A-Z]{1,2})(?![A-Za-z0-9_])")
 # 内联选项标签：A. / B、 / C） 这类，出现就说明这段是整串选项，不整段包。
 _OPTION_LABEL = re.compile(r"[A-HＡ-Ｈ]\s*[.．、:：)）]")
-# 纯数学特征：有数字或拉丁字母。
-_MATH_CHAR = re.compile(r"[0-9A-Za-z]")
+# 公式特征：至少有一个字母或希腊字母；纯数字（选项「1」「2」）不算公式，保持原文。
+_MATH_LETTER = re.compile(r"[A-Za-z\u0370-\u03ff]")
 
 
 def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
@@ -55,7 +55,7 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     core = segment.strip()
     if not core or left_block or right_block:
         return segment
-    if _OPTION_LABEL.search(core) or not _MATH_CHAR.search(core):
+    if _OPTION_LABEL.search(core) or not _MATH_LETTER.search(core):
         return segment
     return lead + "$" + core + "$" + trail
 

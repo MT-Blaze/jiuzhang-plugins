@@ -30,7 +30,8 @@ _SECTION_RE = re.compile(
 # 段标题 → 题型：速查表与逐题块都靠它知道答案该按哪种题回填。
 _KINDS = {"单选题": "choice", "多选题": "choice", "选择题": "choice",
           "填空题": "fill", "解答题": "solution"}
-_RANGE_RE = re.compile(r"(\d{1,2})\s*[-—–－~～]\s*(\d{1,2})\s*([A-H]{1,12})")
+_RANGE_RE = re.compile(
+    r"(\d{1,2})\s*[-—–－~～]\s*(\d{1,2})\s*[.．、:：]?\s*([A-H]{1,12})")
 _SINGLE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:[、.．:：]\s*|\s+)([A-H]{1,8})(?![A-Za-z0-9])")
 _FILL_HEAD_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[、.．:：]")

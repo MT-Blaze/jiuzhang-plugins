@@ -534,6 +534,7 @@
 .ed-math-block {
   max-width: 100%;
   overflow-x: auto;
+  background: #fff59d; /* 公式黄色高亮，删这一行即回滚 */
 }
 
 .ed-math-block {
