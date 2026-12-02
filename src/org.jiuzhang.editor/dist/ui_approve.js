@@ -274,7 +274,7 @@
   function approveNow(item, entry) {
     batchNote("正在存入主库…", "running");
     var payload = { pending_id: item.pendingId, engine: true };
-    // 引擎分支收的是契约文档：学科缺省数学，年级/考向/知识点都在 taxonomy 里。
+    // 引擎分支收的是契约文档：学科缺省数学，年级/考点/知识点都在 taxonomy 里。
     if (entry) payload.question = documentFor(item, entry).doc;
     return hostCall("pending.approve", payload).then(function (result) {
       panel.saving = false;

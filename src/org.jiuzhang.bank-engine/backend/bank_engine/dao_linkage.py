@@ -1,15 +1,15 @@
-"""四栏联动 DAO（阶段三）：章节树 → 章节知识点 → 考向 → 辅助知识点标签。
+"""四栏联动 DAO（阶段三）：章节树 → 章节知识点 → 考点 → 辅助知识点标签。
 
 铁律对照：
 - 每条 SQL 只碰一张表；桥表查关联、维度表查本体，跨表拼装在 Python 层完成；
 - 表名 / 列名全部来自下方白名单常量，值一律 ``?`` 占位，不用 f-string 拼 SQL；
-- 删除考向沿用阶段二防呆：先查外键引用（排除当前知识点自己的关联行），
+- 删除考点沿用阶段二防呆：先查外键引用（排除当前知识点自己的关联行），
   仍被引用即抛 ReferencedError，由 API 换成 409。
 
 sort_order 口径（v9 起）：
 - chapter_knowledge_map.sort_order：章节内知识点顺序，按 chapter_id 分组，0..n-1；
-- knowledge_exam_map.sort_order：0 = 考向归属该知识点（主关联），>=1 = 辅助标签顺序，
-  按 exam_direction_id 分组；辅助标签只读 >0 且排除当前主知识点，绝不把自己挂回自己；
+- knowledge_exam_map.sort_order：0 = 考点归属该知识点（主关联），>=1 = 辅助标签顺序，
+  按 exam_point_id 分组；辅助标签只读 >0 且排除当前主知识点，绝不把自己挂回自己；
 - 拖拽排序提交完整成员清单，集合不一致即拒绝，防止误丢关联。
 """
 
@@ -23,20 +23,20 @@ from . import dao_base, dao_console, dao_dimensions
 from .dao_console import ConflictError, ConsoleLookupError, ReferencedError
 from .models import (
     ChapterNode,
-    ExamDirection,
+    ExamPoint,
     LinkedKnowledgePoint,
     TextbookTree,
 )
 
 # knowledge_exam_map.sort_order 的主次口径（v9 起明确）：
-# 0 = 该考向归属当前知识点（主关联，不参与辅助标签展示/排序）；
+# 0 = 该考点归属当前知识点（主关联，不参与辅助标签展示/排序）；
 # >=1 = 辅助知识点标签，按 1..n 排序。
 PRIMARY_ORDER = 0
 
 # 联动键 → (桥表, 分组列, 成员列)：白名单常量，排序 API 只认这两个键。
 LINK_MAPS: dict[str, tuple[str, str, str]] = {
     "chapter_points": ("chapter_knowledge_map", "chapter_id", "knowledge_point_id"),
-    "direction_tags": ("knowledge_exam_map", "exam_direction_id", "knowledge_point_id"),
+    "exam_point_tags": ("knowledge_exam_map", "exam_point_id", "knowledge_point_id"),
 }
 
 
@@ -98,7 +98,7 @@ def _linked_points(
     table, group_col, member_col = _map_spec(map_key)
     clauses = [group_col + " = ?"]
     params: list[Any] = [group_id]
-    if map_key == "direction_tags":
+    if map_key == "exam_point_tags":
         clauses.append("sort_order > ?")
         params.append(PRIMARY_ORDER)
         if exclude_point_id is not None:
@@ -129,29 +129,29 @@ def chapter_points(conn: sqlite3.Connection, chapter_id: int) -> tuple[LinkedKno
     return _linked_points(conn, "chapter_points", chapter_id)
 
 
-def direction_tags(
+def exam_point_tags(
     conn: sqlite3.Connection,
-    direction_id: int,
+    exam_point_id: int,
     *,
     exclude_point_id: int | None = None,
 ) -> tuple[LinkedKnowledgePoint, ...]:
     """辅助知识点标签：只取 sort_order>0，且排除当前选中的主知识点。"""
-    _require(conn, "dim_exam_directions", direction_id)
+    _require(conn, "dim_exam_points", exam_point_id)
     return _linked_points(
-        conn, "direction_tags", direction_id, exclude_point_id=exclude_point_id
+        conn, "exam_point_tags", exam_point_id, exclude_point_id=exclude_point_id
     )
 
 
-def point_directions(conn: sqlite3.Connection, point_id: int) -> tuple[ExamDirection, ...]:
-    """知识点自己的考向：只认 sort_order=0 的归属关系，辅助关联不算。"""
+def point_exam_points(conn: sqlite3.Connection, point_id: int) -> tuple[ExamPoint, ...]:
+    """知识点自己的考点：只认 sort_order=0 的归属关系，辅助关联不算。"""
     _require(conn, "dim_knowledge_points", point_id)
     rows = conn.execute(
-        "SELECT exam_direction_id FROM knowledge_exam_map "
+        "SELECT exam_point_id FROM knowledge_exam_map "
         "WHERE knowledge_point_id = ? AND sort_order = ?",
         (point_id, PRIMARY_ORDER),
     ).fetchall()
-    directions = dao_base.load_exam_directions(conn, [int(row[0]) for row in rows])
-    return tuple(sorted(directions.values(), key=lambda item: (item.sort_order, item.id)))
+    exam_points = dao_base.load_exam_points(conn, [int(row[0]) for row in rows])
+    return tuple(sorted(exam_points.values(), key=lambda item: (item.sort_order, item.id)))
 
 
 def _order_members(
@@ -161,7 +161,7 @@ def _order_members(
     table, group_col, member_col = _map_spec(map_key)
     clauses = [group_col + " = ?"]
     params: list[Any] = [group_id]
-    if map_key == "direction_tags":
+    if map_key == "exam_point_tags":
         clauses.append("sort_order > ?")
         params.append(PRIMARY_ORDER)
     rows = conn.execute(
@@ -193,14 +193,14 @@ def reorder(
         raise ValueError("排序清单必须是整数 id 数组")
     members = _order_members(conn, map_key, group_id)
     hidden: list[int] = []
-    if map_key == "direction_tags" and exclude_point_id is not None:
+    if map_key == "exam_point_tags" and exclude_point_id is not None:
         hidden = [member for member, _ in members if member == int(exclude_point_id)]
         members = [item for item in members if item[0] != int(exclude_point_id)]
     existing = {member for member, _ in members}
     if len(member_ids) != len(existing) or set(member_ids) != existing:
         raise ValueError("排序清单与现有条目不一致：请先刷新再拖拽")
     table, group_col, member_col = _map_spec(map_key)
-    start = 1 if map_key == "direction_tags" else 0
+    start = 1 if map_key == "exam_point_tags" else 0
     ordered = member_ids + hidden
     try:
         conn.executemany(
@@ -283,21 +283,21 @@ def add_point(
     )
 
 
-def add_direction(
+def add_exam_point(
     conn: sqlite3.Connection,
     point_id: int,
     name: str,
     sort_order: int | None = None,
-) -> ExamDirection:
-    """新增考向并挂到当前知识点：学科继承知识点，编码自动签发。"""
+) -> ExamPoint:
+    """新增考点并挂到当前知识点：学科继承知识点，编码自动签发。"""
     _require(conn, "dim_knowledge_points", point_id)
     clean = str(name or "").strip()
     if not clean:
-        raise ValueError("考向名称不能为空")
+        raise ValueError("考点名称不能为空")
     point = dao_base.load_knowledge_points(conn, [point_id])[point_id]
     if sort_order is None:
         next_order = int(conn.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM dim_exam_directions WHERE subject_id = ?",
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM dim_exam_points WHERE subject_id = ?",
             (point.subject_id,),
         ).fetchone()[0])
     else:
@@ -305,77 +305,77 @@ def add_direction(
     code = "tp_u" + uuid.uuid4().hex[:12]
     try:
         cursor = conn.execute(
-            "INSERT INTO dim_exam_directions (name, code, sort_order, subject_id) "
+            "INSERT INTO dim_exam_points (name, code, sort_order, subject_id) "
             "VALUES (?, ?, ?, ?)",
             (clean, code, next_order, point.subject_id),
         )
-        direction_id = int(cursor.lastrowid)
+        exam_point_id = int(cursor.lastrowid)
         conn.execute(
             "INSERT INTO knowledge_exam_map "
-            "(knowledge_point_id, exam_direction_id, sort_order) VALUES (?, ?, 0)",
-            (point_id, direction_id),
+            "(knowledge_point_id, exam_point_id, sort_order) VALUES (?, ?, 0)",
+            (point_id, exam_point_id),
         )
         conn.commit()
     except sqlite3.IntegrityError as exc:
         conn.rollback()
-        raise ConflictError("考向名称同学科内已存在，或约束冲突（" + str(exc) + "）") from exc
+        raise ConflictError("考点名称同学科内已存在，或约束冲突（" + str(exc) + "）") from exc
     except sqlite3.Error:
         conn.rollback()
         raise
-    return dao_base.load_exam_directions(conn, [direction_id])[direction_id]
+    return dao_base.load_exam_points(conn, [exam_point_id])[exam_point_id]
 
 
-def delete_direction(conn: sqlite3.Connection, point_id: int, direction_id: int) -> None:
-    """删除考向：先解除当前知识点的关联，再查其余引用；仍被引用即 409 防呆。"""
-    _require(conn, "dim_exam_directions", direction_id)
+def delete_exam_point(conn: sqlite3.Connection, point_id: int, exam_point_id: int) -> None:
+    """删除考点：先解除当前知识点的关联，再查其余引用；仍被引用即 409 防呆。"""
+    _require(conn, "dim_exam_points", exam_point_id)
     link = conn.execute(
-        "SELECT 1 FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_direction_id = ?",
-        (point_id, direction_id),
+        "SELECT 1 FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_point_id = ?",
+        (point_id, exam_point_id),
     ).fetchone()
     if link is None:
-        raise ConsoleLookupError("该知识点下没有这个考向")
+        raise ConsoleLookupError("该知识点下没有这个考点")
     hits = dao_console.find_references(
-        conn, "dim_exam_directions", direction_id,
+        conn, "dim_exam_points", exam_point_id,
         exclude={"knowledge_exam_map": ("knowledge_point_id", point_id)},
     )
     if hits:
         raise ReferencedError(hits)
     try:
         conn.execute(
-            "DELETE FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_direction_id = ?",
-            (point_id, direction_id),
+            "DELETE FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_point_id = ?",
+            (point_id, exam_point_id),
         )
-        conn.execute("DELETE FROM dim_exam_directions WHERE id = ?", (direction_id,))
+        conn.execute("DELETE FROM dim_exam_points WHERE id = ?", (exam_point_id,))
         conn.commit()
     except sqlite3.Error:
         conn.rollback()
         raise
 
 
-def add_tag(conn: sqlite3.Connection, direction_id: int, point_id: int) -> LinkedKnowledgePoint:
-    """全局搜索到的知识点挂为考向辅助标签：排到末尾，重复挂载即冲突。"""
-    _require(conn, "dim_exam_directions", direction_id)
+def add_tag(conn: sqlite3.Connection, exam_point_id: int, point_id: int) -> LinkedKnowledgePoint:
+    """全局搜索到的知识点挂为考点辅助标签：排到末尾，重复挂载即冲突。"""
+    _require(conn, "dim_exam_points", exam_point_id)
     _require(conn, "dim_knowledge_points", point_id)
     duplicate = conn.execute(
         "SELECT sort_order FROM knowledge_exam_map "
-        "WHERE knowledge_point_id = ? AND exam_direction_id = ?",
-        (point_id, direction_id),
+        "WHERE knowledge_point_id = ? AND exam_point_id = ?",
+        (point_id, exam_point_id),
     ).fetchone()
     if duplicate is not None:
         if int(duplicate[0]) == PRIMARY_ORDER:
-            raise ConflictError("该知识点是本考向的主知识点，不能再挂为辅助标签")
-        raise ConflictError("该知识点已是此考向的辅助标签")
+            raise ConflictError("该知识点是本考点的主知识点，不能再挂为辅助标签")
+        raise ConflictError("该知识点已是此考点的辅助标签")
     # sort_order=0 永远留给主关联，辅助标签从 1 起排。
     next_order = int(conn.execute(
         "SELECT COALESCE(MAX(sort_order), ?) + 1 FROM knowledge_exam_map "
-        "WHERE exam_direction_id = ?",
-        (PRIMARY_ORDER, direction_id),
+        "WHERE exam_point_id = ?",
+        (PRIMARY_ORDER, exam_point_id),
     ).fetchone()[0])
     try:
         conn.execute(
             "INSERT INTO knowledge_exam_map "
-            "(knowledge_point_id, exam_direction_id, sort_order) VALUES (?, ?, ?)",
-            (point_id, direction_id, next_order),
+            "(knowledge_point_id, exam_point_id, sort_order) VALUES (?, ?, ?)",
+            (point_id, exam_point_id, next_order),
         )
         conn.commit()
     except sqlite3.IntegrityError as exc:
@@ -388,31 +388,31 @@ def add_tag(conn: sqlite3.Connection, direction_id: int, point_id: int) -> Linke
     )
 
 
-def remove_tag(conn: sqlite3.Connection, direction_id: int, point_id: int) -> None:
+def remove_tag(conn: sqlite3.Connection, exam_point_id: int, point_id: int) -> None:
     """移除辅助标签只解除关联，不删知识点本体。"""
     link = conn.execute(
-        "SELECT 1 FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_direction_id = ?",
-        (point_id, direction_id),
+        "SELECT 1 FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_point_id = ?",
+        (point_id, exam_point_id),
     ).fetchone()
     if link is None:
-        raise ConsoleLookupError("该考向下没有这个辅助标签")
+        raise ConsoleLookupError("该考点下没有这个辅助标签")
     conn.execute(
-        "DELETE FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_direction_id = ?",
-        (point_id, direction_id),
+        "DELETE FROM knowledge_exam_map WHERE knowledge_point_id = ? AND exam_point_id = ?",
+        (point_id, exam_point_id),
     )
     conn.commit()
 
 
 __all__ = [
     "LINK_MAPS",
-    "add_direction",
+    "add_exam_point",
     "add_point",
     "add_tag",
     "chapter_points",
     "chapter_tree",
-    "delete_direction",
-    "direction_tags",
-    "point_directions",
+    "delete_exam_point",
+    "exam_point_tags",
+    "point_exam_points",
     "remove_tag",
     "reorder",
     "version_tree",

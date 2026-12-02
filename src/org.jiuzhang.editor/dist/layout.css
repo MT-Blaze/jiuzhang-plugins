@@ -5,6 +5,8 @@
    只用宿主本地字体与底座随包 MathJax，无任何远程资源。 */
 
 :root {
+  /* 页面是浅色纸面：锁死浅色 color-scheme，避免系统深色模式把原生输入框和光标反成白色。 */
+  color-scheme: light;
   --ink: #2a241d;
   --ink-soft: #6d6355;
   --line: #d8ccb8;

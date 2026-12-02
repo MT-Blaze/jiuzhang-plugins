@@ -69,7 +69,7 @@
 }
 
 /* ---------- 琥珀灯（军令 #32 · 判据 5.2）----------
-   这一题还有未清项（源码没认全 / 公式占位没清 / 还没挂考向）时，
+   这一题还有未清项（源码没认全 / 公式占位没清 / 还没挂考点）时，
    画布那道题卡与右侧辅助栏的边缘**同时**亮起琥珀色，常驻呼吸，
    一直到问题清掉为止——不是悬停才亮，所以它跟上面那盏青黛灯各走各的：
    青黛用 ::after，琥珀用 ::before，两盏灯叠在同一道题上也不会互相吃掉。 */
@@ -191,6 +191,30 @@
 .ep-root.is-scrolling::-webkit-scrollbar-thumb,
 .ep-scroll.is-scrolling::-webkit-scrollbar-thumb {
   background-color: rgba(60, 52, 40, 0.34);
+}
+
+/* 光标可见性总收口（画布代码栏 / 卡片 / 对比层 / 辅助栏所有输入）：
+   统一用近黑实心色，明确压掉任何白光标或透明光标；高亮层只画底色，不碰 textarea 光标。
+   color-scheme: light 在本文件之前由 layout.css 锁死，系统深色模式也不会把原生光标刷白。 */
+input,
+textarea,
+select,
+[contenteditable]:not([contenteditable="false"]) {
+  caret-color: #111111 !important;
+  -webkit-text-fill-color: currentColor;
+}
+input:focus,
+textarea:focus,
+select:focus,
+[contenteditable]:not([contenteditable="false"]):focus {
+  caret-color: #000000 !important;
+}
+/* 代码栏与卡片编辑框：聚焦时给一圈轻描边，光标即使正在闪烁也能立刻看出焦点在哪。 */
+.ed-src-area:focus,
+.ed-box-area:focus,
+.ed-cmp-source:focus {
+  outline: 2px solid rgba(47, 107, 79, 0.45);
+  outline-offset: 1px;
 }
 
 @media (prefers-reduced-motion: reduce) {

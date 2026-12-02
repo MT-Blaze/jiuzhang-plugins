@@ -4,7 +4,7 @@ name = "九章题库"
 version = "4.0.1"
 api_version = "1.0"
 kind = "tool"
-description = "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考向，数据全部本机落库。"
+description = "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考点，数据全部本机落库。"
 author = "九章算子"
 license = "Apache-2.0"
 min_host_version = "1.2.1"
@@ -38,7 +38,7 @@ publish = ["region.dock", "system.open_editor"]
 [[contributes.commands]]
 id = "org.jiuzhang.action.data.bank_stats"
 title = "题库统计"
-description = "统计当前活跃题库的总题数、题型、难度、年级与考向分布；只读，不返回题目全文。"
+description = "统计当前活跃题库的总题数、题型、难度、年级与考点分布；只读，不返回题目全文。"
 returns = "{total, grades:[{id,name,count}], difficulties:[…], types:[…], chapters:[…], textbooks:[…]}"
 
 [contributes.commands.params_schema]
@@ -87,8 +87,8 @@ description = "返回条数，默认 5"
 
 [[contributes.commands]]
 id = "org.jiuzhang.action.data.bank_topics"
-title = "考向大纲"
-description = "按教材版本懒展开考向大纲：不给 parent_id 返回顶层，给了就返回该节点的下一层。"
+title = "考点大纲"
+description = "按教材版本懒展开考点大纲：不给 parent_id 返回顶层，给了就返回该节点的下一层。"
 returns = "{items:[{id, parent_id, name, layer, has_children, question_count, note_count}]}"
 
 [contributes.commands.params_schema]

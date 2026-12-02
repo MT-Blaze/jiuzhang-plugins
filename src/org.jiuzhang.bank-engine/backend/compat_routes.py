@@ -168,7 +168,7 @@ def bank_stats(plugin_id: str) -> dict[str, Any]:
 
 @router.get(
     "/api/bank/plugins/{plugin_id}/questions",
-    summary="按年级/难度/题型/考向/关键词分页取题",
+    summary="按年级/难度/题型/考点/关键词分页取题",
 )
 def bank_questions(
     plugin_id: str,
@@ -226,7 +226,7 @@ def bank_topics(
 
 @router.get(
     "/api/bank/plugins/{plugin_id}/topics/{topic_id}/notes",
-    summary="考向节点的教研笔记（方法/易错点）",
+    summary="考点节点的教研笔记（方法/易错点）",
 )
 def bank_topic_notes(plugin_id: str, topic_id: str) -> dict[str, Any]:
     _require_active(plugin_id)

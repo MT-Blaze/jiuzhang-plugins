@@ -1,9 +1,9 @@
-"""全学科考向：373 条，其中数学 309 条；由沙盒验收库原样导出。"""
+"""全学科考点：373 条，其中数学 309 条；由沙盒验收库原样导出。"""
 
 from __future__ import annotations
 
 # id / name / code / sort_order / subject_id / chapter_id / description
-EXAM_DIRECTION_ROWS: tuple[tuple[int, str, str, int, int, int | None, str | None], ...] = (
+EXAM_POINT_ROWS: tuple[tuple[int, str, str, int, int, int | None, str | None], ...] = (
     (1, '集合的判断（确定性，能否构成集合）', 'tp_kx9b03d9eb', 1, 2, 930013, None),
     (2, '元素与集合的关系（∈ / ∉ 填空）', 'tp_kx46195dfc', 2, 2, 930013, None),
     (3, '集合的表示方法（列举法/描述法选型）', 'tp_kx07d5c1b8', 3, 2, 930013, None),

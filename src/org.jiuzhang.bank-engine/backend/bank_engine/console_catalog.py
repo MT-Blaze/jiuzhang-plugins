@@ -36,7 +36,7 @@ _ENTITY = [
 
 _TEACHING = [
     {"table": "dim_knowledge_points", "name": "知识点", "desc": "折叠树第二级：双击改名、拖拽排序。", "sub": "knowledge-linkage"},
-    {"table": "dim_exam_directions", "name": "考向", "desc": "折叠树第三级：新增 / 改名 / 辅助知识点标签。", "sub": "knowledge-linkage"},
+    {"table": "dim_exam_points", "name": "考点", "desc": "折叠树第三级：新增 / 改名 / 辅助知识点标签。", "sub": "knowledge-linkage"},
     {"table": "dict_subject_thoughts", "name": "学科思想", "desc": "数形结合、分类讨论等思想标签。"},
     {"table": "dict_solution_methods", "name": "解题方法", "desc": "配方法、换元法等 method 标签。"},
     {"table": "dict_core_competencies", "name": "核心素养", "desc": "三会导向的核心素养表现。"},
@@ -65,11 +65,11 @@ CATEGORIES: list[dict[str, Any]] = [
     {
         "key": "teaching",
         "title": "教研属性字典",
-        "desc": "教研核心：知识点、考向、思想方法、核心素养，以及章节—知识点—考向的联动映射。",
+        "desc": "教研核心：知识点、考点、思想方法、核心素养，以及章节—知识点—考点的联动映射。",
         "stage": 3,
         "items": _TEACHING,
         "subs": [
-            {"key": "knowledge-linkage", "label": "知识点与考向", "mode": "linkage"},
+            {"key": "knowledge-linkage", "label": "知识点与考点", "mode": "linkage"},
             {"key": "dict_subject_thoughts", "label": "学科思想", "table": "dict_subject_thoughts"},
             {"key": "dict_solution_methods", "label": "解题方法", "table": "dict_solution_methods"},
             {"key": "dict_core_competencies", "label": "核心素养", "table": "dict_core_competencies"},

@@ -37,9 +37,9 @@
       if (!raw || typeof raw !== "object") return out;
       if (typeof raw.ai_prompt === "boolean") out.ai_prompt = raw.ai_prompt;
       if (typeof raw.autosave === "boolean") out.autosave = raw.autosave;
-      if (typeof raw.default_difficulty === "string"
-        && (raw.default_difficulty === "" || DIFFICULTY_VALUES.indexOf(raw.default_difficulty) >= 0)) {
-        out.default_difficulty = raw.default_difficulty;
+      // 字典可能比草稿晚到：先原样收下 code，等 dict_difficulties 回来再按真字典显示。
+      if (typeof raw.default_difficulty === "string") {
+        out.default_difficulty = raw.default_difficulty.trim().slice(0, 16);
       }
       return out;
     }
@@ -85,13 +85,27 @@
       follow.value = "";
       follow.textContent = "跟随识别";
       difficultyEl.appendChild(follow);
+      var saved = values.default_difficulty;
+      if (saved && DIFFICULTY_VALUES.length && DIFFICULTY_VALUES.indexOf(saved) < 0) {
+        // 字典已到而草稿里是库外 code：不显示它，回落「跟随识别」。
+        saved = "";
+        values.default_difficulty = "";
+      }
+      if (!DIFFICULTY_VALUES.length && saved) {
+        // 字典晚到：先原样显示已存的 code，绝不编一个库外名称。
+        var pending = document.createElement("option");
+        pending.value = saved;
+        pending.textContent = saved;
+        difficultyEl.appendChild(pending);
+      }
       DIFFICULTY_VALUES.forEach(function (code) {
         var option = document.createElement("option");
         option.value = code;
         option.textContent = DIFFICULTY_LABELS[code] || code;
         difficultyEl.appendChild(option);
       });
-      difficultyEl.value = values.default_difficulty;
+      difficultyEl.value = saved;
+      if (difficultyEl.value !== saved) difficultyEl.value = "";
     }
 
     /** 只由辅助栏那帧的 activatePanel 调用：画布那一帧的 DOM 没人看，不挂监听。 */
@@ -144,6 +158,8 @@
       mount: mount,
       onChange: onChange,
       presetDifficulty: presetDifficulty,
+      // 引擎难度字典回来得比 mount 晚：只重画下拉文案，不动已选值。
+      refreshDifficultyOptions: fillDifficulty,
       update: update,
       values: function () { return Object.assign({}, values); },
     };

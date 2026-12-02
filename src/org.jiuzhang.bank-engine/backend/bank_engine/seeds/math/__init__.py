@@ -1,14 +1,14 @@
-"""人教A版（2019）高中数学五册：知识点、考向与两张桥表的统一出口。
+"""人教A版（2019）高中数学五册：知识点、考点与两张桥表的统一出口。
 
 验收三条底线：
 1. 每册的教材节都必须挂上知识点，杜绝「4.1 数列的概念」这类空节；
-2. 所有叶子知识点都必须有考向，杜绝只有骨架没有考法；
+2. 所有叶子知识点都必须有考点，杜绝只有骨架没有考法；
 3. ID 与 code 按册号段隔离，五册之间以及与既有种子之间不得撞号。
 """
 
 from __future__ import annotations
 
-from ..exam_direction_seed import EXAM_DIRECTION_ROWS
+from ..exam_point_seed import EXAM_POINT_ROWS
 from ..knowledge_math import MATH_KNOWLEDGE_ROWS as BASE_MATH_KNOWLEDGE_ROWS
 from ..migrated_textbook_seed import MIGRATED_CHAPTER_ROWS
 from . import compulsory1, compulsory2, elective1, elective2, elective3
@@ -18,8 +18,8 @@ MODULES = (compulsory1, compulsory2, elective1, elective2, elective3)
 MATH_KNOWLEDGE_ROWS: tuple[tuple[object, ...], ...] = tuple(
     row for module in MODULES for row in module.KNOWLEDGE_ROWS
 )
-MATH_EXAM_ROWS: tuple[tuple[object, ...], ...] = tuple(
-    row for module in MODULES for row in module.EXAM_ROWS
+MATH_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = tuple(
+    row for module in MODULES for row in module.EXAM_POINT_ROWS
 )
 MATH_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = tuple(
     row for module in MODULES for row in module.KNOWLEDGE_EXAM_ROWS
@@ -54,7 +54,7 @@ def _validate() -> None:
         chapter_id for chapter_id, row in chapter_rows.items() if row[5] is not None
     }
     knowledge = {row[0]: row for row in (*BASE_MATH_KNOWLEDGE_ROWS, *MATH_KNOWLEDGE_ROWS)}
-    exams = {row[0]: row for row in (*EXAM_DIRECTION_ROWS, *MATH_EXAM_ROWS)}
+    exams = {row[0]: row for row in (*EXAM_POINT_ROWS, *MATH_EXAM_POINT_ROWS)}
 
     for row_id, code, name, _sort, subject_id, parent_id in MATH_KNOWLEDGE_ROWS:
         if subject_id != SUBJECT_ID:
@@ -80,37 +80,37 @@ def _validate() -> None:
 
     exam_ids: set[int] = set()
     exam_codes: set[str] = set()
-    exam_names: set[str] = {row[1] for row in EXAM_DIRECTION_ROWS if row[4] == SUBJECT_ID}
+    exam_names: set[str] = {row[1] for row in EXAM_POINT_ROWS if row[4] == SUBJECT_ID}
     exam_keys: set[tuple[int, str]] = set()
-    for direction_id, name, code, _sort, subject_id, chapter_id, _desc in MATH_EXAM_ROWS:
+    for exam_point_id, name, code, _sort, subject_id, chapter_id, _desc in MATH_EXAM_POINT_ROWS:
         if subject_id != SUBJECT_ID:
-            raise ValueError(f"数学考向学科错误：{direction_id}")
-        if direction_id in exam_ids:
-            raise ValueError(f"数学考向 ID 重复：{direction_id}")
+            raise ValueError(f"数学考点学科错误：{exam_point_id}")
+        if exam_point_id in exam_ids:
+            raise ValueError(f"数学考点 ID 重复：{exam_point_id}")
         if code in exam_codes:
-            raise ValueError(f"数学考向编码重复：{code}")
+            raise ValueError(f"数学考点编码重复：{code}")
         if name in exam_names:
-            raise ValueError(f"数学考向重名：{name}")
+            raise ValueError(f"数学考点重名：{name}")
         if chapter_id is not None and chapter_id not in sections:
-            raise ValueError(f"数学考向 {direction_id} 未挂到教材节：{chapter_id}")
+            raise ValueError(f"数学考点 {exam_point_id} 未挂到教材节：{chapter_id}")
         key = (chapter_id or 0, name)
         if key in exam_keys:
-            raise ValueError(f"同一教材节下考向重名：{chapter_id}/{name}")
-        exam_ids.add(direction_id)
+            raise ValueError(f"同一教材节下考点重名：{chapter_id}/{name}")
+        exam_ids.add(exam_point_id)
         exam_codes.add(code)
         exam_names.add(name)
         exam_keys.add(key)
 
     pairs: set[tuple[int, int]] = set()
     covered_points: set[int] = set()
-    for point_id, direction_id, _order in MATH_KNOWLEDGE_EXAM_ROWS:
+    for point_id, exam_point_id, _order in MATH_KNOWLEDGE_EXAM_ROWS:
         if point_id not in knowledge:
-            raise ValueError(f"数学知识点-考向映射挂到不存在的知识点 {point_id}")
-        if direction_id not in exams:
-            raise ValueError(f"数学知识点-考向映射挂到不存在的考向 {direction_id}")
-        pair = (point_id, direction_id)
+            raise ValueError(f"数学知识点-考点映射挂到不存在的知识点 {point_id}")
+        if exam_point_id not in exams:
+            raise ValueError(f"数学知识点-考点映射挂到不存在的考点 {exam_point_id}")
+        pair = (point_id, exam_point_id)
         if pair in pairs:
-            raise ValueError(f"数学知识点-考向映射重复：{pair}")
+            raise ValueError(f"数学知识点-考点映射重复：{pair}")
         pairs.add(pair)
         covered_points.add(point_id)
 
@@ -137,9 +137,9 @@ def _validate() -> None:
         for row in MATH_KNOWLEDGE_ROWS
         if row[0] >= 960001 and row[0] not in parent_ids
     }
-    without_direction = sorted(leaves - covered_points)
-    if without_direction:
-        raise ValueError(f"以下高中数学知识点没有考向：{without_direction[:10]}")
+    without_exam_point = sorted(leaves - covered_points)
+    if without_exam_point:
+        raise ValueError(f"以下高中数学知识点没有考点：{without_exam_point[:10]}")
 
     _validate_segments()
 
@@ -153,19 +153,19 @@ def _validate_segments() -> None:
         if min(offsets) != 0 or max(offsets) >= 1000:
             raise ValueError(f"数学知识点号段越界：{code}")
     for code, base in EXAM_BASES.items():
-        rows = [row for row in MATH_EXAM_ROWS if row[2].startswith(f"ED_MATH_{code}_")]
+        rows = [row for row in MATH_EXAM_POINT_ROWS if row[2].startswith(f"ED_MATH_{code}_")]
         if not rows:
-            raise ValueError(f"数学考向号段 {code} 为空")
+            raise ValueError(f"数学考点号段 {code} 为空")
         offsets = [row[0] - base for row in rows]
         if min(offsets) != 0 or max(offsets) >= 800:
-            raise ValueError(f"数学考向号段越界：{code}")
+            raise ValueError(f"数学考点号段越界：{code}")
 
 
 _validate()
 
 __all__ = [
     "MATH_CHAPTER_KNOWLEDGE_ROWS",
-    "MATH_EXAM_ROWS",
+    "MATH_EXAM_POINT_ROWS",
     "MATH_KNOWLEDGE_EXAM_ROWS",
     "MATH_KNOWLEDGE_ROWS",
     "MODULES",

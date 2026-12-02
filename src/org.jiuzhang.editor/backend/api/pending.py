@@ -393,7 +393,7 @@ def pending_pool_update_doc(
 ) -> dict[str, Any]:
     """请求体 ``{"patch": {"type"?: ..., "stem"?: ..., "options"?: ..., ...}}``。
 
-    只收题面四件；来源/标签/考向/配图/难度越权字段一律 400，不做静默丢弃。
+    只收题面四件；来源/标签/考点/配图/难度越权字段一律 400，不做静默丢弃。
     这条只写池内文档，不碰主库；老师随后点【合并】/【不重复】时底座再读最新值。
     """
     body = payload if isinstance(payload, dict) else {}

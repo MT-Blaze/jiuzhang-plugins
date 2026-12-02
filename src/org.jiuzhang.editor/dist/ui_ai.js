@@ -315,7 +315,7 @@
     var entry = panel.currentEntry || {};
     var question = {
       type: entry.type || parsed.type || "",
-      difficulty: entry.difficulty || "L1",
+      difficulty: entry.difficulty || "",
       stem: parsed.stem || "",
       answer: parsed.answer || "",
       solution: parsed.analysis || "",

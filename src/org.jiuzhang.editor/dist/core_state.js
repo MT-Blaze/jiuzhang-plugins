@@ -36,14 +36,16 @@
   var DRAFT_RECEIPT_KEY = "editor:v2:receipts";
   var OPTION_KEYS = "ABCDEFGH".split("");
   var COMMAND_QUESTION_ID_RE = /^q_[A-Za-z0-9_-]{1,78}$/;
-  var TOPIC_ID_RE = /^tp_(bo|ch|se|kx)[0-9a-f]{8}$/;
+  var EXAM_POINT_ID_RE = /^tp_(bo|ch|se|kx)[0-9a-f]{8}$/;
   var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
   var TYPE_LABELS = {
     single_choice: "单选题", multiple_choice: "多选题",
     fill_blank: "填空题", solution: "解答题", proof: "证明题"
   };
-  var DIFFICULTY_VALUES = ["L1", "L2", "L3", "L4"];
-  var DIFFICULTY_LABELS = { L1: "L1 基础", L2: "L2 中档", L3: "L3 难", L4: "L4 压轴" };
+  // 难度没有本地文案：codes 与 name 都只从 dict_difficulties 读。
+  // 字典回来前保持空表，界面显示占位（—）或原样 code，绝不显示库外叫法。
+  var DIFFICULTY_VALUES = [];
+  var DIFFICULTY_LABELS = {};
   var FORMATS = { latex: true, boxed: true };
   var AI_STATE_LABELS = {
     idle: "未发起", sending: "等模型回话", cleaning: "清洗中",
@@ -54,7 +56,7 @@
   // 源码在两帧之间要整段搬运（辅助栏的批量保存靠它重建题目对象）：
   // 砍到 20000 字会把长解析的尾巴悄悄切掉，题库里就少一截。
   var SOURCE_MAX = 60000;
-  var TOPIC_LIMIT = 8;
+  var EXAM_POINT_LIMIT = 8;
   var TAG_LIMIT = 32;
   // 呼吸灯：鼠标在画布某题上停够 200ms 才亮，免得一路扫过去满屏闪。
   var LAMP_DELAY_MS = 200;
@@ -100,7 +102,7 @@
     receipts: [],
     format: "latex",
     swap: false,
-    topics: { roots: null, children: {}, open: {}, loading: {} },
+    examPoints: { roots: null, children: {}, open: {}, loading: {} },
     saving: false,
     // 弹窗正在处置的那道题（查重 / 彻底删除共用）
     pending: null,
@@ -138,12 +140,12 @@
     metaSyncing: false,
     // 标准名双向联动：手改即 manual，元数据再动立刻回 auto。
     stdManual: false,
-    // 考向节点 id → 名称：模糊搜索要给人看的路径，bank.topics 只给 id 链。
-    topicNames: {},
+    // 考点节点 id → 名称：模糊搜索要给人看的路径，bank.topics 只给 id 链。
+    examPointNames: {},
     // 父节点 id → 它那一层的子节点名：查一次路径就把整层名字收下来，不重复问。
-    topicChildren: {},
+    examPointChildren: {},
     // 同一层正在飞的路：并发的路径解析共用一个请求，别把宿主问炸。
-    topicPending: {}
+    examPointPending: {}
   };
 
     return {
@@ -182,8 +184,8 @@
       SPLIT_W: SPLIT_W,
       STEM_MAX: STEM_MAX,
       TAG_LIMIT: TAG_LIMIT,
-      TOPIC_ID_RE: TOPIC_ID_RE,
-      TOPIC_LIMIT: TOPIC_LIMIT,
+      EXAM_POINT_ID_RE: EXAM_POINT_ID_RE,
+      EXAM_POINT_LIMIT: EXAM_POINT_LIMIT,
       TYPE_LABELS: TYPE_LABELS,
       TYPE_VALUES: TYPE_VALUES,
       WORKLIST_DRAFT_MS: WORKLIST_DRAFT_MS,

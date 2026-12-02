@@ -1,9 +1,9 @@
 /**
- * 知识点与考向 · 六级折叠树（2026-11-13）：版本 → 册次 → 章 → 节 → 知识点 → 考向。
+ * 知识点与考点 · 六级折叠树（2026-11-13）：版本 → 册次 → 章 → 节 → 知识点 → 考点。
  * 行尾不再挂「+」：子节点列表最下方统一一行低饱和幽灵行，点它就地长出输入框；
  * 空状态旁保留「＋ 添加」；右侧只留排序芯片与删除。
- * 版本加册次、册次加章、章加节、节加知识点、知识点加考向；考向是最底层，没有下一级。
- * 请求地址统一收在 DcLinkageAdd，考向清单在 DcLinkageDirections。
+ * 版本加册次、册次加章、章加节、节加知识点、知识点加考点；考点是最底层，没有下一级。
+ * 请求地址统一收在 DcLinkageAdd，考点清单在 DcLinkageExamPoints。
  * 整块下架：删本目录 linkage*.js / tree_add.js + linkage CSS + panels.js 的 mount 调用。
  */
 (function () {
@@ -47,7 +47,7 @@
     var T = window.DcTreeAdd;
     var G = window.DcLinkGuide;
     var wrap = el("section", "dkl-wrap");
-    wrap.setAttribute("aria-label", "知识点与考向折叠树");
+    wrap.setAttribute("aria-label", "知识点与考点折叠树");
 
     var toolbar = el("div", "dkl-toolbar");
     toolbar.appendChild(el("span", "dkl-toolbar-label", "教材版本"));
@@ -76,7 +76,7 @@
       return { url: url, ctx: ctx, reload: reload, setStatus: setStatus };
     }
 
-    // ---------- 知识点 / 考向（第四、五级，考向最底层不给 +） ----------
+    // ---------- 知识点 / 考点（第四、五级，考点最底层不给 +） ----------
     function pointNode(chapter, point, prefix, isLast, reloadPoints, reorderPoint) {
       var li = el("li", "dkl-node dkl-point");
       li.setAttribute("data-id", String(point.id));
@@ -108,11 +108,11 @@
       }));
       row.appendChild(ops);
       li.appendChild(row);
-      var dirs = window.DcLinkageDirections.mount({
+      var dirs = window.DcLinkageExamPoints.mount({
         point: point,
         prefix: G.childPrefix(prefix, isLast),
         status: setStatus,
-        onCount: function (count) { badge.textContent = count + " 个考向"; }
+        onCount: function (count) { badge.textContent = count + " 个考点"; }
       });
       li.appendChild(dirs.el);
       var fold = foldOf(dirs.el, expanded.p, point.id, nameBtn, function () {

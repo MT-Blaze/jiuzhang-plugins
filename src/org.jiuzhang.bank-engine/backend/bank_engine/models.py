@@ -172,7 +172,7 @@ class NewQuestion:
     remark: str = ""
     supplements: tuple[NewSupplement, ...] = ()
     images: tuple[NewImage, ...] = ()
-    exam_direction_ids: tuple[int, ...] = ()
+    exam_point_ids: tuple[int, ...] = ()
     knowledge_point_ids: tuple[int, ...] = ()
     exam: NewExam | None = None
 
@@ -184,7 +184,7 @@ class CreatedQuestion:
 
 
 @dataclass(frozen=True)
-class ExamDirection:
+class ExamPoint:
     id: int
     name: str
     code: str
@@ -402,7 +402,7 @@ class QuestionRecord:
     supplements: tuple[QuestionSupplement, ...] = ()
     images: tuple[QuestionImage, ...] = ()
     exams: tuple[QuestionExam, ...] = ()
-    exam_directions: tuple[ExamDirection, ...] = ()
+    exam_points: tuple[ExamPoint, ...] = ()
     knowledge_points: tuple[KnowledgePoint, ...] = ()
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from . import paths
-from .models import ExamDirection, KnowledgePoint
+from .models import ExamPoint, KnowledgePoint
 
 ASSEMBLE_CHUNK = 300
 
@@ -95,17 +95,17 @@ def dictionary_names(conn: sqlite3.Connection) -> dict[str, dict[int, str]]:
     }
 
 
-def load_exam_directions(
+def load_exam_points(
     conn: sqlite3.Connection, ids: Iterable[int]
-) -> dict[int, ExamDirection]:
+) -> dict[int, ExamPoint]:
     rows = load_rows_by_ids(
         conn,
         "SELECT id, name, code, sort_order, subject_id, chapter_id, description "
-        "FROM dim_exam_directions",
+        "FROM dim_exam_points",
         ids,
     )
     return {
-        int(row["id"]): ExamDirection(
+        int(row["id"]): ExamPoint(
             id=int(row["id"]),
             name=str(row["name"]),
             code=str(row["code"]),

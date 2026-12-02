@@ -49,7 +49,11 @@ def _diff_fields(documents: list[dict[str, Any]]) -> list[str]:
         for item in documents:
             value = item.get(key)
             if key == "topic_ids":
-                value = ",".join(sorted((item.get("taxonomy") or {}).get("topic_ids") or []))
+                source = item.get("taxonomy") or {}
+                ids = source.get("exam_point_ids")
+                if ids is None:
+                    ids = source.get("topic_ids")
+                value = ",".join(sorted(ids or []))
             elif key == "source":
                 value = str((item.get("source") or {}).get("paper_title") or "")
             elif key == "extensions":
@@ -193,15 +197,23 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
         appended.append(document["id"])
         solution = append_solution(solution, text, len(appended))
 
+    def exam_point_ids_of(document: dict[str, Any]) -> list[str]:
+        source = document.get("taxonomy") or {}
+        ids = source.get("exam_point_ids")
+        if ids is None:
+            ids = source.get("topic_ids")
+        return [item for item in (ids or []) if isinstance(item, str)]
+
     taxonomy = dict(documents[0].get("taxonomy") or {})
-    base_topics = set((documents[0].get("taxonomy") or {}).get("topic_ids") or [])
+    taxonomy.pop("topic_ids", None)
+    base_topics = set(exam_point_ids_of(documents[0]))
     topic_ids: list[str] = []
     for document in documents:
-        for item in (document.get("taxonomy") or {}).get("topic_ids") or []:
+        for item in exam_point_ids_of(document):
             if item not in topic_ids:
                 topic_ids.append(item)
     if topic_ids:
-        taxonomy["topic_ids"] = topic_ids
+        taxonomy["exam_point_ids"] = topic_ids
 
     merged = dict(documents[0])
     merged["extensions"] = merged_ext

@@ -14,8 +14,8 @@
     var OPTION_KEYS = coreState.OPTION_KEYS;
     var STEM_MAX = coreState.STEM_MAX;
     var TAG_LIMIT = coreState.TAG_LIMIT;
-    var TOPIC_ID_RE = coreState.TOPIC_ID_RE;
-    var TOPIC_LIMIT = coreState.TOPIC_LIMIT;
+    var EXAM_POINT_ID_RE = coreState.EXAM_POINT_ID_RE;
+    var EXAM_POINT_LIMIT = coreState.EXAM_POINT_LIMIT;
     var TYPE_VALUES = coreState.TYPE_VALUES;
     var defaultEntry = deps.defaultEntry;
     var defaultsOf = deps.defaultsOf;
@@ -44,6 +44,14 @@
   // ---------- 落库（辅助栏发起；命令面走同一份实现，绝不让两处各写一套） ----------
   var metaTimer = 0;
 
+  /** 难度 code 只按 dict_difficulties 校验；字典未到时先原样保留，别把 L5 改成 L1。 */
+  function difficultyCode(value) {
+    var code = String(value == null ? "" : value).trim().slice(0, 8);
+    if (!code) return DIFFICULTY_VALUES[0] || "";
+    if (!DIFFICULTY_VALUES.length || DIFFICULTY_VALUES.indexOf(code) >= 0) return code;
+    return DIFFICULTY_VALUES[0] || "";
+  }
+
   function splitTags(text) {
     var seen = [];
     String(text == null ? "" : text).split(/[，,、;；\n]/).forEach(function (raw) {
@@ -71,8 +79,11 @@
     var fallback = defaultEntry({ defaults: defaultsOf(item) });
     Object.keys(fallback).forEach(function (key) { meta[key] = fallback[key]; });
     var taxonomy = (item.question || {}).taxonomy || {};
-    meta.topic_ids = Array.isArray(taxonomy.topic_ids)
-      ? taxonomy.topic_ids.slice(0, TOPIC_LIMIT) : [];
+    // topic_ids 是旧版考点字段名，读取时兼容；写出仍用 exam_point_ids。
+    var pointIds = taxonomy.exam_point_ids;
+    if (pointIds == null) pointIds = taxonomy.topic_ids;
+    meta.exam_point_ids = Array.isArray(pointIds)
+      ? pointIds.slice(0, EXAM_POINT_LIMIT) : [];
     Object.keys(stored).forEach(function (key) { meta[key] = stored[key]; });
     if (override) Object.keys(override).forEach(function (key) { meta[key] = override[key]; });
     return meta;
@@ -104,7 +115,7 @@
       doc.answer = { kind: type === "fill_blank" ? "expression" : "text", content: value, final: value };
     }
     if (parsed.analysis) doc.solution = parsed.analysis;
-    doc.difficulty = DIFFICULTY_VALUES.indexOf(meta.difficulty) >= 0 ? meta.difficulty : "L1";
+    doc.difficulty = difficultyCode(meta.difficulty);
     if (meta.grade) doc.grade = String(meta.grade).trim().slice(0, 20);
     var tags = splitTags(meta.tags);
     if (tags.length) doc.tags = tags;
@@ -113,11 +124,11 @@
       var text = String(meta[field] == null ? "" : meta[field]).trim();
       if (text) taxonomy[field] = text.slice(0, 64);
     });
-    var topicIds = (meta.topic_ids || []).filter(function (id) { return TOPIC_ID_RE.test(String(id)); }).slice(0, TOPIC_LIMIT);
-    if (topicIds.length) taxonomy.topic_ids = topicIds;
+    var examPointIds = (meta.exam_point_ids || []).filter(function (id) { return EXAM_POINT_ID_RE.test(String(id)); }).slice(0, EXAM_POINT_LIMIT);
+    if (examPointIds.length) taxonomy.exam_point_ids = examPointIds;
     var knowledgeIds = (meta.knowledge_point_ids || []).map(function (id) {
       return String(id == null ? "" : id).trim().slice(0, 64);
-    }).filter(Boolean).slice(0, TOPIC_LIMIT);
+    }).filter(Boolean).slice(0, EXAM_POINT_LIMIT);
     if (knowledgeIds.length) taxonomy.knowledge_point_ids = knowledgeIds;
     if (Object.keys(taxonomy).length) doc.taxonomy = taxonomy;
     var source = {};
@@ -142,7 +153,7 @@
 
   /**
    * 引擎 v2 的录题文档：字段名与 35 表一一对应，旧的 extensions 不再参与。
-   * 题目号由引擎签发；这里只交“老师填了什么”，考向/知识点用字典 code。
+   * 题目号由引擎签发；这里只交“老师填了什么”，考点/知识点用字典 code。
    */
   function engineFromDoc(doc, meta) {
     var batch = panel.batchMeta || {};
@@ -151,7 +162,7 @@
     var engine = {
       type: doc.type,
       stem: doc.stem,
-      difficulty: doc.difficulty || "L1",
+      difficulty: doc.difficulty || DIFFICULTY_VALUES[0] || "",
       quality: String(meta.quality || "NORMAL"),
       subject: subject || String(batch.subject || "数学"),
       grade: grade || String(batch.grade || doc.grade || ""),
@@ -160,11 +171,11 @@
       options: doc.options || []
     };
     var taxonomy = doc.taxonomy || {};
-    if (Array.isArray(taxonomy.topic_ids) && taxonomy.topic_ids.length) {
-      engine.exam_direction_ids = taxonomy.topic_ids.slice(0, TOPIC_LIMIT);
+    if (Array.isArray(taxonomy.exam_point_ids) && taxonomy.exam_point_ids.length) {
+      engine.exam_point_ids = taxonomy.exam_point_ids.slice(0, EXAM_POINT_LIMIT);
     }
     if (Array.isArray(taxonomy.knowledge_point_ids) && taxonomy.knowledge_point_ids.length) {
-      engine.knowledge_point_ids = taxonomy.knowledge_point_ids.slice(0, TOPIC_LIMIT);
+      engine.knowledge_point_ids = taxonomy.knowledge_point_ids.slice(0, EXAM_POINT_LIMIT);
     }
     if (Array.isArray(doc.tags) && doc.tags.length) engine.tags = doc.tags;
     if (Array.isArray(doc.images) && doc.images.length) engine.images = doc.images;
@@ -239,8 +250,8 @@
     }
     var rawYear = String(meta.year == null ? "" : meta.year).trim();
     if (rawYear && !doc.source) problems.push("年份要写 1900–2100 的四位数");
-    if (doc.taxonomy && doc.taxonomy.topic_ids && doc.taxonomy.topic_ids.length > TOPIC_LIMIT) {
-      problems.push("考向最多挂 " + TOPIC_LIMIT + " 个");
+    if (doc.taxonomy && doc.taxonomy.exam_point_ids && doc.taxonomy.exam_point_ids.length > EXAM_POINT_LIMIT) {
+      problems.push("考点最多挂 " + EXAM_POINT_LIMIT + " 个");
     }
     return problems;
   }
@@ -323,7 +334,7 @@
   function queueMetaSave() {
     window.clearTimeout(metaTimer);
     metaTimer = window.setTimeout(saveMetaDraft, 250);
-    // 元数据一落草稿，琥珀灯就得重算：考向是「还没挂考向」这条未清项的唯一来源。
+    // 元数据一落草稿，琥珀灯就得重算：考点是「还没挂考点」这条未清项的唯一来源。
     // 判定与描边都在 ui_amber 那一份里，这里只喊一声。
     if (deps.repaintPanel) deps.repaintPanel();
   }

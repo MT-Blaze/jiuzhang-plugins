@@ -1,8 +1,8 @@
-"""必修一知识点与考向映射：200 条（一个考向可挂多个知识点）。"""
+"""必修一知识点与考点映射：200 条（一个考点可挂多个知识点）。"""
 
 from __future__ import annotations
 
-# knowledge_point_id / exam_direction_id
+# knowledge_point_id / exam_point_id
 ROWS: tuple[tuple[int, int], ...] = (
     (960001, 1001),
     (960001, 1002),

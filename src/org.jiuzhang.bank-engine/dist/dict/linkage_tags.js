@@ -1,6 +1,6 @@
 /**
- * 知识点与考向树 · 考向行内的辅助知识点单元格。
- * 每个考向自己拉自己的辅助标签（/linkage/directions/{id}/tags），
+ * 知识点与考点树 · 考点行内的辅助知识点单元格。
+ * 每个考点自己拉自己的辅助标签（/linkage/exam-points/{id}/tags），
  * ＋ 打开全局搜索，点添加即建关联；标签旁的 × 只解除关联，不删知识点本体。
  * 标签支持拖拽 / Alt+方向键排序，顺序落 knowledge_exam_map.sort_order。
  * 整块下架：删本文件、linkage_tree.js 的 DcLinkTags.mountCell 调用与 dkl-* CSS。
@@ -23,19 +23,19 @@
     });
   }
 
-  function tagsUrl(directionId) {
-    return "/api/bank/engine/linkage/directions/" + directionId + "/tags";
+  function tagsUrl(examPointId) {
+    return "/api/bank/engine/linkage/exam-points/" + examPointId + "/tags";
   }
 
-  /** spec: {directionId, directionName, primaryPointId, rowHost, onChange}。 */
+  /** spec: {examPointId, examPointName, primaryPointId, rowHost, onChange}。 */
   function mountCell(spec) {
     var host = el("div", "dkl-tags-cell");
     var list = el("ul", "dkl-tag-list");
-    list.setAttribute("aria-label", "「" + spec.directionName + "」的辅助知识点标签");
+    list.setAttribute("aria-label", "「" + spec.examPointName + "」的辅助知识点标签");
     var add = el("button", "dkl-tag-add", "＋");
     add.type = "button";
     add.title = "从全局搜索添加辅助知识点";
-    add.setAttribute("aria-label", "为「" + spec.directionName + "」添加辅助知识点");
+    add.setAttribute("aria-label", "为「" + spec.examPointName + "」添加辅助知识点");
     host.appendChild(list);
     host.appendChild(add);
 
@@ -73,7 +73,7 @@
     }
 
     function load() {
-      var url = tagsUrl(spec.directionId)
+      var url = tagsUrl(spec.examPointId)
         + "?exclude_point_id=" + encodeURIComponent(spec.primaryPointId);
       list.setAttribute("aria-busy", "true");
       return window.DcClient.fetchJson(url).then(function (data) {
@@ -89,7 +89,7 @@
     }
 
     function removeTag(tag, anchor) {
-      window.DcClient.writeJson(tagsUrl(spec.directionId) + "/" + tag.id, null, "DELETE")
+      window.DcClient.writeJson(tagsUrl(spec.examPointId) + "/" + tag.id, null, "DELETE")
         .then(function () {
           rows = rows.filter(function (row) { return row.id !== tag.id; });
           render();
@@ -108,7 +108,7 @@
     function addTag(point, button) {
       button.disabled = true;
       button.setAttribute("aria-busy", "true");
-      window.DcClient.writeJson(tagsUrl(spec.directionId), { point_id: point.point_id }, "POST")
+      window.DcClient.writeJson(tagsUrl(spec.examPointId), { point_id: point.point_id }, "POST")
         .then(function () {
           closePop();
           return load();
@@ -155,7 +155,7 @@
       input.type = "search";
       input.className = "dc-table-search dkl-tag-input";
       input.placeholder = "全局搜索知识点…";
-      input.setAttribute("aria-label", "搜索知识点以添加到「" + spec.directionName + "」");
+      input.setAttribute("aria-label", "搜索知识点以添加到「" + spec.examPointName + "」");
       var results = el("ul", "dkl-tag-results");
       var tools = el("div", "dkl-tag-pop-tools");
       var close = el("button", "dc-btn dkl-tag-pop-close", "关闭");
@@ -199,7 +199,7 @@
     window.DcDnd.attach(list, {
       onOrder: function (ids) {
         var payload = { point_ids: ids, exclude_point_id: Number(spec.primaryPointId) };
-        window.DcClient.writeJson(tagsUrl(spec.directionId) + "/order", payload, "PUT")
+        window.DcClient.writeJson(tagsUrl(spec.examPointId) + "/order", payload, "PUT")
           .then(function () {
             var byId = {};
             (rows || []).forEach(function (row) { byId[row.id] = row; });

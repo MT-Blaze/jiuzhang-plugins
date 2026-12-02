@@ -1,6 +1,6 @@
 """v2 兼容层的列表筛选、随机取题与导入导出。
 
-筛选只做单表/EXISTS，跨表（考向→章节→教材、字典 code→id）在 Python 层解析；
+筛选只做单表/EXISTS，跨表（考点→章节→教材、字典 code→id）在 Python 层解析；
 导入整批一个事务，任一道不过就整体回滚。
 """
 
@@ -27,29 +27,29 @@ def _like(value: str) -> str:
     return "%" + value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
-def _direction_scope(
+def _exam_point_scope(
     conn: sqlite3.Connection, *, topic: str, chapter: str, textbook: str
 ) -> list[int] | None:
-    """把考向/章节/教材名解析成考向 id 集合；都没给返回 None。"""
+    """把考点/章节/教材名解析成考点 id 集合；都没给返回 None。"""
     if not (topic or chapter or textbook):
         return None
     if topic:
         if not re.fullmatch(TOPIC_ID_RE, topic):
-            raise BankConflict("考向节点 ID 非法")
-        return compat_outline.direction_ids_under(conn, topic)
-    chapter_directions: set[int] = set()
+            raise BankConflict("考点节点 ID 非法")
+        return compat_outline.exam_point_ids_under(conn, topic)
+    chapter_exam_points: set[int] = set()
     if chapter:
         rows = conn.execute(
             "SELECT id, parent_id FROM dim_textbook_chapters WHERE name = ?", (chapter,)
         ).fetchall()
         for row in rows:
             prefix = "ch" if row[1] is None else "se"
-            chapter_directions.update(
-                compat_outline.direction_ids_under(conn, f"tp_{prefix}{int(row[0]):08d}")
+            chapter_exam_points.update(
+                compat_outline.exam_point_ids_under(conn, f"tp_{prefix}{int(row[0]):08d}")
             )
-        if not chapter_directions:
+        if not chapter_exam_points:
             return []
-    direction_sql = "SELECT id, chapter_id FROM dim_exam_directions"
+    exam_point_sql = "SELECT id, chapter_id FROM dim_exam_points"
     result: list[int] = []
     allowed_books: set[int] | None = None
     if textbook:
@@ -64,17 +64,17 @@ def _direction_scope(
         int(row[0]): int(row[1])
         for row in conn.execute("SELECT id, textbook_id FROM dim_textbook_chapters")
     }
-    for row in conn.execute(direction_sql):
-        direction_id = int(row[0])
+    for row in conn.execute(exam_point_sql):
+        exam_point_id = int(row[0])
         chapter_id = row[1]
         if chapter_id is None:
             continue
         chapter_id = int(chapter_id)
-        if chapter_directions and direction_id not in chapter_directions:
+        if chapter_exam_points and exam_point_id not in chapter_exam_points:
             continue
         if allowed_books is not None and chapters.get(chapter_id) not in allowed_books:
             continue
-        result.append(direction_id)
+        result.append(exam_point_id)
     return result
 
 
@@ -111,7 +111,7 @@ def _build_where(
             " AND e.namespace = ? AND e.ext_key = 'grade' AND e.ext_value = ?)"
         )
         params.extend([compat_ext.EXT_GRADE_KEY, grade[:20]])
-    scope = _direction_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
+    scope = _exam_point_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
     if scope is not None:
         if not scope:
             where.append("0")
@@ -119,7 +119,7 @@ def _build_where(
             marks = ",".join("?" for _ in scope)
             where.append(
                 "EXISTS (SELECT 1 FROM question_exam_map m WHERE m.question_id = q.id"
-                " AND m.exam_direction_id IN (" + marks + "))"
+                " AND m.exam_point_id IN (" + marks + "))"
             )
             params.extend(scope)
     term = _clean(search, MAX_SEARCH)
@@ -222,7 +222,7 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
         raise BankImportError(errors)
     with _session() as conn:
         known = {
-            str(row[0]) for row in conn.execute("SELECT code FROM dim_exam_directions")
+            str(row[0]) for row in conn.execute("SELECT code FROM dim_exam_points")
         }
         existing = {
             str(row[0]) for row in conn.execute("SELECT id FROM questions")
@@ -239,15 +239,18 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                 updated += 1
             taxonomy = document.get("taxonomy")
             if isinstance(taxonomy, dict):
-                wanted = [item for item in (taxonomy.get("topic_ids") or [])
-                          if isinstance(item, str)]
+                # 旧文档可能还带 topic_ids；只读兼容，清洗后统一写回 exam_point_ids。
+                raw = taxonomy.get("exam_point_ids")
+                if raw is None:
+                    raw = taxonomy.get("topic_ids")
+                wanted = [item for item in (raw or []) if isinstance(item, str)]
                 allowed = [item for item in wanted if item in known]
                 dropped += len(wanted) - len(allowed)
-                if len(allowed) != len(wanted):
+                if len(allowed) != len(wanted) or "topic_ids" in taxonomy:
                     taxonomy = {key: value for key, value in taxonomy.items()
-                                if key != "topic_ids"}
+                                if key not in ("exam_point_ids", "topic_ids")}
                     if allowed:
-                        taxonomy["topic_ids"] = allowed
+                        taxonomy["exam_point_ids"] = allowed
                     document = {**document, "taxonomy": taxonomy}
             todo.append(document)
         try:

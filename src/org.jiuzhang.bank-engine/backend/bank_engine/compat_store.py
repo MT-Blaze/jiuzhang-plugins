@@ -48,10 +48,14 @@ def _status(value: Any) -> str:
 
 def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
     taxonomy = document.get("taxonomy")
-    codes = [item for item in ((taxonomy or {}).get("topic_ids") or []) if isinstance(item, str)]
+    taxonomy = taxonomy or {}
+    raw = taxonomy.get("exam_point_ids")
+    if raw is None:
+        raw = taxonomy.get("topic_ids")
+    codes = [item for item in (raw or []) if isinstance(item, str)]
     if codes:
         row = conn.execute(
-            "SELECT subject_id FROM dim_exam_directions WHERE code = ? LIMIT 1", (codes[0],)
+            "SELECT subject_id FROM dim_exam_points WHERE code = ? LIMIT 1", (codes[0],)
         ).fetchone()
         if row is not None:
             subject = conn.execute(
@@ -63,7 +67,7 @@ def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
 
 
 def _prepare(conn: sqlite3.Connection, document: dict[str, Any]) -> Any:
-    """契约文档 → ``NewQuestion``；学科缺省按首个考向推断，再退「未分学科」。"""
+    """契约文档 → ``NewQuestion``；学科缺省按首个考点推断，再退「未分学科」。"""
     payload = dict(document)
     payload["subject_code"] = _clean(document.get("subject_code"), 32) or _subject_code(
         conn, document

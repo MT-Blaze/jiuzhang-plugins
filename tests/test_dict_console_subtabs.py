@@ -261,7 +261,7 @@ class SubTabsWiringTest(unittest.TestCase):
         for label in (
             "学科", "年级", "题型", "难度", "题目质量", "考试类型",
             "行政区划与学校", "教材与章节",
-            "知识点与考向", "学科思想", "解题方法", "核心素养",
+            "知识点与考点", "学科思想", "解题方法", "核心素养",
         ):
             self.assertIn(label, names | sub_labels)
         modes = {

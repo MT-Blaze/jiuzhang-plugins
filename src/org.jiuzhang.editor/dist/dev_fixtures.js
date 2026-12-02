@@ -34,7 +34,7 @@
       "textbook": "人教A版·必修第一册",
       "chapter": "2. 一元二次函数",
       "section": "2.1 方程与不等式",
-      "topic_ids": []
+      "exam_point_ids": []
     },
     "source": {
       "paper_title": "军令 #23 假数据卷",
@@ -110,7 +110,7 @@
       "textbook": "人教A版·必修第一册",
       "chapter": "1. 集合与常用逻辑用语",
       "section": "1.1 集合的概念",
-      "topic_ids": []
+      "exam_point_ids": []
     },
     "source": {
       "paper_title": "军令 #23 假数据卷",
@@ -183,7 +183,7 @@
       "textbook": "人教A版·必修第一册",
       "chapter": "2. 一元二次函数",
       "section": "2.2 基本不等式",
-      "topic_ids": []
+      "exam_point_ids": []
     },
     "source": {
       "paper_title": "军令 #23 假数据卷",
@@ -234,7 +234,7 @@
       "textbook": "人教A版·选择性必修第二册",
       "chapter": "4. 数列",
       "section": "4.2 等差数列",
-      "topic_ids": []
+      "exam_point_ids": []
     },
     "source": {
       "paper_title": "军令 #23 假数据卷",

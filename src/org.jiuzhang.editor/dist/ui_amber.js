@@ -3,7 +3,7 @@
  * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 800 行）
  *
  * 这盏灯只管一件事：这一题**还有未清项**，老师没弄完。
- * 三项按判据 5.2 的原话：待老师核（源码还没认全）／公式占位／缺考向。
+ * 三项按判据 5.2 的原话：待老师核（源码还没认全）／公式占位／缺考点。
  * 占位符那一项与底座 pending_pool 的入库前点名同一张名单、同一处扫描范围，
  * 插件不另立标准，也不替底座做决定——灯只报「有事」，能不能入库仍由后端判。
  *
@@ -66,7 +66,7 @@
   /**
    * 这一题还差什么：返回的是「老师看得懂的话」，空数组就是清干净了。
    * 三项与判据 5.2 列的一一对上：源码没认全＝待老师核，占位文＝公式占位，
-   * meta.topic_ids 空＝缺考向。
+   * meta.exam_point_ids 空＝缺考点。
    */
   function amberReasons(parsed, meta) {
     var body = parsed || {};
@@ -75,8 +75,8 @@
     if (errors.length) reasons.push("源码尚未认全");
     var hits = placeholderHits(body);
     if (hits.length) reasons.push("公式占位未清（" + hits.join("、") + "）");
-    var topics = (meta && Array.isArray(meta.topic_ids)) ? meta.topic_ids : [];
-    if (!topics.length) reasons.push("还没挂考向");
+    var examPoints = (meta && Array.isArray(meta.exam_point_ids)) ? meta.exam_point_ids : [];
+    if (!examPoints.length) reasons.push("还没挂考点");
     return reasons;
   }
 
@@ -141,7 +141,7 @@
   }
 
   /**
-   * 辅助栏侧的实时灯：表单、考向胶囊一有动静就算一次，
+   * 辅助栏侧的实时灯：表单、考点胶囊一有动静就算一次，
    * 并把同一份结论投给画布那一格——「左侧题卡与右侧辅助栏边缘同时亮」靠这一句成立。
    */
   function repaintPanel() {

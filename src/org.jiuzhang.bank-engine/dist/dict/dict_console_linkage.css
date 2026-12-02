@@ -1,4 +1,4 @@
-/* 知识点与考向折叠树（2026-11-12）：平铺在画布上，无卡片外框。
+/* 知识点与考点折叠树（2026-11-12）：平铺在画布上，无卡片外框。
  * 独立样式，整块下架删本文件 + HTML 引用行即可；热区 ≥44px，375px 不横溢。 */
 
 .dkl-wrap { min-width: 0; }
@@ -13,7 +13,7 @@
 .dkl-points-host { list-style: none; margin: 0; padding: 0; }
 
 /* 导线层挂在整行上，竖线高度跟行高而不是跟行首单元格：
- * 章节名换行、考向辅助标签堆高、幽灵行 / 空状态都不会再留断口。 */
+ * 章节名换行、考点辅助标签堆高、幽灵行 / 空状态都不会再留断口。 */
 .dkl-row,
 .dc-ghost-item,
 .dkl-empty,
@@ -98,7 +98,7 @@
 .dkl-row-book .dkl-name { font-size: 0.95rem; font-weight: 600; }
 .dkl-row-chapter .dkl-name { font-size: 0.92rem; font-weight: 600; }
 .dkl-row-point .dkl-name { font-size: 0.87rem; }
-.dkl-row-direction .dkl-name { font-size: 0.83rem; font-weight: 400; }
+.dkl-row-exam-point .dkl-name { font-size: 0.83rem; font-weight: 400; }
 
 /* 拖拽把手退到行尾，不再占行首、不推文字 */
 .dkl-grip {
@@ -201,19 +201,19 @@
 .dkl-toolbar-add:hover { border-color: var(--accent); background: var(--accent-soft); }
 .dkl-toolbar-add:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---------- 第三级考向行：右列辅助知识点 ---------- */
-.dkl-row-direction,
+/* ---------- 第三级考点行：右列辅助知识点 ---------- */
+.dkl-row-exam-point,
 .dkl-dir-head {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(190px, 1fr) 52px;
   align-items: center;
   gap: 6px;
 }
-.dkl-row-direction .dkl-name { width: 100%; }
-.dkl-row-direction { padding: 1px 4px; }
-.dkl-row-direction .dkl-ops { justify-content: flex-end; }
-.dkl-direction { position: relative; }
-/* 考向名与表头共用一格：guide 占位宽度一致，文字才能和「考向」表头像素对齐 */
+.dkl-row-exam-point .dkl-name { width: 100%; }
+.dkl-row-exam-point { padding: 1px 4px; }
+.dkl-row-exam-point .dkl-ops { justify-content: flex-end; }
+.dkl-exam-point { position: relative; }
+/* 考点名与表头共用一格：guide 占位宽度一致，文字才能和「考点」表头像素对齐 */
 .dkl-dir-main {
   display: flex;
   align-items: center;
@@ -270,7 +270,7 @@
 .dkl-tag-add:hover { color: var(--accent); border-color: var(--accent); }
 .dkl-tag-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
-/* 添加弹层：挂在考向行（li）上，不遮表格主体 */
+/* 添加弹层：挂在考点行（li）上，不遮表格主体 */
 .dkl-tag-pop {
   position: absolute;
   z-index: 30;
@@ -292,7 +292,7 @@
 .dkl-tag-pop-tools { display: flex; justify-content: flex-end; }
 .dkl-tag-pop-close { min-height: 44px; }
 
-/* 新增考向的内联行 */
+/* 新增考点的内联行 */
 .dkl-dir-new-row { display: flex; align-items: center; gap: 6px; padding: 1px 4px; }
 .dkl-dir-input { flex: 1 1 auto; min-width: 0; min-height: 44px; }
 
@@ -307,12 +307,12 @@
 }
 .dkl-empty-text { min-width: 0; }
 
-/* ---------- 窄屏：考向行改单列堆叠，辅助标签落到下一行 ---------- */
+/* ---------- 窄屏：考点行改单列堆叠，辅助标签落到下一行 ---------- */
 @media (max-width: 720px) {
   .dkl-tree { --dkl-col-w: 16px; }
   .dkl-dir-head { display: none; }
-  .dkl-row-direction { grid-template-columns: minmax(0, 1fr); padding: 8px 4px; }
-  .dkl-row-direction .dkl-ops { justify-content: flex-start; }
+  .dkl-row-exam-point { grid-template-columns: minmax(0, 1fr); padding: 8px 4px; }
+  .dkl-row-exam-point .dkl-ops { justify-content: flex-start; }
   .dkl-tag-pop { right: auto; left: 0; }
 }
 

@@ -32,6 +32,7 @@
     var hideSchoolMenu = deps.hideSchoolMenu;
     var hideTagMenu = deps.hideTagMenu;
     var hostCall = deps.hostCall;
+    var loadEngineMeta = deps.loadEngineMeta;
     var loadMetaDraft = deps.loadMetaDraft;
     var loadMetaHistory = deps.loadMetaHistory;
     var loadScenes = deps.loadScenes;
@@ -108,49 +109,20 @@
     var panelTypeEl = deps.dom.panelTypeEl;
 
   /** 下拉框的“选项文案”从引擎字典来：题型与难度的名字以 35 表为准。 */
-  function engineLabels(rows, fallback) {
-    var labels = {};
-    (rows || []).forEach(function (row) {
-      if (row && row.code) labels[row.code] = String(row.name || row.code);
-    });
-    Object.keys(fallback || {}).forEach(function (key) {
-      if (!labels[key]) labels[key] = fallback[key];
-    });
-    return labels;
-  }
-
-  function applyEngineMeta(meta) {
-    if (!meta || typeof meta !== "object") return;
-    panel.engineMeta = meta;
-    var typeNames = engineLabels(meta.question_types, TYPE_LABELS);
-    var typeLabels = {};
-    TYPE_VALUES.forEach(function (value) {
-      typeLabels[value] = typeNames[value] || TYPE_LABELS[value] || value;
-    });
-    fillSelect(panelTypeEl, TYPE_VALUES, typeLabels);
-    var difficultyLabels = engineLabels(meta.difficulties, DIFFICULTY_LABELS);
-    fillSelect(panelDifficultyEl, DIFFICULTY_VALUES, difficultyLabels);
-  }
-
-  function loadEngineMeta() {
-    return hostCall("bank.engine_meta", {}).then(applyEngineMeta, function () {
-      return null;   // 引擎没建成时保留本地默认文案，不挡住录题
-    });
-  }
-
   function activatePanel() {
     if (!panelRoot) return;
     panelRoot.hidden = false;
     // 录题偏好（可整块下架）：只在辅助栏这一帧挂监听、露出来。
     if (deps.mountSettings) deps.mountSettings();
     fillSelect(panelTypeEl, TYPE_VALUES, TYPE_LABELS);
-    fillSelect(panelDifficultyEl, DIFFICULTY_VALUES, DIFFICULTY_LABELS);
+    // 难度只认 dict_difficulties；字典没到之前是「—」占位，不是任何本地造的名称。
+    fillSelect(panelDifficultyEl, DIFFICULTY_VALUES, DIFFICULTY_LABELS, "—");
     bindFormChanges();
     bindFields();
     renderTags();
     renderMounted();
     wireGhostCell("tag");
-    wireGhostCell("topic");
+    wireGhostCell("examPoint");
     wireGhostCell("knowledge");
     loadEngineMeta().then(function () { refreshDicts(); renderBatchMeta(); });
     // 批次公共元数据：画布一滚动就收成矮标题；标题只认点击展开/收起，

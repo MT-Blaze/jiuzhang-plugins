@@ -44,6 +44,17 @@
     publish: publish,
   });
 
+  // 题型/难度文案的唯一真源：引擎字典一到就覆盖兜底表并重画（见 ui_engine_meta.js）。
+  var uiEngineMeta = window.JzoEditorEngineMeta.create({
+    coreState: coreState,
+    dom: dom,
+    hostCall: hostCall,
+    // fillSelect / renderAll 在本文件更靠后赋值：只交惰性入口，调用时再取。
+    fillSelect: function () { return fillSelect.apply(null, arguments); },
+    renderAll: function () { return renderAll.apply(null, arguments); },
+    refreshPreferences: function () { uiSettings.refreshDifficultyOptions(); },
+  });
+
   var coreRich = window.JzoEditorRich.create({});
   var appendBody = coreRich.appendBody, appendRich = coreRich.appendRich;
   var clampValue = coreRich.clampValue, el = coreRich.el, safeAssetUri = coreRich.safeAssetUri, imageUri = coreRich.imageUri;
@@ -228,7 +239,7 @@
     parseExamSource: parseExamSource,
     pushReceipt: pushReceipt,
     queueWorklistSave: queueWorklistSave,
-    // 元数据一落草稿就重算琥珀灯（考向是「还没挂考向」这条的唯一来源）。
+    // 元数据一落草稿就重算琥珀灯（考点是「还没挂考点」这条的唯一来源）。
     repaintPanel: uiAmber.repaintPanel,
     coreState: coreState,
   });
@@ -514,9 +525,9 @@
     parseExamSource: parseExamSource,
     publish: publish,
     splitTags: splitTags,
-    // 循环引用：toggleTopic 归更下面的 uiTopics，本块排得靠前，只能等它就位后再取。
-    toggleTopic: function () { return uiTopics.toggleTopic.apply(uiTopics, arguments); },
-    toggleKnowledge: function () { return uiTopics.toggleKnowledge.apply(uiTopics, arguments); },
+    // 循环引用：toggleExamPoint 归更下面的 uiExamPoints，本块排得靠前，只能等它就位后再取。
+    toggleExamPoint: function () { return uiExamPoints.toggleExamPoint.apply(uiExamPoints, arguments); },
+    toggleKnowledge: function () { return uiExamPoints.toggleKnowledge.apply(uiExamPoints, arguments); },
     coreState: coreState,
   });
   var applyDraftSelection = uiPanelGlue.applyDraftSelection;
@@ -649,7 +660,7 @@
     coreState: coreState,
   });
   var handleCommandExecute = coreCommands.handleCommandExecute;
-  var uiTopics = window.JzoEditorTopics.create({
+  var uiExamPoints = window.JzoEditorExamPoints.create({
     dom: dom,
     el: el,
     explainHostError: explainHostError,
@@ -701,6 +712,7 @@
     hideSchoolMenu: hideSchoolMenu,
     hideTagMenu: hideTagMenu,
     hostCall: hostCall,
+    loadEngineMeta: uiEngineMeta.load,
     doDupAction: uiApprove.doDupAction,
     inspectDup: uiApprove.inspectDup,
     loadMetaDraft: loadMetaDraft,
@@ -803,6 +815,9 @@
   // ---------- 启动 ----------
 
   bind();
+
+  // 两帧各拉一次引擎字典：画布要改 meta strip，辅助栏要改下拉文案。
+  uiEngineMeta.load();
 
   // 真机探针用的调试面：只把解析/重组结果交给 Playwright 复核，不参与业务分支。
   window.__jzoEditorV2 = window.JzoEditorProbeApi.create({

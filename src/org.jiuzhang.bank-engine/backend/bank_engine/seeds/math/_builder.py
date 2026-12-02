@@ -1,7 +1,7 @@
-"""按册生成高中数学「章 → 节 → 知识点 → 考向」与两张桥表。
+"""按册生成高中数学「章 → 节 → 知识点 → 考点」与两张桥表。
 
 每个数据册只声明教研结构，ID、code、桥表与排序全部由本模块派生：
-知识点号段由 ``knowledge_base`` 起顺序占用，考向号段由 ``exam_base`` 起顺序占用；
+知识点号段由 ``knowledge_base`` 起顺序占用，考点号段由 ``exam_base`` 起顺序占用；
 两个号段都按册隔离，越界直接报错，避免与既有种子撞号。
 """
 
@@ -24,7 +24,7 @@ class BookSpec:
 
 
 def build(spec: BookSpec) -> tuple[tuple[tuple, ...], ...]:
-    """返回知识点、考向、知识点-考向、节-知识点四张表的行。"""
+    """返回知识点、考点、知识点-考点、节-知识点四张表的行。"""
     knowledge_rows: list[tuple] = []
     exam_rows: list[tuple] = []
     knowledge_exam_rows: list[tuple[int, int, int]] = []
@@ -57,7 +57,7 @@ def build(spec: BookSpec) -> tuple[tuple[tuple, ...], ...]:
             bridge_order = 0
             for point_index, (point_name, exams) in enumerate(points, start=1):
                 if not exams:
-                    raise ValueError(f"{spec.code}/{section_title}/{point_name} 没有考向")
+                    raise ValueError(f"{spec.code}/{section_title}/{point_name} 没有考点")
                 point_id = spec.knowledge_base + kp_seq
                 knowledge_rows.append(
                     _knowledge_row(spec, kp_seq, point_name, point_index, section_point)
@@ -67,9 +67,9 @@ def build(spec: BookSpec) -> tuple[tuple[tuple, ...], ...]:
                 bridge_order += 1
 
                 for exam_name in exams:
-                    direction_id = spec.exam_base + exam_seq
+                    exam_point_id = spec.exam_base + exam_seq
                     exam_rows.append((
-                        direction_id,
+                        exam_point_id,
                         exam_name,
                         f"ED_MATH_{spec.code}_{exam_seq + 1:03d}",
                         exam_seq + 1,
@@ -77,13 +77,13 @@ def build(spec: BookSpec) -> tuple[tuple[tuple, ...], ...]:
                         chapter_id,
                         None,
                     ))
-                    knowledge_exam_rows.append((point_id, direction_id, 0))
+                    knowledge_exam_rows.append((point_id, exam_point_id, 0))
                     exam_seq += 1
 
     if kp_seq > KNOWLEDGE_CAPACITY:
         raise ValueError(f"{spec.code} 知识点超出号段容量：{kp_seq}")
     if exam_seq > EXAM_CAPACITY:
-        raise ValueError(f"{spec.code} 考向超出号段容量：{exam_seq}")
+        raise ValueError(f"{spec.code} 考点超出号段容量：{exam_seq}")
     return (
         tuple(knowledge_rows),
         tuple(exam_rows),

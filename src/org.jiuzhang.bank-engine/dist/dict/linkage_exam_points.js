@@ -1,13 +1,13 @@
 /**
- * 知识点与考向树 · 考向清单（2026-11-13 从 linkage_tree.js 拆出）：
- * 每个主知识点自己懒加载自己的考向，末位低饱和幽灵行新增、空状态带「＋ 添加」。
- * 双击考向改名、悬停删除；辅助知识点标签仍由 DcLinkTags.mountCell 负责。
- * 整块下架：删本文件、linkage_tree.js 的 DcLinkageDirections.mount 调用即可。
+ * 知识点与考点树 · 考点清单（2026-11-13 从 linkage_tree.js 拆出）：
+ * 每个主知识点自己懒加载自己的考点，末位低饱和幽灵行新增、空状态带「＋ 添加」。
+ * 双击考点改名、悬停删除；辅助知识点标签仍由 DcLinkTags.mountCell 负责。
+ * 整块下架：删本文件、linkage_tree.js 的 DcLinkageExamPoints.mount 调用即可。
  */
 (function () {
   "use strict";
 
-  var DIRECTION_URL = "/api/bank/engine/dict/dim_exam_directions";
+  var EXAM_POINT_URL = "/api/bank/engine/dict/dim_examPoints";
 
   function el(tag, className, text) {
     var node = document.createElement(tag);
@@ -32,10 +32,10 @@
     var point = spec.point;
     var prefix = spec.prefix;
     var G = window.DcLinkGuide;
-    var list = el("ul", "dkl-list dkl-children dkl-direction-list");
+    var list = el("ul", "dkl-list dkl-children dkl-exam-point-list");
     list.setAttribute("role", "group");
     list.hidden = true;
-    // 考向行里的拖拽 / Alt+方向键只服务标签，别冒泡成「拖动整个知识点」。
+    // 考点行里的拖拽 / Alt+方向键只服务标签，别冒泡成「拖动整个知识点」。
     list.addEventListener("dragstart", function (event) { event.stopPropagation(); });
     list.addEventListener("keydown", function (event) {
       if (!event.altKey) return;
@@ -58,59 +58,59 @@
       var main = el("div", "dkl-dir-main");
       headLi.appendChild(G.lines(prefix, null));
       main.appendChild(G.span(prefix, false, true));
-      main.appendChild(el("span", "dkl-dir-col", "考向"));
+      main.appendChild(el("span", "dkl-dir-col", "考点"));
       headLi.appendChild(main);
       headLi.appendChild(el("span", "dkl-dir-col", "辅助知识点"));
       headLi.appendChild(el("span", "dkl-dir-col dkl-dir-col-ops", "操作"));
       return headLi;
     }
 
-    function directionRow(dir, last) {
-      var dirLi = el("li", "dkl-node dkl-direction");
-      dirLi.setAttribute("data-direction-id", String(dir.id));
+    function examPointRow(dir, last) {
+      var dirLi = el("li", "dkl-node dkl-exam-point");
+      dirLi.setAttribute("data-exam-point-id", String(dir.id));
       dirLi.setAttribute("role", "treeitem");
-      var dirRow = el("div", "dkl-row dkl-row-direction");
+      var dirRow = el("div", "dkl-row dkl-row-exam-point");
       dirRow.appendChild(G.lines(prefix, last));
       var main = el("div", "dkl-dir-main");
       main.appendChild(G.span(prefix, last, false));
-      main.appendChild(G.nameButton(dir.name, "考向「" + dir.name + "」", function (button) {
-        window.DcRowOps.editCell({ url: DIRECTION_URL }, button, dir,
+      main.appendChild(G.nameButton(dir.name, "考点「" + dir.name + "」", function (button) {
+        window.DcRowOps.editCell({ url: EXAM_POINT_URL }, button, dir,
           { key: "name", label: "名称" });
       }));
       dirRow.appendChild(main);
       var cell = window.DcLinkTags.mountCell({
-        directionId: dir.id,
-        directionName: dir.name,
+        examPointId: dir.id,
+        examPointName: dir.name,
         primaryPointId: point.id,
         rowHost: dirLi,
         onChange: setStatus
       });
       dirRow.appendChild(cell.el);
       var dirOps = el("div", "dkl-ops");
-      dirOps.appendChild(G.opButton("删除", true, "删除考向「" + dir.name + "」", function (button) {
-        removeDirection(dir, button, dirLi);
+      dirOps.appendChild(G.opButton("删除", true, "删除考点「" + dir.name + "」", function (button) {
+        removeExamPoint(dir, button, dirLi);
       }));
       dirRow.appendChild(dirOps);
       dirLi.appendChild(dirRow);
       return dirLi;
     }
 
-    function removeDirection(dir, anchor, dirLi) {
+    function removeExamPoint(dir, anchor, dirLi) {
       window.DcDialog.open({
         title: "删除确认",
-        message: "确认删除考向「" + dir.name + "」？将同时解除它与当前知识点的关联。",
+        message: "确认删除考点「" + dir.name + "」？将同时解除它与当前知识点的关联。",
         confirmText: "删除",
         anchor: anchor,
         onConfirm: function () {
           window.DcClient.writeJson(
-            "/api/bank/engine/linkage/points/" + point.id + "/directions/" + dir.id,
+            "/api/bank/engine/linkage/points/" + point.id + "/exam-points/" + dir.id,
             null, "DELETE"
           ).then(function () {
             rows = (rows || []).filter(function (item) { return item.id !== dir.id; });
             dirLi.remove();
-            if (!rows.length) paintDirections();
+            if (!rows.length) paintExamPoints();
             else notifyCount();
-            setStatus("已删除考向「" + dir.name + "」。");
+            setStatus("已删除考点「" + dir.name + "」。");
           }).catch(function (error) {
             if (error.status === 409 && error.detail && error.detail.code === "referenced") {
               window.DcDialog.alert({
@@ -127,32 +127,32 @@
     }
 
     function add(anchor) {
-      window.DcLinkageAdd.direction({
+      window.DcLinkageAdd.examPoint({
         point: point, host: list, prefix: prefix, anchor: anchor,
         before: list.querySelector(":scope > .dc-ghost-item")
           || list.querySelector(":scope > .dkl-empty"),
         onDone: function () {
           return ensure(true).then(function () {
-            setStatus("已新增考向。");
+            setStatus("已新增考点。");
           });
         }
       });
     }
 
-    function paintDirections() {
+    function paintExamPoints() {
       list.textContent = "";
       list.appendChild(dirHead());
       if (!rows.length) {
-        list.appendChild(G.empty(prefix, "该知识点暂无考向。", {
-          label: "为「" + point.name + "」新增考向",
+        list.appendChild(G.empty(prefix, "该知识点暂无考点。", {
+          label: "为「" + point.name + "」新增考点",
           onClick: add
         }));
       } else {
         rows.forEach(function (dir) {
-          list.appendChild(directionRow(dir, false));
+          list.appendChild(examPointRow(dir, false));
         });
-        list.appendChild(G.ghost(prefix, "添加考向",
-          "为「" + point.name + "」新增考向", add));
+        list.appendChild(G.ghost(prefix, "添加考点",
+          "为「" + point.name + "」新增考点", add));
       }
       painted = true;
       notifyCount();
@@ -160,17 +160,17 @@
 
     function ensure(force) {
       if (!force && rows) {
-        paintDirections();
+        paintExamPoints();
         return Promise.resolve();
       }
       return window.DcClient.fetchJson(
-        "/api/bank/engine/linkage/points/" + point.id + "/directions"
+        "/api/bank/engine/linkage/points/" + point.id + "/exam-points"
       ).then(function (data) {
         rows = data.items || [];
-        paintDirections();
+        paintExamPoints();
       }).catch(function (error) {
         list.textContent = "";
-        list.appendChild(G.empty(prefix, "考向加载失败：" + error.message));
+        list.appendChild(G.empty(prefix, "考点加载失败：" + error.message));
       });
     }
 
@@ -186,5 +186,5 @@
     };
   }
 
-  window.DcLinkageDirections = { mount: mount };
+  window.DcLinkageExamPoints = { mount: mount };
 })();

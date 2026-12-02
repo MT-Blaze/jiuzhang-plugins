@@ -1,7 +1,7 @@
 """人教A版（2019）普通高中教科书·数学·选择性必修第二册。
 
 覆盖数列、一元函数的导数及其应用共 7 个教材节；
-知识点号段 963001+，考向号段 2801+，桥表由生成器自动派生。
+知识点号段 963001+，考点号段 2801+，桥表由生成器自动派生。
 """
 
 from __future__ import annotations
@@ -130,4 +130,4 @@ SPEC = BookSpec(
     ),
 )
 
-KNOWLEDGE_ROWS, EXAM_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)
+KNOWLEDGE_ROWS, EXAM_POINT_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)

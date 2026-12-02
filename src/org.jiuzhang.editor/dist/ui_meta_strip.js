@@ -63,7 +63,7 @@
       [
         progressText(item, index, data, total),
         TYPE_LABELS[type] || "题型待定",
-        DIFFICULTY_LABELS[difficulty] || "难度未设"
+        difficulty ? (DIFFICULTY_LABELS[difficulty] || difficulty) : "—"
       ].forEach(function (text) {
         strip.appendChild(el("span", "ed-q-meta-item", text));
       });

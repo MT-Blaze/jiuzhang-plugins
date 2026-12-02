@@ -29,7 +29,7 @@ from .models import (
     CreatedQuestion,
     Dictionaries,
     EngineStatus,
-    ExamDirection,
+    ExamPoint,
     ImportReport,
     KnowledgeNode,
     KnowledgePoint,
@@ -95,7 +95,7 @@ def status(db_path: Path | None = None) -> EngineStatus:
         return _status(conn, counts)
 
 
-def exam_directions(
+def exam_points(
     *,
     subject_id: int | None = None,
     chapter_id: int | None = None,
@@ -103,10 +103,10 @@ def exam_directions(
     limit: int = 100,
     offset: int = 0,
     db_path: Path | None = None,
-) -> tuple[tuple[ExamDirection, ...], int]:
+) -> tuple[tuple[ExamPoint, ...], int]:
     limit, offset = _bounds(limit, offset)
     with session(db_path) as conn:
-        items = dao_dimensions.list_exam_directions(
+        items = dao_dimensions.list_exam_points(
             conn,
             subject_id=subject_id,
             chapter_id=chapter_id,
@@ -114,7 +114,7 @@ def exam_directions(
             limit=limit,
             offset=offset,
         )
-        total = dao_dimensions.count_exam_directions(
+        total = dao_dimensions.count_exam_points(
             conn,
             subject_id=subject_id,
             chapter_id=chapter_id,
@@ -123,13 +123,13 @@ def exam_directions(
         return items, total
 
 
-def exam_direction(direction_id: int, *, db_path: Path | None = None) -> ExamDirection | None:
+def exam_point(exam_point_id: int, *, db_path: Path | None = None) -> ExamPoint | None:
     with session(db_path) as conn:
-        return dao_dimensions.get_exam_direction(conn, direction_id)
+        return dao_dimensions.get_exam_point(conn, exam_point_id)
 
 
-def questions_of_direction(
-    direction_id: int,
+def questions_of_exam_point(
+    exam_point_id: int,
     *,
     limit: int = DEFAULT_LIMIT,
     offset: int = 0,
@@ -137,8 +137,8 @@ def questions_of_direction(
 ) -> QuestionPage:
     limit, offset = _bounds(limit, offset)
     with session(db_path) as conn:
-        return dao_questions.questions_by_exam_direction(
-            conn, direction_id, limit=limit, offset=offset
+        return dao_questions.questions_by_exam_point(
+            conn, exam_point_id, limit=limit, offset=offset
         )
 
 
@@ -360,22 +360,22 @@ def linkage_chapter_points(
         return dao_linkage.chapter_points(conn, chapter_id)
 
 
-def linkage_point_directions(
+def linkage_point_exam_points(
     point_id: int, *, db_path: Path | None = None
-) -> tuple[ExamDirection, ...]:
+) -> tuple[ExamPoint, ...]:
     with session(db_path) as conn:
-        return dao_linkage.point_directions(conn, point_id)
+        return dao_linkage.point_exam_points(conn, point_id)
 
 
-def linkage_direction_tags(
-    direction_id: int,
+def linkage_exam_point_tags(
+    exam_point_id: int,
     *,
     exclude_point_id: int | None = None,
     db_path: Path | None = None,
 ) -> tuple[LinkedKnowledgePoint, ...]:
     with session(db_path) as conn:
-        return dao_linkage.direction_tags(
-            conn, direction_id, exclude_point_id=exclude_point_id
+        return dao_linkage.exam_point_tags(
+            conn, exam_point_id, exclude_point_id=exclude_point_id
         )
 
 
@@ -407,38 +407,38 @@ def linkage_add_point(
         )
 
 
-def linkage_add_direction(
+def linkage_add_exam_point(
     point_id: int,
     name: str,
     sort_order: int | None = None,
     *,
     db_path: Path | None = None,
-) -> ExamDirection:
+) -> ExamPoint:
     with session(db_path) as conn:
-        return dao_linkage.add_direction(
+        return dao_linkage.add_exam_point(
             conn, point_id, name, sort_order=sort_order
         )
 
 
-def linkage_delete_direction(
-    point_id: int, direction_id: int, *, db_path: Path | None = None
+def linkage_delete_exam_point(
+    point_id: int, exam_point_id: int, *, db_path: Path | None = None
 ) -> None:
     with session(db_path) as conn:
-        dao_linkage.delete_direction(conn, point_id, direction_id)
+        dao_linkage.delete_exam_point(conn, point_id, exam_point_id)
 
 
 def linkage_add_tag(
-    direction_id: int, point_id: int, *, db_path: Path | None = None
+    exam_point_id: int, point_id: int, *, db_path: Path | None = None
 ) -> LinkedKnowledgePoint:
     with session(db_path) as conn:
-        return dao_linkage.add_tag(conn, direction_id, point_id)
+        return dao_linkage.add_tag(conn, exam_point_id, point_id)
 
 
 def linkage_remove_tag(
-    direction_id: int, point_id: int, *, db_path: Path | None = None
+    exam_point_id: int, point_id: int, *, db_path: Path | None = None
 ) -> None:
     with session(db_path) as conn:
-        dao_linkage.remove_tag(conn, direction_id, point_id)
+        dao_linkage.remove_tag(conn, exam_point_id, point_id)
 
 
 __all__ = [
@@ -455,23 +455,23 @@ __all__ = [
     "create_question",
     "dictionaries",
     "ensure_ready",
-    "exam_direction",
-    "exam_directions",
+    "exam_point",
+    "exam_points",
     "knowledge_point",
     "knowledge_points",
     "knowledge_tree",
-    "linkage_add_direction",
+    "linkage_add_exam_point",
     "linkage_add_tag",
     "linkage_chapter_points",
     "linkage_chapter_tree",
-    "linkage_delete_direction",
-    "linkage_direction_tags",
-    "linkage_point_directions",
+    "linkage_delete_exam_point",
+    "linkage_exam_point_tags",
+    "linkage_point_exam_points",
     "linkage_remove_tag",
     "linkage_reorder",
     "linkage_version_tree",
     "question",
-    "questions_of_direction",
+    "questions_of_exam_point",
     "questions_of_point",
     "regions",
     "session",

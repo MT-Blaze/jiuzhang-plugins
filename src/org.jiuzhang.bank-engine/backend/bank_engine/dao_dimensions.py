@@ -1,4 +1,4 @@
-"""维度 DAO：考向、知识点树、教材与章节。每次只读一张表，树形结构在 Python 层组装。"""
+"""维度 DAO：考点、知识点树、教材与章节。每次只读一张表，树形结构在 Python 层组装。"""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import sqlite3
 from typing import Any
 
 from . import dao_base
-from .dao_questions import direction_question_counts, point_question_counts
+from .dao_questions import exam_point_question_counts, point_question_counts
 from .models import (
     Chapter,
-    ExamDirection,
+    ExamPoint,
     KnowledgeNode,
     KnowledgePoint,
     Region,
@@ -17,7 +17,7 @@ from .models import (
     TextbookVersion,
 )
 
-DIRECTION_COLUMNS = "id, name, code, sort_order, subject_id, chapter_id, description"
+EXAM_POINT_COLUMNS = "id, name, code, sort_order, subject_id, chapter_id, description"
 POINT_COLUMNS = "id, name, code, sort_order, subject_id, parent_id"
 REGION_COLUMNS = "id, name, code, level, parent_id, sort_order"
 TEXTBOOK_COLUMNS = (
@@ -31,17 +31,17 @@ def _where(clauses: list[str], params: list[Any]) -> str:
     return "" if not clauses else " WHERE " + " AND ".join(clauses)
 
 
-def _direction(row: sqlite3.Row, counts: dict[int, int]) -> ExamDirection:
-    direction_id = int(row["id"])
-    return ExamDirection(
-        id=direction_id,
+def _exam_point(row: sqlite3.Row, counts: dict[int, int]) -> ExamPoint:
+    exam_point_id = int(row["id"])
+    return ExamPoint(
+        id=exam_point_id,
         name=str(row["name"]),
         code=str(row["code"]),
         sort_order=int(row["sort_order"]),
         subject_id=int(row["subject_id"]),
         chapter_id=None if row["chapter_id"] is None else int(row["chapter_id"]),
         description=None if row["description"] is None else str(row["description"]),
-        question_count=counts.get(direction_id, 0),
+        question_count=counts.get(exam_point_id, 0),
     )
 
 
@@ -58,7 +58,7 @@ def _point(row: sqlite3.Row, counts: dict[int, int]) -> KnowledgePoint:
     )
 
 
-def count_exam_directions(
+def count_exam_points(
     conn: sqlite3.Connection,
     *,
     subject_id: int | None = None,
@@ -76,11 +76,11 @@ def count_exam_directions(
     if keyword:
         clauses.append("name LIKE ?")
         params.append("%" + keyword + "%")
-    sql = "SELECT COUNT(*) FROM dim_exam_directions" + _where(clauses, params)
+    sql = "SELECT COUNT(*) FROM dim_exam_points" + _where(clauses, params)
     return int(conn.execute(sql, params).fetchone()[0])
 
 
-def list_exam_directions(
+def list_exam_points(
     conn: sqlite3.Connection,
     *,
     subject_id: int | None = None,
@@ -88,7 +88,7 @@ def list_exam_directions(
     keyword: str | None = None,
     limit: int = 100,
     offset: int = 0,
-) -> tuple[ExamDirection, ...]:
+) -> tuple[ExamPoint, ...]:
     clauses: list[str] = []
     params: list[Any] = []
     if subject_id is not None:
@@ -101,26 +101,26 @@ def list_exam_directions(
         clauses.append("name LIKE ?")
         params.append("%" + keyword + "%")
     sql = (
-        "SELECT " + DIRECTION_COLUMNS + " FROM dim_exam_directions"
+        "SELECT " + EXAM_POINT_COLUMNS + " FROM dim_exam_points"
         + _where(clauses, params)
         + " ORDER BY subject_id, sort_order, id LIMIT ? OFFSET ?"
     )
     rows = conn.execute(sql, params + [limit, offset]).fetchall()
-    counts = direction_question_counts(conn, [int(row["id"]) for row in rows])
-    return tuple(_direction(row, counts) for row in rows)
+    counts = exam_point_question_counts(conn, [int(row["id"]) for row in rows])
+    return tuple(_exam_point(row, counts) for row in rows)
 
 
-def get_exam_direction(
-    conn: sqlite3.Connection, direction_id: int
-) -> ExamDirection | None:
+def get_exam_point(
+    conn: sqlite3.Connection, exam_point_id: int
+) -> ExamPoint | None:
     row = conn.execute(
-        "SELECT " + DIRECTION_COLUMNS + " FROM dim_exam_directions WHERE id = ?",
-        (direction_id,),
+        "SELECT " + EXAM_POINT_COLUMNS + " FROM dim_exam_points WHERE id = ?",
+        (exam_point_id,),
     ).fetchone()
     if row is None:
         return None
-    counts = direction_question_counts(conn, [direction_id])
-    return _direction(row, counts)
+    counts = exam_point_question_counts(conn, [exam_point_id])
+    return _exam_point(row, counts)
 
 
 def count_knowledge_points(
@@ -399,13 +399,13 @@ def list_chapters(
 
 
 __all__ = [
-    "count_exam_directions",
+    "count_exam_points",
     "count_knowledge_points",
-    "get_exam_direction",
+    "get_exam_point",
     "get_knowledge_point",
     "knowledge_tree",
     "list_chapters",
-    "list_exam_directions",
+    "list_exam_points",
     "list_knowledge_points",
     "list_regions",
     "list_textbook_versions",

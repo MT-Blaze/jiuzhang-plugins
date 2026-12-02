@@ -1,4 +1,4 @@
-"""人教版（2019）普通高中物理·选择性必修第三册：考向与两张桥表种子。"""
+"""人教版（2019）普通高中物理·选择性必修第三册：考点与两张桥表种子。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ SUBJECT_ID = 4
 EXAM_ID_BASE = 7501
 EXAM_CODE_PREFIX = "ED_PHYS_E3"
 
-# (教材节 chapter_id, 知识点 knowledge_point_id, 考向名称)
+# (教材节 chapter_id, 知识点 knowledge_point_id, 考点名称)
 DATA: tuple[tuple[int, int, str], ...] = (
     # 第一章 分子动理论
     (460111, 460034, "分子大小的数量级与分子模型"),
@@ -95,9 +95,9 @@ def _build() -> tuple[tuple[tuple, ...], tuple[tuple, ...], tuple[tuple, ...]]:
     knowledge_exam_rows: list[tuple[int, int, int]] = []
     chapter_points: dict[int, list[int]] = {}
     for index, (chapter_id, knowledge_id, name) in enumerate(DATA):
-        direction_id = EXAM_ID_BASE + index
+        exam_point_id = EXAM_ID_BASE + index
         exam_rows.append((
-            direction_id,
+            exam_point_id,
             name,
             f"{EXAM_CODE_PREFIX}_{index + 1:03d}",
             index + 1,
@@ -105,7 +105,7 @@ def _build() -> tuple[tuple[tuple, ...], tuple[tuple, ...], tuple[tuple, ...]]:
             chapter_id,
             None,
         ))
-        knowledge_exam_rows.append((knowledge_id, direction_id, 0))
+        knowledge_exam_rows.append((knowledge_id, exam_point_id, 0))
         points = chapter_points.setdefault(chapter_id, [])
         if knowledge_id not in points:
             points.append(knowledge_id)
@@ -117,4 +117,4 @@ def _build() -> tuple[tuple[tuple, ...], tuple[tuple, ...], tuple[tuple, ...]]:
     return tuple(exam_rows), tuple(knowledge_exam_rows), chapter_rows
 
 
-EXAM_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = _build()
+EXAM_POINT_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = _build()

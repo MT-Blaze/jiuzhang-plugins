@@ -29,7 +29,7 @@ from backend.bank_engine.seeds.math_required1 import (  # noqa: E402
 )
 
 DIRTY_TITLE = re.compile(r"^(第[一二三四五六七八九十百]+[章节]|\d+(?:\.\d+)*[ .、])")
-PLACEHOLDER = "（未细分考向）"
+PLACEHOLDER = "（未细分考点）"
 
 INSERT_STATEMENTS = (
     (
@@ -38,14 +38,14 @@ INSERT_STATEMENTS = (
         MATH_REQUIRED1_KNOWLEDGE_ROWS,
     ),
     (
-        "INSERT OR IGNORE INTO dim_exam_directions "
+        "INSERT OR IGNORE INTO dim_exam_points "
         "(id, name, code, sort_order, subject_id, chapter_id, description) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
         MATH_REQUIRED1_EXAM_ROWS,
     ),
     (
         "INSERT OR IGNORE INTO knowledge_exam_map "
-        "(knowledge_point_id, exam_direction_id) VALUES (?, ?)",
+        "(knowledge_point_id, exam_point_id) VALUES (?, ?)",
         MATH_REQUIRED1_KNOWLEDGE_EXAM_ROWS,
     ),
     (
@@ -95,30 +95,30 @@ def check(conn: sqlite3.Connection, sample_code: str) -> list[str]:
     if dirty:
         problems.append("知识点混入教材标题：" + "、".join(dirty[:5]))
 
-    directions = [
+    exam_points = [
         str(row[0]) for row in conn.execute(
-            "SELECT name FROM dim_exam_directions WHERE code LIKE 'ED_MATH_H_%'"
+            "SELECT name FROM dim_exam_points WHERE code LIKE 'ED_MATH_H_%'"
         )
     ]
-    if len(directions) != 194:
-        problems.append(f"必修一考向应为 194 条，实为 {len(directions)}")
-    if PLACEHOLDER in directions:
-        problems.append("考向字典残留“（未细分考向）”占位")
-    dirty_directions = [name for name in directions if DIRTY_TITLE.match(name)]
-    if dirty_directions:
-        problems.append("考向混入教材标题：" + "、".join(dirty_directions[:5]))
+    if len(exam_points) != 194:
+        problems.append(f"必修一考点应为 194 条，实为 {len(exam_points)}")
+    if PLACEHOLDER in exam_points:
+        problems.append("考点字典残留“（未细分考点）”占位")
+    dirty_exam_points = [name for name in exam_points if DIRTY_TITLE.match(name)]
+    if dirty_exam_points:
+        problems.append("考点混入教材标题：" + "、".join(dirty_exam_points[:5]))
 
     new_points = _ids(
         conn, "SELECT id FROM dim_knowledge_points WHERE code LIKE 'KP_MATH_H_%'"
     )
-    new_directions = _ids(
-        conn, "SELECT id FROM dim_exam_directions WHERE code LIKE 'ED_MATH_H_%'"
+    new_exam_points = _ids(
+        conn, "SELECT id FROM dim_exam_points WHERE code LIKE 'ED_MATH_H_%'"
     )
     mapped_points = _ids(
         conn, "SELECT knowledge_point_id FROM knowledge_exam_map"
     )
-    mapped_directions = _ids(
-        conn, "SELECT exam_direction_id FROM knowledge_exam_map"
+    mapped_exam_points = _ids(
+        conn, "SELECT exam_point_id FROM knowledge_exam_map"
     )
     chapter_points = _ids(
         conn, "SELECT knowledge_point_id FROM chapter_knowledge_map"
@@ -126,10 +126,10 @@ def check(conn: sqlite3.Connection, sample_code: str) -> list[str]:
 
     orphan_points = sorted(new_points - mapped_points)
     if orphan_points:
-        problems.append(f"{len(orphan_points)} 个知识点没有挂任何考向")
-    orphan_directions = sorted(new_directions - mapped_directions)
-    if orphan_directions:
-        problems.append(f"{len(orphan_directions)} 个考向没有挂任何知识点")
+        problems.append(f"{len(orphan_points)} 个知识点没有挂任何考点")
+    orphan_exam_points = sorted(new_exam_points - mapped_exam_points)
+    if orphan_exam_points:
+        problems.append(f"{len(orphan_exam_points)} 个考点没有挂任何知识点")
     unchaptered = sorted(new_points - chapter_points)
     if unchaptered:
         problems.append(f"{len(unchaptered)} 个知识点没有挂任何教材章节")
@@ -161,25 +161,25 @@ def check(conn: sqlite3.Connection, sample_code: str) -> list[str]:
     ]
     print("映射表：" + "、".join(map_tables))
     print(f"结构版本：{version}")
-    print(f"必修一知识点：{len(names)}；考向：{len(directions)}")
-    print(f"知识点-考向映射：{counts['knowledge_exam_map']}；章节-知识点映射：{counts['chapter_knowledge_map']}")
+    print(f"必修一知识点：{len(names)}；考点：{len(exam_points)}")
+    print(f"知识点-考点映射：{counts['knowledge_exam_map']}；章节-知识点映射：{counts['chapter_knowledge_map']}")
 
     print("\n分步链路（严禁连级 JOIN）：")
-    direction = conn.execute(
-        "SELECT id, name, code FROM dim_exam_directions WHERE code = ?", (sample_code,)
+    exam_point = conn.execute(
+        "SELECT id, name, code FROM dim_exam_points WHERE code = ?", (sample_code,)
     ).fetchone()
-    if direction is None:
-        problems.append(f"样例考向 {sample_code} 不存在")
+    if exam_point is None:
+        problems.append(f"样例考点 {sample_code} 不存在")
         return problems
-    print(f"  1. 考向：{direction['name']}（{direction['code']}，id={direction['id']}）")
+    print(f"  1. 考点：{exam_point['name']}（{exam_point['code']}，id={exam_point['id']}）")
     point_ids = [
         int(row[0]) for row in conn.execute(
-            "SELECT knowledge_point_id FROM knowledge_exam_map WHERE exam_direction_id = ?",
-            (direction["id"],),
+            "SELECT knowledge_point_id FROM knowledge_exam_map WHERE exam_point_id = ?",
+            (exam_point["id"],),
         )
     ]
     if not point_ids:
-        problems.append(f"样例考向 {sample_code} 没挂知识点")
+        problems.append(f"样例考点 {sample_code} 没挂知识点")
         return problems
     for point_id in point_ids:
         point = conn.execute(

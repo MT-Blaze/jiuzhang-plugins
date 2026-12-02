@@ -60,12 +60,12 @@ COLUMNS: dict[str, tuple[str, ...]] = {
     "dim_knowledge_points": (
         "id", "code", "name", "sort_order", "subject_id", "parent_id",
     ),
-    "dim_exam_directions": (
+    "dim_exam_points": (
         "id", "name", "code", "sort_order", "subject_id", "chapter_id",
         "description",
     ),
     "knowledge_exam_map": (
-        "knowledge_point_id", "exam_direction_id", "sort_order",
+        "knowledge_point_id", "exam_point_id", "sort_order",
     ),
     "chapter_knowledge_map": ("chapter_id", "knowledge_point_id", "sort_order"),
 }

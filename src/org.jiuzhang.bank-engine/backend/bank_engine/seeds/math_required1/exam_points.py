@@ -1,4 +1,4 @@
-"""必修一考向：194 条（人教A版 2019 必修第一册，由菁优网目录清洗后落库）。"""
+"""必修一考点：194 条（人教A版 2019 必修第一册，由菁优网目录清洗后落库）。"""
 
 from __future__ import annotations
 
@@ -225,6 +225,6 @@ ROWS: tuple[tuple[object, ...], ...] = (
     (1194, 'y=Asin（ωx+φ）中参数的物理意义', 'ED_MATH_H_194', 503, 2, None, None),
 )
 
-# 复用既有考向节点：求函数的单调区间(65)、对数的概念(104)、反函数(119)
+# 复用既有考点节点：求函数的单调区间(65)、对数的概念(104)、反函数(119)
 
-MATH_REQUIRED1_EXAM_ROWS = ROWS
+MATH_REQUIRED1_EXAM_POINT_ROWS = ROWS

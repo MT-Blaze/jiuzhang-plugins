@@ -37,7 +37,8 @@
     var taxonomy = question.taxonomy || {};
     return {
       type: TYPE_VALUES.indexOf(question.type) >= 0 ? question.type : "",
-      difficulty: DIFFICULTY_VALUES.indexOf(question.difficulty) >= 0 ? question.difficulty : "L1",
+      // 字典没到时不拿 L1 顶掉原题难度（L5 会被悄悄降级）；有 code 就原样保留。
+      difficulty: String(question.difficulty || "").trim() || DIFFICULTY_VALUES[0] || "",
       grade: trunc(question.grade, 20),
       tags: (question.tags || []).slice(0, TAG_LIMIT).join(","),
       paper_title: trunc(source.paper_title, 120),

@@ -481,7 +481,7 @@ def _extra_sources(provider_id: str, main: dict[str, Any],
 
 
 def merge_metadata(pool_id: str, *, resolutions: Any = None) -> dict[str, Any]:
-    """只并元数据：来源追加、标签并集、考向并集（主考向仍用主库原题的）。
+    """只并元数据：来源追加、标签并集、考点并集（主考点仍用主库原题的）。
 
     题干、选项、答案、解析、配图**一个字不动**（判据 4.4）。唯一属性（题型 / 难度）
     两侧都有且不同时，必须由老师用 ``resolutions``（``main`` / ``incoming``）二选一；
@@ -515,13 +515,13 @@ def merge_metadata(pool_id: str, *, resolutions: Any = None) -> dict[str, Any]:
         changed["tags"] = tags
 
     main_tax = dict(main.get("taxonomy") or {})
-    main_ids = [t for t in (main_tax.get("topic_ids") or []) if isinstance(t, str)]
-    incoming_ids = [t for t in ((incoming.get("taxonomy") or {}).get("topic_ids") or [])
+    main_ids = [t for t in (main_tax.get("exam_point_ids") or []) if isinstance(t, str)]
+    incoming_ids = [t for t in ((incoming.get("taxonomy") or {}).get("exam_point_ids") or [])
                     if isinstance(t, str)]
     merged_ids = list(dict.fromkeys([*main_ids, *incoming_ids]))
     if merged_ids != main_ids:
-        # 层名一律留主库原题的：主考向不许被池里这条顶掉。
-        main_tax["topic_ids"] = merged_ids
+        # 层名一律留主库原题的：主考点不许被池里这条顶掉。
+        main_tax["exam_point_ids"] = merged_ids
         patch["taxonomy"] = main_tax
         changed["taxonomy"] = main_tax
 
@@ -605,7 +605,7 @@ def add_solution(pool_id: str) -> dict[str, Any]:
 def keep_separate(pool_id: str) -> dict[str, Any]:
     """当一道独立新题写进主库：主库原题不动，闸门照走**显式动作**（判据 4.6/5.5）。
 
-    校验与审核画布入库同一套：答案、占位符、考向三项先点名，再整体过契约
+    校验与审核画布入库同一套：答案、占位符、考点三项先点名，再整体过契约
     （``questions.validate_question(contract_probe(...))``，与 ``pending.service`` 暂存时
     同一句）。**不过就不写库**，条目留在池里，把缺项原样回给老师。
     """
@@ -698,7 +698,7 @@ def _require_main(row: Any) -> dict[str, Any]:
 
 
 def _missing_required(document: dict[str, Any]) -> list[str]:
-    """入库三项先点名（答案、占位符、考向），剩下的交给契约整体校验。"""
+    """入库三项先点名（答案、占位符、考点），剩下的交给契约整体校验。"""
     missing: list[str] = []
     answer = document.get("answer")
     if answer is None or (isinstance(answer, str) and not answer.strip()):
@@ -706,8 +706,8 @@ def _missing_required(document: dict[str, Any]) -> list[str]:
     if _placeholder_hits(document):
         missing.append("占位符未清")
     taxonomy = document.get("taxonomy")
-    if not isinstance(taxonomy, dict) or not (taxonomy.get("topic_ids") or []):
-        missing.append("考向")
+    if not isinstance(taxonomy, dict) or not (taxonomy.get("exam_point_ids") or []):
+        missing.append("考点")
     return missing
 
 

@@ -24,7 +24,7 @@
     var parseExamSource = deps.parseExamSource;
     var publish = deps.publish;
     var splitTags = deps.splitTags;
-    var toggleTopic = deps.toggleTopic;
+    var toggleExamPoint = deps.toggleExamPoint;
     var toggleKnowledge = deps.toggleKnowledge;
     var imageBodyEl = deps.dom.imageBodyEl;
     var panelMetaBodyEl = deps.dom.panelMetaBodyEl;
@@ -41,7 +41,7 @@
     var panelSrcNameEl = deps.dom.panelSrcNameEl;
     var panelStdNameEl = deps.dom.panelStdNameEl;
     var panelGhostTagMenuEl = deps.dom.panelGhostTagMenuEl;
-    var panelGhostTopicMenuEl = deps.dom.panelGhostTopicMenuEl;
+    var panelGhostExamPointMenuEl = deps.dom.panelGhostExamPointMenuEl;
     var panelGhostKnowledgeMenuEl = deps.dom.panelGhostKnowledgeMenuEl;
     var panelKnowledgeListEl = deps.dom.panelKnowledgeListEl;
     var panelMetaFoldEl = deps.dom.panelMetaFoldEl;
@@ -56,24 +56,39 @@
     var renderBodyEl = deps.dom.renderBodyEl;
     var sourceBodyEl = deps.dom.sourceBodyEl;
 
-  // ---------- 幽灵胶囊（军令 #29 / #30）：标签与考向共用一套 ----------
+  // ---------- 幽灵胶囊（军令 #29 / #30）：标签与考点共用一套 ----------
   // 空壳、候选、高亮与已经挂上的胶囊都在 dist/ui_capsule.js 里；
   // 这里只把元素、宿主通道与要回写的地方交进去。
+  /** 当前学科名 → dict_subjects.id：考点/知识点候选必须按当前学科收口。 */
+  function currentSubjectId() {
+    var name = panelMetaSubjectEl ? String(panelMetaSubjectEl.value || "").trim() : "";
+    if (!name) return 0;
+    var rows = (panel.engineMeta && panel.engineMeta.subjects) || [];
+    for (var index = 0; index < rows.length; index += 1) {
+      var row = rows[index] || {};
+      if (String(row.name || "") === name || String(row.code || "") === name) {
+        return Number(row.id) || 0;
+      }
+    }
+    return 0;
+  }
+
   var capsule = window.JzoEditorCapsule.create({
     el: el,
     hostCall: hostCall,
+    subjectId: currentSubjectId,
     tagList: panelTagListEl,
     mountedList: panelMountedEl,
     knowledgeList: panelKnowledgeListEl,
     tagMenu: panelGhostTagMenuEl,
-    topicMenu: panelGhostTopicMenuEl,
+    examPointMenu: panelGhostExamPointMenuEl,
     knowledgeMenu: panelGhostKnowledgeMenuEl,
     tagsValue: function () { return panelTagsEl ? panelTagsEl.value : ""; },
     entry: function () { return panel.currentEntry || {}; },
-    topicStore: panel,
+    examPointStore: panel,
     scene: function () { return panelMetaSceneEl ? String(panelMetaSceneEl.value || "") : ""; },
     commitTags: function (tags) { commitTags(tags); },
-    toggleTopic: function (topic) { toggleTopic(topic); },
+    toggleExamPoint: function (topic) { toggleExamPoint(topic); },
     toggleKnowledge: function (point) { toggleKnowledge(point); },
     splitTags: splitTags,
     delay: GHOST_DELAY_MS
@@ -81,7 +96,7 @@
 
   function renderTags() { capsule.renderTags(); }
 
-  /** 挂载区一处重画：考向串与知识点串同属「已挂载」，分开画只会漂移。 */
+  /** 挂载区一处重画：考点串与知识点串同属「已挂载」，分开画只会漂移。 */
   function renderMounted() { capsule.renderMounted(); capsule.renderKnowledge(); }
 
   function wireGhostCell(kind) { capsule.wireCell(kind); }

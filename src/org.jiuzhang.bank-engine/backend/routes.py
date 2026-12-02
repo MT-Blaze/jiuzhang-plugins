@@ -1,9 +1,9 @@
-"""题库引擎 v2 的 Host API：录题下拉框的真实字典、考向 / 知识点检索与录题落库。
+"""题库引擎 v2 的 Host API：录题下拉框的真实字典、考点 / 知识点检索与录题落库。
 
 插件在沙箱里碰不到 ``.v2.db``；这里把 35 张表的能力收成四条口子：
 
 - 读字典（学科 / 年级 / 题型 / 难度 / 质量）与考试类型清单；
-- 按关键字查考向、知识点，返回给幽灵胶囊直接上屏；
+- 按关键字查考点、知识点，返回给幽灵胶囊直接上屏；
 - 录题：校验表单 → 签发 ``q_`` → 主表与从表分步写入，写失败整题回滚。
 
 所有读接口开放（本机只读口径与旧题库一致），写接口必须带一次性令牌。
@@ -108,14 +108,14 @@ def engine_textbooks(
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/exam-directions", summary="考向检索：关键字模糊查，按大纲顺序")
-def engine_exam_directions(
+@router.get("/api/bank/engine/exam-points", summary="考点检索：关键字模糊查，按大纲顺序")
+def engine_exam_points(
     q: str = Query(default="", max_length=100),
     subject_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    items, total = service.exam_directions(
+    items, total = service.exam_points(
         subject_id=subject_id,
         keyword=q.strip() or None,
         limit=limit,
@@ -126,7 +126,7 @@ def engine_exam_directions(
         "items": [
             {
                 "id": item.code,
-                "direction_id": item.id,
+                "exam_point_id": item.id,
                 "name": item.name,
                 "code": item.code,
                 "chapter_id": item.chapter_id,
@@ -292,7 +292,7 @@ def engine_dict_delete(table: str, row_id: int) -> dict[str, Any]:
     return {"deleted": True, "id": row_id}
 
 
-# ---- 四栏联动（阶段三）：章节树 → 章节知识点 → 考向 → 辅助标签 ----
+# ---- 四栏联动（阶段三）：章节树 → 章节知识点 → 考点 → 辅助标签 ----
 # 读接口开放；写接口（新增 / 删除 / 排序 / 挂标签）必须带一次性令牌。
 # 整块下架：删本段路由 + dao_linkage / migrate_v7 + 前端 linkage 模块即可。
 
@@ -328,19 +328,19 @@ def engine_linkage_chapter_points(chapter_id: int) -> dict[str, Any]:
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/linkage/points/{point_id}/directions", summary="知识点考向清单")
-def engine_linkage_point_directions(point_id: int) -> dict[str, Any]:
-    items = _guard(lambda: service.linkage_point_directions(point_id))
+@router.get("/api/bank/engine/linkage/points/{point_id}/exam-points", summary="知识点考点清单")
+def engine_linkage_point_exam_points(point_id: int) -> dict[str, Any]:
+    items = _guard(lambda: service.linkage_point_exam_points(point_id))
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/linkage/directions/{direction_id}/tags", summary="考向辅助知识点标签：只出辅助标签并排除当前主知识点")
-def engine_linkage_direction_tags(
-    direction_id: int,
+@router.get("/api/bank/engine/linkage/exam-points/{exam_point_id}/tags", summary="考点辅助知识点标签：只出辅助标签并排除当前主知识点")
+def engine_linkage_exam_point_tags(
+    exam_point_id: int,
     exclude_point_id: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
-    items = _guard(lambda: service.linkage_direction_tags(
-        direction_id, exclude_point_id=exclude_point_id
+    items = _guard(lambda: service.linkage_exam_point_tags(
+        exam_point_id, exclude_point_id=exclude_point_id
     ))
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
@@ -359,12 +359,12 @@ def engine_linkage_chapter_points_order(
 
 
 @router.put(
-    "/api/bank/engine/linkage/directions/{direction_id}/tags/order",
-    summary="考向内辅助标签拖拽排序：提交完整清单，sort_order 落库",
+    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/order",
+    summary="考点内辅助标签拖拽排序：提交完整清单，sort_order 落库",
     dependencies=[Depends(require_write_token)],
 )
-def engine_linkage_direction_tags_order(
-    direction_id: int, payload: dict[str, Any] = Body(...)
+def engine_linkage_exam_point_tags_order(
+    exam_point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
     ids = _guard(lambda: _id_list(payload, "point_ids"))
     exclude = payload.get("exclude_point_id")
@@ -374,7 +374,7 @@ def engine_linkage_direction_tags_order(
             detail={"code": "bad_request", "message": "exclude_point_id 必须是整数"},
         )
     _guard(lambda: service.linkage_reorder(
-        "direction_tags", direction_id, ids, exclude_point_id=exclude
+        "exam_point_tags", exam_point_id, ids, exclude_point_id=exclude
     ))
     return {"saved": True, "count": len(ids)}
 
@@ -415,17 +415,17 @@ def engine_linkage_add_point(
 
 
 @router.post(
-    "/api/bank/engine/linkage/points/{point_id}/directions",
-    summary="新增考向并挂到当前知识点：学科继承知识点",
+    "/api/bank/engine/linkage/points/{point_id}/exam-points",
+    summary="新增考点并挂到当前知识点：学科继承知识点",
     dependencies=[Depends(require_write_token)],
 )
-def engine_linkage_add_direction(
+def engine_linkage_add_exam_point(
     point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
     name = payload.get("name")
     if not isinstance(name, str):
         raise HTTPException(
-            status_code=400, detail={"code": "bad_request", "message": "缺少考向名称（name 字段）"}
+            status_code=400, detail={"code": "bad_request", "message": "缺少考点名称（name 字段）"}
         )
     sort_order = payload.get("sort_order")
     if sort_order is not None and (
@@ -436,43 +436,43 @@ def engine_linkage_add_direction(
             detail={"code": "bad_request", "message": "sort_order 必须是整数"},
         )
     return asdict(_guard(
-        lambda: service.linkage_add_direction(point_id, name, sort_order=sort_order)
+        lambda: service.linkage_add_exam_point(point_id, name, sort_order=sort_order)
     ))
 
 
 @router.delete(
-    "/api/bank/engine/linkage/points/{point_id}/directions/{direction_id}",
-    summary="删除考向：排除当前关联后仍被引用即 409 防呆",
+    "/api/bank/engine/linkage/points/{point_id}/exam-points/{exam_point_id}",
+    summary="删除考点：排除当前关联后仍被引用即 409 防呆",
     dependencies=[Depends(require_write_token)],
 )
-def engine_linkage_delete_direction(point_id: int, direction_id: int) -> dict[str, Any]:
-    _guard(lambda: service.linkage_delete_direction(point_id, direction_id))
-    return {"deleted": True, "id": direction_id}
+def engine_linkage_delete_exam_point(point_id: int, exam_point_id: int) -> dict[str, Any]:
+    _guard(lambda: service.linkage_delete_exam_point(point_id, exam_point_id))
+    return {"deleted": True, "id": exam_point_id}
 
 
 @router.post(
-    "/api/bank/engine/linkage/directions/{direction_id}/tags",
-    summary="全局搜索知识点挂为考向辅助标签：排到末尾",
+    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
+    summary="全局搜索知识点挂为考点辅助标签：排到末尾",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_add_tag(
-    direction_id: int, payload: dict[str, Any] = Body(...)
+    exam_point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
     point_id = payload.get("point_id")
     if not isinstance(point_id, int) or isinstance(point_id, bool):
         raise HTTPException(
             status_code=400, detail={"code": "bad_request", "message": "缺少整数 point_id"}
         )
-    return asdict(_guard(lambda: service.linkage_add_tag(direction_id, point_id)))
+    return asdict(_guard(lambda: service.linkage_add_tag(exam_point_id, point_id)))
 
 
 @router.delete(
-    "/api/bank/engine/linkage/directions/{direction_id}/tags/{point_id}",
+    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/{point_id}",
     summary="移除辅助标签：只解除关联，不删知识点本体",
     dependencies=[Depends(require_write_token)],
 )
-def engine_linkage_remove_tag(direction_id: int, point_id: int) -> dict[str, Any]:
-    _guard(lambda: service.linkage_remove_tag(direction_id, point_id))
+def engine_linkage_remove_tag(exam_point_id: int, point_id: int) -> dict[str, Any]:
+    _guard(lambda: service.linkage_remove_tag(exam_point_id, point_id))
     return {"deleted": True, "id": point_id}
 
 

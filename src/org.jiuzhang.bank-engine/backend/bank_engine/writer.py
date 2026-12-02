@@ -113,20 +113,20 @@ def _validate(conn: sqlite3.Connection, question: NewQuestion, *,
     if problems:
         raise EntryRejected(problems)
 
-    direction_ids = list(dict.fromkeys(question.exam_direction_ids))
-    if direction_ids:
-        placeholders = ",".join("?" for _ in direction_ids)
+    exam_point_ids = list(dict.fromkeys(question.exam_point_ids))
+    if exam_point_ids:
+        placeholders = ",".join("?" for _ in exam_point_ids)
         rows = conn.execute(
-            "SELECT id, subject_id FROM dim_exam_directions WHERE id IN (" + placeholders + ")",
-            direction_ids,
+            "SELECT id, subject_id FROM dim_exam_points WHERE id IN (" + placeholders + ")",
+            exam_point_ids,
         ).fetchall()
         found = {int(row["id"]): int(row["subject_id"]) for row in rows}
-        missing = [key for key in direction_ids if key not in found]
+        missing = [key for key in exam_point_ids if key not in found]
         if missing:
-            raise EntryRejected("考向不存在：" + "、".join(str(key) for key in missing))
+            raise EntryRejected("考点不存在：" + "、".join(str(key) for key in missing))
         wrong = [str(key) for key, subject in found.items() if subject != question.subject_id]
         if wrong:
-            raise EntryRejected("考向与学科不匹配：" + "、".join(wrong))
+            raise EntryRejected("考点与学科不匹配：" + "、".join(wrong))
 
     point_ids = list(dict.fromkeys(question.knowledge_point_ids))
     if point_ids:
@@ -222,10 +222,10 @@ def _insert_text_tables(conn: sqlite3.Connection, question_id: str, question: Ne
 
 
 def _insert_maps(conn: sqlite3.Connection, question_id: str, question: NewQuestion) -> None:
-    for direction_id in dict.fromkeys(question.exam_direction_ids):
+    for exam_point_id in dict.fromkeys(question.exam_point_ids):
         conn.execute(
-            "INSERT INTO question_exam_map (question_id, exam_direction_id) VALUES (?, ?)",
-            (question_id, direction_id),
+            "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
+            (question_id, exam_point_id),
         )
     for point_id in dict.fromkeys(question.knowledge_point_ids):
         conn.execute(

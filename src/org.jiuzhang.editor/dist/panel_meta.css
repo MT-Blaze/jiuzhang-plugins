@@ -386,6 +386,9 @@
   font-size: 11.5px;
   border: 1px solid var(--line-strong);
   color: var(--ink-soft);
+  /* 无论辅助栏多窄，「● 待审核」「· 有改动」都必须一行站住，不许被挤断。 */
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .ep-badge[data-status="stored"] {

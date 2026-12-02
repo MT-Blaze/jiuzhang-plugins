@@ -6,7 +6,7 @@
 - 可回滚：整段单事务，失败 ROLLBACK；另提供 rollback 显式降回 v6（测试与救灾用）。
 
 回填口径：桥表原本没有顺序信息，按主键序（分组列 + 成员列）给每个分组
-回填 0..n-1——章节内知识点按知识点 id、考向内辅助标签按知识点 id，
+回填 0..n-1——章节内知识点按知识点 id、考点内辅助标签按知识点 id，
 与种子大纲的递增编号一致，老师看到的初始顺序稳定且可解释。
 不变量自检：回填后逐组核对 0..n-1 连续无重复，不满足即回滚。
 """
@@ -19,12 +19,22 @@ from pathlib import Path
 # (表名, 分组列, 成员列)：全部白名单常量，SQL 只拼这里，绝不拼用户输入。
 ORDERED_MAPS: tuple[tuple[str, str, str], ...] = (
     ("chapter_knowledge_map", "chapter_id", "knowledge_point_id"),
-    ("knowledge_exam_map", "exam_direction_id", "knowledge_point_id"),
+    ("knowledge_exam_map", "exam_point_id", "knowledge_point_id"),
 )
 
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {str(row[1]) for row in conn.execute("PRAGMA table_info(" + table + ")")}
+
+
+def _group_column(conn: sqlite3.Connection, table: str, group_col: str) -> str:
+    """v16 起考点外键改名为 exam_point_id；老库回填时仍按旧列名走。"""
+    columns = _columns(conn, table)
+    if group_col in columns:
+        return group_col
+    alias = ("exam_point_id" if group_col == "exam_direction_id"
+             else "exam_direction_id")
+    return alias if alias in columns else group_col
 
 
 def backup_pre_v7(conn: sqlite3.Connection) -> Path | None:
@@ -48,6 +58,7 @@ def backup_pre_v7(conn: sqlite3.Connection) -> Path | None:
 def backfill_sort_order(conn: sqlite3.Connection) -> None:
     """按主键序给每个分组回填 0..n-1；新建库灌种后与迁移共用这一份口径。"""
     for table, group_col, member_col in ORDERED_MAPS:
+        group_col = _group_column(conn, table, group_col)
         rows = conn.execute(
             "SELECT " + group_col + ", " + member_col + " FROM " + table
             + " ORDER BY " + group_col + ", " + member_col
@@ -71,6 +82,7 @@ def verify_sort_order(conn: sqlite3.Connection) -> None:
     from .builder import EngineBuildError
 
     for table, group_col, _ in ORDERED_MAPS:
+        group_col = _group_column(conn, table, group_col)
         rows = conn.execute(
             "SELECT " + group_col + ", COUNT(*), MIN(sort_order), MAX(sort_order), "
             "COUNT(DISTINCT sort_order) FROM " + table + " GROUP BY " + group_col

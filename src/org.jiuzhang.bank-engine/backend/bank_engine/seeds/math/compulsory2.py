@@ -1,7 +1,7 @@
 """人教A版（2019）普通高中教科书·数学·必修第二册。
 
-覆盖第六至第十章共 20 个教材节，按「章 → 节 → 主知识点 → 考向」组织；
-知识点号段 961001+，考向号段 1201+，桥表由生成器自动派生。
+覆盖第六至第十章共 20 个教材节，按「章 → 节 → 主知识点 → 考点」组织；
+知识点号段 961001+，考点号段 1201+，桥表由生成器自动派生。
 """
 
 from __future__ import annotations
@@ -292,4 +292,4 @@ SPEC = BookSpec(
     ),
 )
 
-KNOWLEDGE_ROWS, EXAM_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)
+KNOWLEDGE_ROWS, EXAM_POINT_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)

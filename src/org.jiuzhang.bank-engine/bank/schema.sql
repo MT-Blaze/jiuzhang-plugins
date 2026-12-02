@@ -204,32 +204,32 @@ CREATE TABLE dim_knowledge_points (
 -- 唯一性按学科隔离：不同学科允许出现同名知识点
 CREATE UNIQUE INDEX ux_dim_knowledge_points_sibling_name
     ON dim_knowledge_points (subject_id, COALESCE(parent_id, 0), name);
--- [功能注释] 考向字典：存讲义标题与组卷抓手，一个考向可跨多个知识点
+-- [功能注释] 考点字典：存讲义标题与组卷抓手，一个考点可跨多个知识点
 -- 年级不落冗余外键：通过 chapter_id → 教材章节 → 教材版本继承年级
-CREATE TABLE dim_exam_directions (
+CREATE TABLE dim_exam_points (
     id          INTEGER PRIMARY KEY,
-    -- [字段注释] 考向名称，展示给用户看的业务词汇，同一学科内唯一
+    -- [字段注释] 考点名称，展示给用户看的业务词汇，同一学科内唯一
     name        TEXT NOT NULL,
-    -- [字段注释] 考向编码，系统底层唯一标识，不随名称更改，全局唯一
+    -- [字段注释] 考点编码，系统底层唯一标识，不随名称更改，全局唯一
     code        TEXT NOT NULL UNIQUE,
     -- [字段注释] 排序序号，用于讲义与组卷列表的展示顺序，数值越小越靠前
     sort_order  INTEGER NOT NULL DEFAULT 0,
     subject_id  INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
-    -- [字段注释] 考向所属教材节次，精确锚定考向在教材中的位置，可为空
+    -- [字段注释] 考点所属教材节次，精确锚定考点在教材中的位置，可为空
     chapter_id  INTEGER REFERENCES dim_textbook_chapters(id) ON DELETE RESTRICT,
-    -- [字段注释] 考向说明，用于前端展示讲义标题与考查边界，可为空
+    -- [字段注释] 考点说明，用于前端展示讲义标题与考查边界，可为空
     description TEXT,
     UNIQUE (subject_id, name)
 );
--- [功能注释] 知识点与考向关联表：一个考向可串联多个知识点，二者多对多
+-- [功能注释] 知识点与考点关联表：一个考点可串联多个知识点，二者多对多
 CREATE TABLE knowledge_exam_map (
     knowledge_point_id INTEGER NOT NULL
                        REFERENCES dim_knowledge_points(id) ON DELETE RESTRICT,
-    exam_direction_id  INTEGER NOT NULL
-                       REFERENCES dim_exam_directions(id) ON DELETE RESTRICT,
-    -- [字段注释] 考向内辅助知识点标签的展示顺序，同一考向内 0..n-1，数值越小越靠前
+    exam_point_id  INTEGER NOT NULL
+                       REFERENCES dim_exam_points(id) ON DELETE RESTRICT,
+    -- [字段注释] 考点内辅助知识点标签的展示顺序，同一考点内 0..n-1，数值越小越靠前
     sort_order         INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (knowledge_point_id, exam_direction_id)
+    PRIMARY KEY (knowledge_point_id, exam_point_id)
 ) WITHOUT ROWID;
 -- [功能注释] 章节与知识点关联表：教材物理目录不写入知识点树，二者经此桥表多对多
 CREATE TABLE chapter_knowledge_map (
@@ -426,12 +426,12 @@ CREATE TABLE question_statistics (
     -- [字段注释] 被题目来源引用的次数，由触发器在来源关系增删时自动加减
     reference_count INTEGER NOT NULL DEFAULT 0
 );
--- [功能注释] 题目与考向关联表：题目直接挂靠考向，支撑按考向一键组卷与生成讲义
+-- [功能注释] 题目与考点关联表：题目直接挂靠考点，支撑按考点一键组卷与生成讲义
 CREATE TABLE question_exam_map (
     question_id       TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
-    exam_direction_id INTEGER NOT NULL
-                      REFERENCES dim_exam_directions(id) ON DELETE RESTRICT,
-    PRIMARY KEY (question_id, exam_direction_id)
+    exam_point_id INTEGER NOT NULL
+                      REFERENCES dim_exam_points(id) ON DELETE RESTRICT,
+    PRIMARY KEY (question_id, exam_point_id)
 ) WITHOUT ROWID;
 -- [功能注释] 题目与知识点关联表：题目直接绑定底层概念，支撑概念级检索与统计
 CREATE TABLE question_knowledge_map (
@@ -551,10 +551,10 @@ CREATE INDEX ix_dim_knowledge_points_subject
     ON dim_knowledge_points (subject_id);
 CREATE INDEX ix_dim_knowledge_points_parent
     ON dim_knowledge_points (parent_id);
-CREATE INDEX ix_dim_exam_directions_subject
-    ON dim_exam_directions (subject_id);
-CREATE INDEX ix_dim_exam_directions_chapter
-    ON dim_exam_directions (chapter_id);
+CREATE INDEX ix_dim_exam_points_subject
+    ON dim_exam_points (subject_id);
+CREATE INDEX ix_dim_exam_points_chapter
+    ON dim_exam_points (chapter_id);
 CREATE INDEX ix_dict_subject_thoughts_subject
     ON dict_subject_thoughts (subject_id);
 CREATE INDEX ix_dict_subject_thoughts_stage
@@ -583,12 +583,12 @@ CREATE INDEX ix_question_images_option ON question_images (option_id);
 CREATE INDEX ix_question_answers_question ON question_answers (question_id);
 CREATE INDEX ix_question_solutions_question ON question_solutions (question_id);
 CREATE INDEX ix_question_supplements_question ON question_supplements (question_id);
-CREATE INDEX ix_knowledge_exam_map_exam_direction
-    ON knowledge_exam_map (exam_direction_id);
+CREATE INDEX ix_knowledge_exam_map_exam_point
+    ON knowledge_exam_map (exam_point_id);
 CREATE INDEX ix_chapter_knowledge_map_knowledge_point
     ON chapter_knowledge_map (knowledge_point_id);
-CREATE INDEX ix_question_exam_map_exam_direction
-    ON question_exam_map (exam_direction_id);
+CREATE INDEX ix_question_exam_map_exam_point
+    ON question_exam_map (exam_point_id);
 CREATE INDEX ix_question_knowledge_map_knowledge_point
     ON question_knowledge_map (knowledge_point_id);
 CREATE INDEX ix_question_exams_exam ON question_exams (exam_id);
@@ -675,6 +675,6 @@ CREATE TABLE bank_meta (
     value TEXT NOT NULL
 );
 
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;
 
 COMMIT;

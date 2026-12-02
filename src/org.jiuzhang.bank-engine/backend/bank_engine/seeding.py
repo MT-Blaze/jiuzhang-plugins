@@ -27,18 +27,18 @@ from .seeds.exam_seed import (
     EXAM_SCHOOL_ROWS,
     EXAM_TYPE_ROWS,
 )
-from .seeds.exam_direction_seed import EXAM_DIRECTION_ROWS
+from .seeds.exam_point_seed import EXAM_POINT_ROWS
 from .seeds.knowledge_seed import KNOWLEDGE_POINT_ROWS
 from .seeds.math import (
     MATH_CHAPTER_KNOWLEDGE_ROWS,
-    MATH_EXAM_ROWS,
+    MATH_EXAM_POINT_ROWS,
     MATH_KNOWLEDGE_EXAM_ROWS,
     MATH_KNOWLEDGE_ROWS,
 )
 from .seeds.migrated_textbook_seed import MIGRATED_CHAPTER_ROWS
 from .seeds.physics import (
     PHYSICS_CHAPTER_KNOWLEDGE_ROWS,
-    PHYSICS_EXAM_ROWS,
+    PHYSICS_EXAM_POINT_ROWS,
     PHYSICS_KNOWLEDGE_EXAM_ROWS,
 )
 from .seeds.region_seed import REGION_ROWS
@@ -69,8 +69,8 @@ EXPECTED_COUNTS: dict[str, int] = {
     "dim_textbooks": len(ALL_BOOK_ROWS),
     "dim_textbook_chapters": 3519,
     "dim_knowledge_points": len(KNOWLEDGE_POINT_ROWS) + len(MATH_KNOWLEDGE_ROWS),
-    "dim_exam_directions": len(EXAM_DIRECTION_ROWS) + len(MATH_EXAM_ROWS)
-    + len(PHYSICS_EXAM_ROWS),
+    "dim_exam_points": len(EXAM_POINT_ROWS) + len(MATH_EXAM_POINT_ROWS)
+    + len(PHYSICS_EXAM_POINT_ROWS),
     "knowledge_exam_map": len(MATH_KNOWLEDGE_EXAM_ROWS)
     + len(PHYSICS_KNOWLEDGE_EXAM_ROWS),
     "chapter_knowledge_map": len(MATH_CHAPTER_KNOWLEDGE_ROWS)
@@ -95,10 +95,10 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
     chapters = tuple(CHAPTER_ROWS) + tuple(MIGRATED_CHAPTER_ROWS)
     knowledge = tuple(KNOWLEDGE_POINT_ROWS) + tuple(MATH_KNOWLEDGE_ROWS)
     schools = tuple((*row, regions.match_region_id(row[4])) for row in SCHOOL_ROWS)
-    directions = (
-        tuple(EXAM_DIRECTION_ROWS)
-        + tuple(MATH_EXAM_ROWS)
-        + tuple(PHYSICS_EXAM_ROWS)
+    exam_points = (
+        tuple(EXAM_POINT_ROWS)
+        + tuple(MATH_EXAM_POINT_ROWS)
+        + tuple(PHYSICS_EXAM_POINT_ROWS)
     )
     statements: list[tuple[str, tuple[tuple[Any, ...], ...]]] = [
         (
@@ -185,14 +185,14 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
                 knowledge,
             ),
             (
-                "INSERT INTO dim_exam_directions "
+                "INSERT INTO dim_exam_points "
                 "(id, name, code, sort_order, subject_id, chapter_id, description) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                directions,
+                exam_points,
             ),
             (
                 "INSERT INTO knowledge_exam_map "
-                "(knowledge_point_id, exam_direction_id, sort_order) "
+                "(knowledge_point_id, exam_point_id, sort_order) "
                 "VALUES (?, ?, ?)",
                 tuple(MATH_KNOWLEDGE_EXAM_ROWS) + tuple(PHYSICS_KNOWLEDGE_EXAM_ROWS),
             ),

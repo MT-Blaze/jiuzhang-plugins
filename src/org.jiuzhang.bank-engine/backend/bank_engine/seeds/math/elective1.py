@@ -1,7 +1,7 @@
 """人教A版（2019）普通高中教科书·数学·选择性必修第一册。
 
 覆盖空间向量与立体几何、直线和圆的方程、圆锥曲线的方程共 12 个教材节；
-知识点号段 962001+，考向号段 2001+，桥表由生成器自动派生。
+知识点号段 962001+，考点号段 2001+，桥表由生成器自动派生。
 """
 
 from __future__ import annotations
@@ -187,4 +187,4 @@ SPEC = BookSpec(
     ),
 )
 
-KNOWLEDGE_ROWS, EXAM_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)
+KNOWLEDGE_ROWS, EXAM_POINT_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)

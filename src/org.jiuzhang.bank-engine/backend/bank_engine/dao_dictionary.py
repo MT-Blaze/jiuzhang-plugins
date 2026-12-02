@@ -1,7 +1,7 @@
 """字典 DAO：学科 / 年级 / 题型 / 难度 / 质量五张 dict 表，每次只读一张表。
 
 录入表单只交名字或编码，落库前必须在这里解析成整数外键；解析不了的词
-不回写数据库，由服务层换成老师看得懂的错误。考向与知识点按编码批量取 id，
+不回写数据库，由服务层换成老师看得懂的错误。考点与知识点按编码批量取 id，
 同样只走单表 ``IN`` 查询。
 """
 
@@ -160,7 +160,7 @@ def resolve_quality(dictionaries: Dictionaries, value: str) -> Quality | None:
     return _find(dictionaries.qualities, str(value or "NORMAL"), "code")
 
 
-def direction_ids_by_codes(
+def exam_point_ids_by_codes(
     conn: sqlite3.Connection, codes: Iterable[str]
 ) -> tuple[tuple[int, ...], tuple[str, ...]]:
     wanted = list(dict.fromkeys(code for code in codes if code))
@@ -170,7 +170,7 @@ def direction_ids_by_codes(
     for part in dao_base.chunks(wanted):
         clause, params = dao_base.in_sql("code", part)
         for row in conn.execute(
-            "SELECT code, id FROM dim_exam_directions WHERE " + clause, params
+            "SELECT code, id FROM dim_exam_points WHERE " + clause, params
         ):
             found[str(row["code"])] = int(row["id"])
     missing = tuple(code for code in wanted if code not in found)
@@ -196,7 +196,7 @@ def knowledge_ids_by_codes(
 
 __all__ = [
     "EDITOR_TYPE_CODES",
-    "direction_ids_by_codes",
+    "exam_point_ids_by_codes",
     "knowledge_ids_by_codes",
     "load_dictionaries",
     "resolve_difficulty",

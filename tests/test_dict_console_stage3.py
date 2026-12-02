@@ -4,8 +4,8 @@
 1. 迁移正反向：新建即 v7 且桥表带 sort_order；rollback 降回 v6 丢列，
    再次 build_engine 原地升回 v7，``.pre-v7.bak`` 落盘、行数不变、逐组 0..n-1；
 2. 章节树：单表读出 + Python 组装层级，未知教材换 ConsoleLookupError；
-3. 关联读：章节知识点 / 知识点考向 / 考向辅助标签都按桥表 sort_order 出参；
-4. 关联写：新增考向继承学科、挂标签排末尾、重复冲突、移除只解关联；
+3. 关联读：章节知识点 / 知识点考点 / 考点辅助标签都按桥表 sort_order 出参；
+4. 关联写：新增考点继承学科、挂标签排末尾、重复冲突、移除只解关联；
 5. 拖拽排序：完整清单落库真持久化，集合不一致 / 非整数一律 ValueError；
 6. 删除防呆：排除当前知识点关联后仍被引用抛 ReferencedError（API 换 409），
    联动写路由全部带一次性令牌，红线（行数 / innerHTML / f-string SQL）不破。
@@ -46,7 +46,7 @@ from backend.bank_engine import (  # noqa: E402
 from backend.bank_engine.models import (  # noqa: E402
     Chapter,
     ChapterNode,
-    ExamDirection,
+    ExamPoint,
     LinkedKnowledgePoint,
     ReferenceHit,
 )
@@ -73,8 +73,8 @@ class MigrationTest(unittest.TestCase):
         with service.session(self.db_path) as conn:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
-    def test_fresh_build_is_v15_with_versions(self) -> None:
-        self.assertEqual(self._version(), 15)
+    def test_fresh_build_is_v16_with_versions(self) -> None:
+        self.assertEqual(self._version(), 16)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -114,7 +114,7 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("version_id", self._columns("dim_textbooks"))
         report = builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.assertFalse(report.created)
-        self.assertEqual(self._version(), 15)
+        self.assertEqual(self._version(), 16)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -228,26 +228,26 @@ class LinkageServiceTest(unittest.TestCase):
                 "SELECT textbook_id FROM dim_textbook_chapters WHERE id = ?",
                 (cls.chapter_id,),
             ).fetchone()[0])
-            cls.direction_id = int(conn.execute(
-                "SELECT exam_direction_id FROM knowledge_exam_map "
-                "GROUP BY exam_direction_id HAVING COUNT(*) >= 2 "
-                "ORDER BY exam_direction_id LIMIT 1"
+            cls.exam_point_id = int(conn.execute(
+                "SELECT exam_point_id FROM knowledge_exam_map "
+                "GROUP BY exam_point_id HAVING COUNT(*) >= 2 "
+                "ORDER BY exam_point_id LIMIT 1"
             ).fetchone()[0])
             cls.point_id = int(conn.execute(
                 "SELECT knowledge_point_id FROM knowledge_exam_map "
-                "WHERE exam_direction_id = ? AND sort_order = 0",
-                (cls.direction_id,),
+                "WHERE exam_point_id = ? AND sort_order = 0",
+                (cls.exam_point_id,),
             ).fetchone()[0])
             cls.secondary_point_id = int(conn.execute(
                 "SELECT knowledge_point_id FROM knowledge_exam_map "
-                "WHERE exam_direction_id = ? AND sort_order > 0 ORDER BY sort_order LIMIT 1",
-                (cls.direction_id,),
+                "WHERE exam_point_id = ? AND sort_order > 0 ORDER BY sort_order LIMIT 1",
+                (cls.exam_point_id,),
             ).fetchone()[0])
             cls.other_point_id = int(conn.execute(
                 "SELECT id FROM dim_knowledge_points WHERE id NOT IN "
-                "(SELECT knowledge_point_id FROM knowledge_exam_map WHERE exam_direction_id = ?) "
+                "(SELECT knowledge_point_id FROM knowledge_exam_map WHERE exam_point_id = ?) "
                 "ORDER BY id LIMIT 1",
-                (cls.direction_id,),
+                (cls.exam_point_id,),
             ).fetchone()[0])
             cls.empty_chapter_id = int(conn.execute(
                 "SELECT id FROM dim_textbook_chapters WHERE id NOT IN "
@@ -263,22 +263,22 @@ class LinkageServiceTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def _new_direction(self) -> ExamDirection:
-        name = "联动测试考向_" + uuid.uuid4().hex[:8]
-        direction = service.linkage_add_direction(self.point_id, name, db_path=self.db_path)
-        self.addCleanup(self._purge_direction, direction.id)
-        return direction
+    def _new_exam_point(self) -> ExamPoint:
+        name = "联动测试考点_" + uuid.uuid4().hex[:8]
+        exam_point = service.linkage_add_exam_point(self.point_id, name, db_path=self.db_path)
+        self.addCleanup(self._purge_exam_point, exam_point.id)
+        return exam_point
 
-    def _purge_direction(self, direction_id: int) -> None:
+    def _purge_exam_point(self, exam_point_id: int) -> None:
         try:
-            tags = service.linkage_direction_tags(direction_id, db_path=self.db_path)
+            tags = service.linkage_exam_point_tags(exam_point_id, db_path=self.db_path)
         except dao_console.ConsoleLookupError:
             return
         for tag in tags:
             if tag.id != self.point_id:
-                service.linkage_remove_tag(direction_id, tag.id, db_path=self.db_path)
+                service.linkage_remove_tag(exam_point_id, tag.id, db_path=self.db_path)
         try:
-            service.linkage_delete_direction(self.point_id, direction_id, db_path=self.db_path)
+            service.linkage_delete_exam_point(self.point_id, exam_point_id, db_path=self.db_path)
         except (dao_console.ConsoleLookupError, dao_console.ReferencedError):
             pass
 
@@ -338,28 +338,28 @@ class LinkageServiceTest(unittest.TestCase):
         self.assertTrue(all(isinstance(item, LinkedKnowledgePoint) for item in items))
         self.assertEqual([item.sort_order for item in items], list(range(len(items))))
 
-    def test_point_directions_and_tags(self) -> None:
-        directions = service.linkage_point_directions(self.point_id, db_path=self.db_path)
-        self.assertGreater(len(directions), 0)
-        self.assertTrue(all(isinstance(item, ExamDirection) for item in directions))
-        keys = [(item.sort_order, item.id) for item in directions]
+    def test_point_exam_points_and_tags(self) -> None:
+        exam_points = service.linkage_point_exam_points(self.point_id, db_path=self.db_path)
+        self.assertGreater(len(exam_points), 0)
+        self.assertTrue(all(isinstance(item, ExamPoint) for item in exam_points))
+        keys = [(item.sort_order, item.id) for item in exam_points]
         self.assertEqual(keys, sorted(keys))
-        self.assertIn(self.direction_id, [item.id for item in directions])
-        tags = service.linkage_direction_tags(self.direction_id, db_path=self.db_path)
+        self.assertIn(self.exam_point_id, [item.id for item in exam_points])
+        tags = service.linkage_exam_point_tags(self.exam_point_id, db_path=self.db_path)
         self.assertEqual([tag.id for tag in tags], [self.secondary_point_id])
         self.assertEqual([tag.sort_order for tag in tags], [1])
-        # 换到辅助知识点视角看同一考向：自己必须被排除，主关联也不出现。
-        own = service.linkage_direction_tags(
-            self.direction_id, exclude_point_id=self.secondary_point_id, db_path=self.db_path)
+        # 换到辅助知识点视角看同一考点：自己必须被排除，主关联也不出现。
+        own = service.linkage_exam_point_tags(
+            self.exam_point_id, exclude_point_id=self.secondary_point_id, db_path=self.db_path)
         self.assertEqual(own, ())
 
     def test_unknown_ids_raise_lookup(self) -> None:
         with self.assertRaises(dao_console.ConsoleLookupError):
             service.linkage_chapter_points(999999, db_path=self.db_path)
         with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_point_directions(999999, db_path=self.db_path)
+            service.linkage_point_exam_points(999999, db_path=self.db_path)
         with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_direction_tags(999999, db_path=self.db_path)
+            service.linkage_exam_point_tags(999999, db_path=self.db_path)
 
     # ---- 拖拽排序：真持久化（每次调用新开连接，重读仍在即落库） ----
 
@@ -376,14 +376,14 @@ class LinkageServiceTest(unittest.TestCase):
         self.assertEqual([item.sort_order for item in again], list(range(len(ids))))
 
     def test_reorder_tags_persists(self) -> None:
-        ids = [tag.id for tag in service.linkage_direction_tags(
-            self.direction_id, db_path=self.db_path)]
+        ids = [tag.id for tag in service.linkage_exam_point_tags(
+            self.exam_point_id, db_path=self.db_path)]
         reversed_ids = list(reversed(ids))
-        service.linkage_reorder("direction_tags", self.direction_id, reversed_ids,
+        service.linkage_reorder("exam_point_tags", self.exam_point_id, reversed_ids,
                                 db_path=self.db_path)
-        self.addCleanup(service.linkage_reorder, "direction_tags", self.direction_id, ids,
+        self.addCleanup(service.linkage_reorder, "exam_point_tags", self.exam_point_id, ids,
                         db_path=self.db_path)
-        again = service.linkage_direction_tags(self.direction_id, db_path=self.db_path)
+        again = service.linkage_exam_point_tags(self.exam_point_id, db_path=self.db_path)
         self.assertEqual([tag.id for tag in again], reversed_ids)
 
     def test_reorder_rejects_mismatched_or_non_integer(self) -> None:
@@ -404,39 +404,39 @@ class LinkageServiceTest(unittest.TestCase):
             self.chapter_id, db_path=self.db_path)]
         self.assertEqual(again, ids)
 
-    # ---- 考向 CRUD 与删除防呆 ----
+    # ---- 考点 CRUD 与删除防呆 ----
 
-    def test_add_direction_inherits_subject_and_links_point(self) -> None:
-        direction = self._new_direction()
+    def test_add_exam_point_inherits_subject_and_links_point(self) -> None:
+        exam_point = self._new_exam_point()
         point = service.knowledge_point(self.point_id, db_path=self.db_path)
-        self.assertEqual(direction.subject_id, point.subject_id)
-        self.assertTrue(direction.code.startswith("tp_u"))
-        self.assertIn(direction.id, [item.id for item in service.linkage_point_directions(
+        self.assertEqual(exam_point.subject_id, point.subject_id)
+        self.assertTrue(exam_point.code.startswith("tp_u"))
+        self.assertIn(exam_point.id, [item.id for item in service.linkage_point_exam_points(
             self.point_id, db_path=self.db_path)])
-        tags = service.linkage_direction_tags(direction.id, db_path=self.db_path)
+        tags = service.linkage_exam_point_tags(exam_point.id, db_path=self.db_path)
         self.assertEqual(tags, ())
 
-    def test_add_direction_empty_name_rejected(self) -> None:
+    def test_add_exam_point_empty_name_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            service.linkage_add_direction(self.point_id, "   ", db_path=self.db_path)
+            service.linkage_add_exam_point(self.point_id, "   ", db_path=self.db_path)
 
-    def test_add_direction_honours_explicit_sort_order(self) -> None:
-        name = "联动排序考向_" + uuid.uuid4().hex[:8]
-        direction = service.linkage_add_direction(
+    def test_add_exam_point_honours_explicit_sort_order(self) -> None:
+        name = "联动排序考点_" + uuid.uuid4().hex[:8]
+        exam_point = service.linkage_add_exam_point(
             self.empty_point_id, name, sort_order=0, db_path=self.db_path
         )
-        self.addCleanup(self._purge_direction, direction.id)
-        self.assertEqual(direction.sort_order, 0)
-        items = service.linkage_point_directions(self.empty_point_id, db_path=self.db_path)
-        self.assertEqual([item.id for item in items], [direction.id])
+        self.addCleanup(self._purge_exam_point, exam_point.id)
+        self.assertEqual(exam_point.sort_order, 0)
+        items = service.linkage_point_exam_points(self.empty_point_id, db_path=self.db_path)
+        self.assertEqual([item.id for item in items], [exam_point.id])
         with self.assertRaises(ValueError):
-            service.linkage_add_direction(
-                self.point_id, "负排序考向_" + uuid.uuid4().hex[:8],
+            service.linkage_add_exam_point(
+                self.point_id, "负排序考点_" + uuid.uuid4().hex[:8],
                 sort_order=-1, db_path=self.db_path,
             )
         with self.assertRaises(ValueError):
-            service.linkage_add_direction(
-                self.point_id, "布尔排序考向_" + uuid.uuid4().hex[:8],
+            service.linkage_add_exam_point(
+                self.point_id, "布尔排序考点_" + uuid.uuid4().hex[:8],
                 sort_order=True, db_path=self.db_path,
             )
 
@@ -543,67 +543,67 @@ class LinkageServiceTest(unittest.TestCase):
             conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
             conn.commit()
 
-    def test_delete_direction_blocked_while_other_point_references(self) -> None:
-        direction = self._new_direction()
-        service.linkage_add_tag(direction.id, self.other_point_id, db_path=self.db_path)
+    def test_delete_exam_point_blocked_while_other_point_references(self) -> None:
+        exam_point = self._new_exam_point()
+        service.linkage_add_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
         with self.assertRaises(dao_console.ReferencedError) as ctx:
-            service.linkage_delete_direction(self.point_id, direction.id, db_path=self.db_path)
+            service.linkage_delete_exam_point(self.point_id, exam_point.id, db_path=self.db_path)
         self.assertIn("knowledge_exam_map", {hit.table for hit in ctx.exception.hits})
-        tags = service.linkage_direction_tags(direction.id, db_path=self.db_path)
+        tags = service.linkage_exam_point_tags(exam_point.id, db_path=self.db_path)
         self.assertEqual([tag.id for tag in tags], [self.other_point_id])
-        service.linkage_remove_tag(direction.id, self.other_point_id, db_path=self.db_path)
-        service.linkage_delete_direction(self.point_id, direction.id, db_path=self.db_path)
+        service.linkage_remove_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
+        service.linkage_delete_exam_point(self.point_id, exam_point.id, db_path=self.db_path)
         with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_direction_tags(direction.id, db_path=self.db_path)
+            service.linkage_exam_point_tags(exam_point.id, db_path=self.db_path)
 
-    def test_delete_direction_requires_existing_link(self) -> None:
-        direction = self._new_direction()
+    def test_delete_exam_point_requires_existing_link(self) -> None:
+        exam_point = self._new_exam_point()
         with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_delete_direction(self.other_point_id, direction.id,
+            service.linkage_delete_exam_point(self.other_point_id, exam_point.id,
                                              db_path=self.db_path)
 
     # ---- 辅助标签 ----
 
     def test_add_tag_appends_and_duplicate_conflicts(self) -> None:
-        direction = self._new_direction()
-        tag = service.linkage_add_tag(direction.id, self.other_point_id, db_path=self.db_path)
+        exam_point = self._new_exam_point()
+        tag = service.linkage_add_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
         self.assertEqual(tag.sort_order, 1)
         with self.assertRaises(dao_console.ConflictError):
-            service.linkage_add_tag(direction.id, self.other_point_id, db_path=self.db_path)
-        tags = service.linkage_direction_tags(direction.id, db_path=self.db_path)
+            service.linkage_add_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
+        tags = service.linkage_exam_point_tags(exam_point.id, db_path=self.db_path)
         self.assertEqual([item.id for item in tags], [self.other_point_id])
 
     def test_remove_tag_only_unlinks(self) -> None:
-        direction = self._new_direction()
-        service.linkage_add_tag(direction.id, self.other_point_id, db_path=self.db_path)
-        service.linkage_remove_tag(direction.id, self.other_point_id, db_path=self.db_path)
-        tags = service.linkage_direction_tags(direction.id, db_path=self.db_path)
+        exam_point = self._new_exam_point()
+        service.linkage_add_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
+        service.linkage_remove_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
+        tags = service.linkage_exam_point_tags(exam_point.id, db_path=self.db_path)
         self.assertEqual([item.id for item in tags], [])
         still = service.knowledge_point(self.other_point_id, db_path=self.db_path)
         self.assertEqual(still.id, self.other_point_id)
         with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_remove_tag(direction.id, self.other_point_id, db_path=self.db_path)
+            service.linkage_remove_tag(exam_point.id, self.other_point_id, db_path=self.db_path)
 
     # ---- 双击改名走阶段二规格驱动通道，联动读即时反映 ----
 
-    def test_rename_point_and_direction_via_console_spec(self) -> None:
+    def test_rename_point_and_exam_point_via_console_spec(self) -> None:
         point = service.console_row("dim_knowledge_points", self.secondary_point_id,
                                     db_path=self.db_path)
         service.console_update("dim_knowledge_points", self.secondary_point_id,
                                {"name": "联动改名测试知识点"}, db_path=self.db_path)
         self.addCleanup(service.console_update, "dim_knowledge_points", self.secondary_point_id,
                         {"name": point.name}, db_path=self.db_path)
-        tags = service.linkage_direction_tags(self.direction_id, db_path=self.db_path)
+        tags = service.linkage_exam_point_tags(self.exam_point_id, db_path=self.db_path)
         self.assertEqual(tags[0].name, "联动改名测试知识点")
-        direction = service.console_row("dim_exam_directions", self.direction_id,
+        exam_point = service.console_row("dim_exam_points", self.exam_point_id,
                                         db_path=self.db_path)
-        service.console_update("dim_exam_directions", self.direction_id,
-                               {"name": "联动改名测试考向"}, db_path=self.db_path)
-        self.addCleanup(service.console_update, "dim_exam_directions", self.direction_id,
-                        {"name": direction.name}, db_path=self.db_path)
-        renamed = [item for item in service.linkage_point_directions(
-            self.point_id, db_path=self.db_path) if item.id == self.direction_id]
-        self.assertEqual(renamed[0].name, "联动改名测试考向")
+        service.console_update("dim_exam_points", self.exam_point_id,
+                               {"name": "联动改名测试考点"}, db_path=self.db_path)
+        self.addCleanup(service.console_update, "dim_exam_points", self.exam_point_id,
+                        {"name": exam_point.name}, db_path=self.db_path)
+        renamed = [item for item in service.linkage_point_exam_points(
+            self.point_id, db_path=self.db_path) if item.id == self.exam_point_id]
+        self.assertEqual(renamed[0].name, "联动改名测试考点")
 
 
 class LinkageRouteTest(unittest.TestCase):
@@ -632,15 +632,15 @@ class LinkageRouteTest(unittest.TestCase):
         spy.assert_called_once_with(4, stage="初中", subject_id=2)
         self.assertEqual(body, {"items": [], "total": 0})
 
-    def test_guard_maps_referenced_to_409_on_direction_delete(self) -> None:
+    def test_guard_maps_referenced_to_409_on_exam_point_delete(self) -> None:
         from backend import routes as bank_engine
 
-        hit = ReferenceHit(table="knowledge_exam_map", label="知识点考向关联",
-                           column="exam_direction_id", count=1)
-        with mock.patch.object(bank_engine.service, "linkage_delete_direction",
+        hit = ReferenceHit(table="knowledge_exam_map", label="知识点考点关联",
+                           column="exam_point_id", count=1)
+        with mock.patch.object(bank_engine.service, "linkage_delete_exam_point",
                                side_effect=dao_console.ReferencedError((hit,))):
             with self.assertRaises(HTTPException) as ctx:
-                bank_engine.engine_linkage_delete_direction(1, 2)
+                bank_engine.engine_linkage_delete_exam_point(1, 2)
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertEqual(ctx.exception.detail["code"], "referenced")
         self.assertEqual(ctx.exception.detail["message"], "已被引用，无法删除")
@@ -654,21 +654,21 @@ class LinkageRouteTest(unittest.TestCase):
         with mock.patch.object(bank_engine.service, "linkage_reorder",
                                side_effect=ValueError("排序清单与现有条目不一致")):
             with self.assertRaises(HTTPException) as ctx2:
-                bank_engine.engine_linkage_direction_tags_order(2, {"point_ids": [1, 2]})
+                bank_engine.engine_linkage_exam_point_tags_order(2, {"point_ids": [1, 2]})
         self.assertEqual(ctx2.exception.status_code, 400)
 
     def test_write_payload_validation(self) -> None:
         from backend import routes as bank_engine
 
         with self.assertRaises(HTTPException) as ctx:
-            bank_engine.engine_linkage_add_direction(1, {})
+            bank_engine.engine_linkage_add_exam_point(1, {})
         self.assertEqual(ctx.exception.status_code, 400)
         for payload in (
             {"name": "x", "sort_order": True},
             {"name": "x", "sort_order": "1"},
         ):
             with self.assertRaises(HTTPException) as ctx2:
-                bank_engine.engine_linkage_add_direction(1, payload)
+                bank_engine.engine_linkage_add_exam_point(1, payload)
             self.assertEqual(ctx2.exception.status_code, 400)
         for payload in (
             {}, {"name": 3}, {"name": "x", "code": 3},
@@ -697,12 +697,12 @@ class LinkageRouteTest(unittest.TestCase):
         for path in (
             "/api/bank/engine/linkage/chapter-tree",
             "/api/bank/engine/linkage/chapters/{chapter_id}/points",
-            "/api/bank/engine/linkage/points/{point_id}/directions",
-            "/api/bank/engine/linkage/directions/{direction_id}/tags",
+            "/api/bank/engine/linkage/points/{point_id}/exam-points",
+            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
             "/api/bank/engine/linkage/chapters/{chapter_id}/points/order",
-            "/api/bank/engine/linkage/directions/{direction_id}/tags/order",
-            "/api/bank/engine/linkage/points/{point_id}/directions/{direction_id}",
-            "/api/bank/engine/linkage/directions/{direction_id}/tags/{point_id}",
+            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/order",
+            "/api/bank/engine/linkage/points/{point_id}/exam-points/{exam_point_id}",
+            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/{point_id}",
         ):
             self.assertIn(path, paths)
 
@@ -751,15 +751,15 @@ class LinkageRedLineTest(unittest.TestCase):
         html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
         for name in (
             "tree_add", "linkage_dnd", "linkage_tags", "linkage_guide",
-            "linkage_tree", "linkage", "linkage_add", "linkage_directions",
+            "linkage_tree", "linkage", "linkage_add", "linkage_exam_points",
         ):
             self.assertIn("/bank-console/assets/" + name + ".js", html)
         self.assertIn("dict_console_linkage.css", html)
         catalog = (PLUGIN_ROOT / "backend" / "bank_engine" / "console_catalog.py").read_text(
             encoding="utf-8")
-        # 知识点与考向不再各自挂 linkage 标记，统一收进 knowledge-linkage 这张联动子页签
+        # 知识点与考点不再各自挂 linkage 标记，统一收进 knowledge-linkage 这张联动子页签
         self.assertIn(
-            '"key": "knowledge-linkage", "label": "知识点与考向", "mode": "linkage"', catalog)
+            '"key": "knowledge-linkage", "label": "知识点与考点", "mode": "linkage"', catalog)
         self.assertEqual(catalog.count('"sub": "knowledge-linkage"'), 2)
 
     def test_ghost_row_is_the_only_inline_add_entry(self) -> None:
@@ -769,21 +769,21 @@ class LinkageRedLineTest(unittest.TestCase):
         add = (CONSOLE_DIR / "linkage_add.js").read_text(encoding="utf-8")
         tree_add = (CONSOLE_DIR / "tree_add.js").read_text(encoding="utf-8")
         guide = (CONSOLE_DIR / "linkage_guide.js").read_text(encoding="utf-8")
-        directions = (CONSOLE_DIR / "linkage_directions.js").read_text(encoding="utf-8")
+        exam_points = (CONSOLE_DIR / "linkage_exam_points.js").read_text(encoding="utf-8")
         # 行内「+」全部下线：版本 / 册次 / 章 / 节 / 知识点都不再挂 plus 按钮
         self.assertNotIn("T.plus(", tree)
-        self.assertNotIn("DcTreeAdd.plus", directions)
+        self.assertNotIn("DcTreeAdd.plus", exam_points)
         self.assertNotIn("function plus", tree_add)
         self.assertNotIn(".node-add", css)
         # 新增入口只剩两处：子节点末尾的幽灵行 + 空状态「＋ 添加」
         self.assertIn("function ghostRow", tree_add)
         self.assertIn("dc-ghost-add", tree_add)
-        self.assertIn("G.ghost(", directions)
+        self.assertIn("G.ghost(", exam_points)
         self.assertGreaterEqual(tree.count("G.ghost("), 4)
-        # 幽灵行必须按直接子级查找：知识点列表里嵌着考向幽灵行，
+        # 幽灵行必须按直接子级查找：知识点列表里嵌着考点幽灵行，
         # 裸 querySelector 会选中子节点里那个，导致输入框追加到幽灵行之后。
         self.assertIn(':scope > .dc-ghost-item', tree)
-        self.assertIn(':scope > .dc-ghost-item', directions)
+        self.assertIn(':scope > .dc-ghost-item', exam_points)
         self.assertIn("DcTreeAdd.emptyAdd(", guide)
         self.assertIn(".dc-ghost-add", css)
         # 幽灵行热区 ≥44px，低饱和：默认降透明度，悬停提亮

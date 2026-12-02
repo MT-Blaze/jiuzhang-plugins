@@ -201,7 +201,7 @@ def _seed_sample_exams(conn: sqlite3.Connection) -> None:
 
 
 def _v2_to_v3(conn: sqlite3.Connection) -> None:
-    """v2 → v3：知识点/考向/教学字典去掉年级外键，教学字典改驻学段。"""
+    """v2 → v3：知识点/考点/教学字典去掉年级外键，教学字典改驻学段。"""
     conn.isolation_level = None
     conn.execute("PRAGMA foreign_keys = OFF")
     try:

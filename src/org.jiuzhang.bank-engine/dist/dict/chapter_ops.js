@@ -1,7 +1,7 @@
 /**
  * 教材章节的新增 / 改名 / 删除（2026-11-11 解除只读）。
  * 走 /api/bank/engine/dict/dim_textbook_chapters 同一套字典写口；
- * 删除被题目/考向等引用时后端回 409，这里弹「已被引用，无法删除」。
+ * 删除被题目/考点等引用时后端回 409，这里弹「已被引用，无法删除」。
  * 整块下架：删本文件、dict_console.html 的引用行与 chapters.js 的 DcChapterOps 调用。
  */
 (function () {

@@ -1,7 +1,7 @@
 """人教A版（2019）普通高中教科书·数学·选择性必修第三册。
 
 覆盖计数原理、随机变量及其分布、成对数据的统计分析共 11 个教材节；
-知识点号段 964001+，考向号段 3601+，桥表由生成器自动派生。
+知识点号段 964001+，考点号段 3601+，桥表由生成器自动派生。
 """
 
 from __future__ import annotations
@@ -170,4 +170,4 @@ SPEC = BookSpec(
     ),
 )
 
-KNOWLEDGE_ROWS, EXAM_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)
+KNOWLEDGE_ROWS, EXAM_POINT_ROWS, KNOWLEDGE_EXAM_ROWS, CHAPTER_KNOWLEDGE_ROWS = build(SPEC)

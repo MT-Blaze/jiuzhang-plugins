@@ -2,7 +2,7 @@
 
 守的底线：
 1. 自动建库后计数与沙盒验收库一致，integrity / foreign_key 双绿；
-2. 按考向、按知识点查题只走「单驱动表 + 分片回表」，能完整装配整题；
+2. 按考点、按知识点查题只走「单驱动表 + 分片回表」，能完整装配整题；
 3. 新代码无 ``import json``，单文件不超过 500 行。
 
 运行：``.venv/Scripts/python.exe -m unittest tests.test_bank_engine_v2``
@@ -28,7 +28,7 @@ ROOT = OPERATOR_ROOT
 ENGINE_DIR = PLUGIN_ROOT / "backend" / "bank_engine"
 BUILD_SCRIPT = PLUGIN_ROOT / "dev" / "scripts" / "build_bank_engine.py"
 SAMPLE_QUESTION = "q_test0001"
-SAMPLE_DIRECTION = 1
+SAMPLE_EXAM_POINT = 1
 SAMPLE_POINT = 9001
 
 
@@ -83,8 +83,8 @@ def _insert_sample(conn: sqlite3.Connection) -> None:
         (SAMPLE_QUESTION,),
     )
     conn.execute(
-        "INSERT INTO question_exam_map (question_id, exam_direction_id) VALUES (?, ?)",
-        (SAMPLE_QUESTION, SAMPLE_DIRECTION),
+        "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
+        (SAMPLE_QUESTION, SAMPLE_EXAM_POINT),
     )
     conn.execute(
         "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
@@ -111,7 +111,7 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dim_textbook_chapters"], 3519)
         self.assertEqual(self.report.counts["dim_schools"], 347)
         self.assertEqual(self.report.counts["dim_regions"], 370)
-        self.assertEqual(self.report.counts["dim_exam_directions"], 1569)
+        self.assertEqual(self.report.counts["dim_exam_points"], 1569)
         self.assertEqual(self.report.counts["knowledge_exam_map"], 1202)
         self.assertEqual(self.report.counts["chapter_knowledge_map"], 607)
         self.assertEqual(self.report.counts["dict_exam_levels"], 7)
@@ -241,15 +241,15 @@ class EngineDaoTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def test_exam_directions_list_and_count(self) -> None:
-        items, total = service.exam_directions(subject_id=2, limit=5, db_path=self.db_path)
+    def test_exam_points_list_and_count(self) -> None:
+        items, total = service.exam_points(subject_id=2, limit=5, db_path=self.db_path)
         self.assertEqual(total, 1052)
         self.assertEqual(len(items), 5)
         self.assertTrue(all(item.subject_id == 2 for item in items))
 
-    def test_questions_by_exam_direction(self) -> None:
-        page = service.questions_of_direction(
-            SAMPLE_DIRECTION, limit=10, db_path=self.db_path
+    def test_questions_by_exam_point(self) -> None:
+        page = service.questions_of_exam_point(
+            SAMPLE_EXAM_POINT, limit=10, db_path=self.db_path
         )
         self.assertEqual(page.total, 1)
         summary = page.items[0]
@@ -279,7 +279,7 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(record.exams[0].school_ids, (1, 2))
         self.assertEqual(record.exams[0].school_names[0], "黑山县第二高级中学")
         self.assertEqual(record.exams[0].score, 5.0)
-        self.assertEqual(record.exam_directions[0].id, SAMPLE_DIRECTION)
+        self.assertEqual(record.exam_points[0].id, SAMPLE_EXAM_POINT)
         self.assertEqual(record.knowledge_points[0].id, SAMPLE_POINT)
 
     def test_missing_question_returns_none(self) -> None:
@@ -287,7 +287,7 @@ class EngineDaoTest(unittest.TestCase):
 
     def test_pagination_bounds_are_validated(self) -> None:
         with self.assertRaises(ValueError):
-            service.questions_of_direction(SAMPLE_DIRECTION, limit=0, db_path=self.db_path)
+            service.questions_of_exam_point(SAMPLE_EXAM_POINT, limit=0, db_path=self.db_path)
         with self.assertRaises(ValueError):
             service.questions_of_point(SAMPLE_POINT, offset=-1, db_path=self.db_path)
 
@@ -297,17 +297,17 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(roots[0].point.name, "函数")
         self.assertGreater(len(roots[0].children), 0)
 
-    def test_required1_bridge_walks_direction_to_chapter(self) -> None:
+    def test_required1_bridge_walks_exam_point_to_chapter(self) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
-            direction = conn.execute(
-                "SELECT id, name FROM dim_exam_directions WHERE code = 'ED_MATH_H_001'"
+            exam_point = conn.execute(
+                "SELECT id, name FROM dim_exam_points WHERE code = 'ED_MATH_H_001'"
             ).fetchone()
-            self.assertIsNotNone(direction)
+            self.assertIsNotNone(exam_point)
             point_ids = tuple(
                 int(row[0]) for row in conn.execute(
                     "SELECT knowledge_point_id FROM knowledge_exam_map "
-                    "WHERE exam_direction_id = ?", (direction["id"],)
+                    "WHERE exam_point_id = ?", (exam_point["id"],)
                 )
             )
             self.assertEqual(len(point_ids), 1)
@@ -378,7 +378,7 @@ class EngineEntryWriteTest(unittest.TestCase):
             ],
             "answer": {"kind": "choice", "choice_keys": ["A"], "final": "A"},
             "solution": "由列举法直接读出元素属于集合。",
-            "exam_direction_ids": ["tp_kx9b03d9eb"],
+            "exam_point_ids": ["tp_kx9b03d9eb"],
             "knowledge_point_ids": ["math_function"],
             "tags": ["集合"],
             "source": {
@@ -435,12 +435,12 @@ class EngineEntryWriteTest(unittest.TestCase):
             ).fetchone()
             self.assertIn("列举法", solution["content"])
 
-            direction = conn.execute(
+            exam_point = conn.execute(
                 "SELECT e.code FROM question_exam_map m "
-                "JOIN dim_exam_directions e ON e.id = m.exam_direction_id "
+                "JOIN dim_exam_points e ON e.id = m.exam_point_id "
                 "WHERE m.question_id = ?", (created.id,)
             ).fetchone()
-            self.assertEqual(direction["code"], "tp_kx9b03d9eb")
+            self.assertEqual(exam_point["code"], "tp_kx9b03d9eb")
 
             point = conn.execute(
                 "SELECT k.code FROM question_knowledge_map m "
@@ -479,7 +479,7 @@ class EngineEntryWriteTest(unittest.TestCase):
 
     def test_unknown_dimension_code_is_rejected_before_any_write(self) -> None:
         document = self._document()
-        document["exam_direction_ids"] = ["tp_kxffffffff"]
+        document["exam_point_ids"] = ["tp_kxffffffff"]
         with sqlite3.connect(self.db_path) as conn:
             before = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
         with self.assertRaises(EntryRejected):
@@ -517,7 +517,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         body = SCHEMA.read_text(encoding="utf-8")
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 41)
         self.assertEqual(len(builder.BASE_TABLES), 41)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 15)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 16)
         self.assertIn("question_extensions", body)
         self.assertIn("legacy_textbook_map", body)
         self.assertIn("bank_meta", body)
@@ -542,7 +542,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
 
         for table in (
             "dim_knowledge_points",
-            "dim_exam_directions",
+            "dim_exam_points",
             "dict_subject_thoughts",
             "dict_solution_methods",
             "dict_core_competencies",

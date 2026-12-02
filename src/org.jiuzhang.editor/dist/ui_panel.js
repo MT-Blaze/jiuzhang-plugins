@@ -9,11 +9,13 @@
 
   function create(deps) {
     var coreState = deps.coreState;
+    var DIFFICULTY_VALUES = coreState.DIFFICULTY_VALUES;
     var TYPE_LABELS = coreState.TYPE_LABELS;
     var aiClear = deps.aiClear;
     var collapseMetaSection = deps.collapseMetaSection || function () {};
     var panel = coreState.panel;
-    // 录题偏好里的「预设难度」：识别没给难度时兜底；没接偏好模块就回落 L1。
+    // 录题偏好里的「预设难度」：识别没给难度时兜底；
+    // 再没有就取字典第一档（不是写死的 L1），字典未到时保持空。 
     var presetDifficulty = deps.presetDifficulty || function () { return ""; };
     var panelSay = deps.panelSay;
     var queueMetaSave = deps.queueMetaSave;
@@ -46,9 +48,21 @@
     var panelTypeNoteEl = deps.dom.panelTypeNoteEl;
 
   // ---------- 辅助栏实例（sidebar.right）：元数据 + 审核动作 + 格式切换 ----------
-  function fillSelect(node, values, labels) {
+  function fillSelect(node, values, labels, placeholder) {
     if (!node) return;
     node.textContent = "";
+    if (!values.length) {
+      // 字典还没到时不给假选项：只放一个不可选的占位，等真字典回来再重建。
+      var empty = document.createElement("option");
+      empty.value = "";
+      empty.textContent = placeholder || "—";
+      empty.disabled = true;
+      empty.selected = true;
+      node.appendChild(empty);
+      node.disabled = true;
+      return;
+    }
+    node.disabled = false;
     values.forEach(function (value) {
       var option = document.createElement("option");
       option.value = value;
@@ -80,7 +94,7 @@
     var d = (sel && sel.defaults) || {};
     return {
       type: d.type || "",
-      difficulty: d.difficulty || presetDifficulty() || "L1",
+      difficulty: d.difficulty || presetDifficulty() || DIFFICULTY_VALUES[0] || "",
       grade: d.grade || "",
       textbook: d.textbook || "",
       chapter: d.chapter || "",
@@ -90,8 +104,8 @@
       exam_type: d.exam_type || "",
       year: d.year || "",
       tags: d.tags || "",
-      topic_ids: [],
-      topic_names: {},
+      exam_point_ids: [],
+      exam_point_names: {},
       knowledge_point_ids: [],
       knowledge_names: {}
     };
@@ -183,7 +197,7 @@
     }
     if (panelMetricsEl) {
       ["data-question-id", "data-saved-id", "data-type", "data-difficulty",
-       "data-dirty", "data-topics"].forEach(function (name) {
+       "data-dirty", "data-exam-points"].forEach(function (name) {
         panelMetricsEl.setAttribute(name, "");
       });
       panelMetricsEl.textContent = "尚未载入当前题。";
@@ -290,7 +304,9 @@
       panelConfidenceEl.setAttribute("data-confidence", confidence == null ? "" : String(confidence));
     }
     if (panelTypeEl) panelTypeEl.value = merged.type || sel.ai_type || "single_choice";
-    if (panelDifficultyEl) panelDifficultyEl.value = merged.difficulty || presetDifficulty() || "L1";
+    if (panelDifficultyEl) {
+      panelDifficultyEl.value = merged.difficulty || presetDifficulty() || DIFFICULTY_VALUES[0] || "";
+    }
     if (panelQuestionNoEl) panelQuestionNoEl.value = merged.question_no || "";
     if (panelTagsEl) panelTagsEl.value = merged.tags || "";
     if (panelHeadNoEl) panelHeadNoEl.textContent = "第 " + (Number(sel.index || 0) + 1) + " 题";
@@ -334,8 +350,8 @@
     panelMetricsEl.setAttribute("data-format", panel.format);
     panelMetricsEl.setAttribute("data-dirty", sel.dirty ? "true" : "false");
     var entry = panel.currentEntry || {};
-    panelMetricsEl.setAttribute("data-topics", String((entry.topic_ids || []).length));
-    panelMetricsEl.textContent = "键 " + (sel.key || "") + " · 已挂考向 " + (entry.topic_ids || []).length
+    panelMetricsEl.setAttribute("data-exam-points", String((entry.exam_point_ids || []).length));
+    panelMetricsEl.textContent = "键 " + (sel.key || "") + " · 已挂考点 " + (entry.exam_point_ids || []).length
       + " · 标签 " + splitTags(entry.tags).length;
   }
 

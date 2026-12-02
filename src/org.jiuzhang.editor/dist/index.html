@@ -25,6 +25,17 @@
   <link rel="stylesheet" href="effects.css">
   <!-- 失败显性化（可整块下架）：删这一行与下面 ui_failure_surface.js 那一行即可。 -->
   <link rel="stylesheet" href="failure_surface.css"><link rel="stylesheet" href="panel_batch_return.css"><!-- §2 重新识别打回（整块下架：删本引用与 panel_batch_return.css） -->
+  <!-- 光标兜底：外链 CSS 即使被浏览器缓存成旧版，这一条也在 HTML 里当场生效。
+       浅色页面锁死 color-scheme，避免系统深色模式把原生输入光标反成白色。 -->
+  <style>
+    :root { color-scheme: light; }
+    input,
+    textarea,
+    select,
+    [contenteditable]:not([contenteditable="false"]) {
+      caret-color: #111111 !important;
+    }
+  </style>
 </head>
 <body>
   <!-- 画布实例（stage.center）：两屏。
@@ -341,7 +352,7 @@
        第三层 解析私有元数据：答案与解析两只可编辑框，吸在滚动区底部。
        最底一条固定动作带：单题入库 / 存为待审 / 彻底删除，最下一行灰字报账。
        按军令 #23 的铁律，这里绝不放 LaTeX 源码、也绝不放渲染预览——那两样留在画布中栏与右栏。
-       同一功能绝不摆两遍：来源字段是公共元数据的镜像、考向只在段一挂，两块都已在 2026-11-02 下线。
+       同一功能绝不摆两遍：来源字段是公共元数据的镜像、考点只在段一挂，两块都已在 2026-11-02 下线。
        画布顶栏撤除后，返回列表与视图切换全部搬进段一死锁区；
        本帧拿不到画布的 DOM，改动只经宿主 ui.params.set → ui.params.changed 对账。 -->
   <div id="epRoot" class="ep-root" hidden>
@@ -558,15 +569,15 @@
         </div>
         <p class="ep-hint ep-head-hint" id="epTypeNote" data-from="ai">题型由源码自动判断，可人工改。</p>
 
-        <!-- 第二行 考向：已挂的胶囊 + 幽灵胶囊（打字出带提纲路径的拼音模糊搜索，回车取第一条）。 -->
+        <!-- 第二行 考点：已挂的胶囊 + 幽灵胶囊（打字出带提纲路径的拼音模糊搜索，回车取第一条）。 -->
         <div class="ep-cell">
-          <span class="ep-mini-label">考向</span>
-          <div class="ep-chips" id="epMounted" role="list" aria-label="本题已挂考向"></div>
-          <div class="ep-menu ep-menu-ghost" id="epGhostTopicMenu" role="listbox"
-               aria-label="考向候选" hidden></div>
+          <span class="ep-mini-label">考点</span>
+          <div class="ep-chips" id="epMounted" role="list" aria-label="本题已挂考点"></div>
+          <div class="ep-menu ep-menu-ghost" id="epGhostExamPointMenu" role="listbox"
+               aria-label="考点候选" hidden></div>
         </div>
 
-        <!-- 第二行半 知识点：与考向同一套幽灵胶囊，落 v2 的 question_knowledge_map。 -->
+        <!-- 第二行半 知识点：与考点同一套幽灵胶囊，落 v2 的 question_knowledge_map。 -->
         <div class="ep-cell">
           <span class="ep-mini-label">知识点</span>
           <div class="ep-chips" id="epMountedKnowledge" role="list" aria-label="本题已挂知识点"></div>
@@ -588,9 +599,9 @@
            data-tone="info" data-save-state="idle">等待画布送来的当前题。</p>
       </header>
 
-      <!-- 「来源（随手填）」与「考向大纲」树已整块下线（UI 极致瘦身令，2026-11-02）：
+      <!-- 「来源（随手填）」与「考点大纲」树已整块下线（UI 极致瘦身令，2026-11-02）：
            原卷名 / 年份 / 类型是批次公共元数据拼出的标准名的只读镜像，年级随识别结果入题，
-           考向挂载的唯一入口是段一的幽灵胶囊——同一功能绝不在辅助栏出现第二遍。 -->
+           考点挂载的唯一入口是段一的幽灵胶囊——同一功能绝不在辅助栏出现第二遍。 -->
 
       <!-- 录题偏好（可整块下架）：AI 提示词、预设难度、自动暂存三件高频业务参数
            就在这里调，老师录题不离开当前工作流。删掉本段、ui_settings.js、
@@ -738,7 +749,7 @@
       <p class="ep-foot-line" id="edPool" data-new="0" data-stored="0" data-dirty="0"
          data-errored="0">待入库：0 · 已入库：0</p>
       <p class="ep-sr" id="epMetrics" data-question-id="" data-saved-id="" data-type=""
-         data-difficulty="" data-format="latex" data-dirty="false" data-topics="0">尚未载入。</p>
+         data-difficulty="" data-format="latex" data-dirty="false" data-exam-points="0">尚未载入。</p>
     </footer>
 
     <!-- 彻底删除是回不去的操作：先问一句再删。 -->
@@ -808,6 +819,7 @@
   <script src="ui_breath.js"></script>
   <script src="ui_capsule.js"></script>
   <script src="core_state.js"></script>
+  <script src="ui_engine_meta.js"></script>
   <script src="dev_fixtures.js"></script>
   <script src="core_rich.js"></script>
   <script src="core_exam_source.js"></script>
@@ -857,7 +869,7 @@
   <script src="core_commands.js"></script>
   <script src="core_receipt.js"></script>
   <script src="ui_ai.js"></script>
-  <script src="ui_topics.js"></script>
+  <script src="ui_exam_points.js"></script>
   <!-- 终极军令 任务一/三：AI 配置中心与单题/批量识别。独立一块，整块下架只需删这一行脚本、
        index.html 的 API 配置视图段与覆盖确认弹窗、辅助栏两颗入口与 ai_copilot.css。 -->
   <script src="ui_ai_copilot.js"></script>

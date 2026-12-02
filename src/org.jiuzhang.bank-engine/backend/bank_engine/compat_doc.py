@@ -1,6 +1,6 @@
 """v2 关系表 → ``question_contract`` 标准文档的装配。
 
-读路径与写路径共用这一份口径：选项/答案/图片/来源/考向逐张单表取回，
+读路径与写路径共用这一份口径：选项/答案/图片/来源/考点逐张单表取回，
 在 Python 层拼成契约形状；兼容层写入时保留的原始答案、来源与分类快照
 优先回放，v2 原生录入的题目则从关系表现场还原。
 """
@@ -41,10 +41,10 @@ def lookups(conn: sqlite3.Connection) -> dict[str, Any]:
         "difficulty_id": id_by_code("dict_difficulties"),
         "subject_id": id_by_code("dict_subjects"),
         "quality_id": id_by_code("dict_question_qualities"),
-        "direction": {
+        "exam_point": {
             str(row["code"]): row
             for row in conn.execute(
-                "SELECT id, code, name, subject_id, chapter_id FROM dim_exam_directions"
+                "SELECT id, code, name, subject_id, chapter_id FROM dim_exam_points"
             )
         },
     }
@@ -112,24 +112,24 @@ def _solution(conn: sqlite3.Connection, question_id: str) -> str:
 
 def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
     rows = conn.execute(
-        "SELECT exam_direction_id FROM question_exam_map WHERE question_id = ?",
+        "SELECT exam_point_id FROM question_exam_map WHERE question_id = ?",
         (question_id,),
     ).fetchall()
     if not rows:
         stored = compat_ext.namespace_value(conn, question_id, compat_ext.TAXONOMY_NS)
         return stored if isinstance(stored, dict) and stored else None
-    direction_ids = [int(row[0]) for row in rows]
-    marks = ",".join("?" for _ in direction_ids)
-    directions = {
+    exam_point_ids = [int(row[0]) for row in rows]
+    marks = ",".join("?" for _ in exam_point_ids)
+    exam_points = {
         int(row["id"]): row
         for row in conn.execute(
-            "SELECT id, code, name, chapter_id FROM dim_exam_directions "
+            "SELECT id, code, name, chapter_id FROM dim_exam_points "
             "WHERE id IN (" + marks + ")",
-            direction_ids,
+            exam_point_ids,
         )
     }
     taxonomy: dict[str, Any] = {}
-    first = directions.get(direction_ids[0])
+    first = exam_points.get(exam_point_ids[0])
     chapter_id = int(first["chapter_id"]) if first and first["chapter_id"] is not None else None
     if chapter_id is not None:
         chapter = conn.execute(
@@ -154,8 +154,8 @@ def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
                 taxonomy["chapter"] = str(chapter["name"])
     if first is not None:
         taxonomy["topic"] = str(first["name"])
-    taxonomy["topic_ids"] = [
-        str(directions[item]["code"]) for item in direction_ids if item in directions
+    taxonomy["exam_point_ids"] = [
+        str(exam_points[item]["code"]) for item in exam_point_ids if item in exam_points
     ]
     return taxonomy
 

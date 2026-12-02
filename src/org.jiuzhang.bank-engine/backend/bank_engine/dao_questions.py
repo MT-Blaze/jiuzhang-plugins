@@ -1,4 +1,4 @@
-"""题目 DAO：按考向 / 知识点分页与整题装配。
+"""题目 DAO：按考点 / 知识点分页与整题装配。
 
 每次只让一张表当驱动表：先取关系表里的题目 id，再按 id 分片回 ``questions``，
 其余从表各自按 ``question_id`` 单表取回，全部拼装留在 Python 层。
@@ -87,13 +87,13 @@ def _page(
     return QuestionPage(items, total, limit, offset)
 
 
-def questions_by_exam_direction(
+def questions_by_exam_point(
     conn: sqlite3.Connection,
-    exam_direction_id: int,
+    exam_point_id: int,
     limit: int = 20,
     offset: int = 0,
 ) -> QuestionPage:
-    return _page(conn, "question_exam_map", "exam_direction_id", exam_direction_id, limit, offset)
+    return _page(conn, "question_exam_map", "exam_point_id", exam_point_id, limit, offset)
 
 
 def questions_by_knowledge_point(
@@ -300,10 +300,10 @@ def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ..
     return tuple(items)
 
 
-def _direction_ids(conn: sqlite3.Connection, question_id: str) -> list[int]:
+def _exam_point_ids(conn: sqlite3.Connection, question_id: str) -> list[int]:
     rows = conn.execute(
-        "SELECT exam_direction_id FROM question_exam_map "
-        "WHERE question_id = ? ORDER BY exam_direction_id",
+        "SELECT exam_point_id FROM question_exam_map "
+        "WHERE question_id = ? ORDER BY exam_point_id",
         (question_id,),
     )
     return [int(row[0]) for row in rows]
@@ -325,7 +325,7 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
     if row is None:
         return None
     codes = dao_base.dictionary_codes(conn)
-    directions = dao_base.load_exam_directions(conn, _direction_ids(conn, question_id))
+    exam_points = dao_base.load_exam_points(conn, _exam_point_ids(conn, question_id))
     points = dao_base.load_knowledge_points(conn, _point_ids(conn, question_id))
     summary = _summary(row, codes)
     return QuestionRecord(
@@ -345,21 +345,21 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
         supplements=_supplements(conn, question_id),
         images=_images(conn, question_id),
         exams=_exams(conn, question_id),
-        exam_directions=tuple(
-            directions[key] for key in sorted(directions)
+        exam_points=tuple(
+            exam_points[key] for key in sorted(exam_points)
         ),
         knowledge_points=tuple(points[key] for key in sorted(points)),
     )
 
 
-def direction_question_counts(
-    conn: sqlite3.Connection, direction_ids: Iterable[int]
+def exam_point_question_counts(
+    conn: sqlite3.Connection, exam_point_ids: Iterable[int]
 ) -> dict[int, int]:
-    ids = list(dict.fromkeys(direction_ids))
+    ids = list(dict.fromkeys(exam_point_ids))
     counts: dict[int, int] = {}
     for part in dao_base.chunks(ids):
-        clause, params = dao_base.in_sql("exam_direction_id", part)
-        sql = "SELECT exam_direction_id, COUNT(*) FROM question_exam_map WHERE " + clause
+        clause, params = dao_base.in_sql("exam_point_id", part)
+        sql = "SELECT exam_point_id, COUNT(*) FROM question_exam_map WHERE " + clause
         rows = conn.execute(sql, params)
         counts.update({int(row[0]): int(row[1]) for row in rows if row[0] is not None})
     return counts
@@ -379,9 +379,9 @@ def point_question_counts(
 
 
 __all__ = [
-    "direction_question_counts",
+    "exam_point_question_counts",
     "get_question",
     "point_question_counts",
-    "questions_by_exam_direction",
+    "questions_by_exam_point",
     "questions_by_knowledge_point",
 ]
