@@ -47,7 +47,15 @@
       year: source.year == null ? "" : String(source.year),
       textbook: trunc(taxonomy.textbook, 64),
       chapter: trunc(taxonomy.chapter, 64),
-      section: trunc(taxonomy.section, 64)
+      section: trunc(taxonomy.section, 64),
+      // 考点/知识点回显走题目自己的 taxonomy；名称映射让胶囊显示中文名而不是 code。
+      exam_point_ids: Array.isArray(taxonomy.exam_point_ids)
+        ? taxonomy.exam_point_ids.slice()
+        : (Array.isArray(taxonomy.topic_ids) ? taxonomy.topic_ids.slice() : []),
+      exam_point_names: Object.assign({}, taxonomy.exam_point_names || {}),
+      knowledge_point_ids: Array.isArray(taxonomy.knowledge_point_ids)
+        ? taxonomy.knowledge_point_ids.slice() : [],
+      knowledge_names: Object.assign({}, taxonomy.knowledge_names || {})
     };
   }
 

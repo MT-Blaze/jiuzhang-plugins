@@ -317,7 +317,8 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         document.get("exam_point_ids")
         or document.get("exam_direction_ids")
         or _taxonomy_ids(document, "exam_point_ids")
-        or _taxonomy_ids(document, "topic_ids"),
+        or _taxonomy_ids(document, "topic_ids")
+        or _taxonomy_ids(document, "exam_direction_ids"),
         dao_dictionary.exam_point_ids_by_codes,
     )
     if missing_exam_points:

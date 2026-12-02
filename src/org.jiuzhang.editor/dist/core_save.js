@@ -14,7 +14,6 @@
     var OPTION_KEYS = coreState.OPTION_KEYS;
     var STEM_MAX = coreState.STEM_MAX;
     var TAG_LIMIT = coreState.TAG_LIMIT;
-    var EXAM_POINT_ID_RE = coreState.EXAM_POINT_ID_RE;
     var EXAM_POINT_LIMIT = coreState.EXAM_POINT_LIMIT;
     var TYPE_VALUES = coreState.TYPE_VALUES;
     var defaultEntry = deps.defaultEntry;
@@ -79,11 +78,17 @@
     var fallback = defaultEntry({ defaults: defaultsOf(item) });
     Object.keys(fallback).forEach(function (key) { meta[key] = fallback[key]; });
     var taxonomy = (item.question || {}).taxonomy || {};
-    // topic_ids 是旧版考点字段名，读取时兼容；写出仍用 exam_point_ids。
+    // topic_ids / exam_direction_ids 是旧版考点字段名，读取时兼容；写出仍用 exam_point_ids。
     var pointIds = taxonomy.exam_point_ids;
     if (pointIds == null) pointIds = taxonomy.topic_ids;
+    if (pointIds == null) pointIds = taxonomy.exam_direction_ids;
     meta.exam_point_ids = Array.isArray(pointIds)
       ? pointIds.slice(0, EXAM_POINT_LIMIT) : [];
+    meta.knowledge_point_ids = Array.isArray(taxonomy.knowledge_point_ids)
+      ? taxonomy.knowledge_point_ids.slice(0, EXAM_POINT_LIMIT) : [];
+    // 胶囊显示中文名：名称映射随题目回显，缺失时才退回 code。
+    meta.exam_point_names = Object.assign({}, taxonomy.exam_point_names || {});
+    meta.knowledge_names = Object.assign({}, taxonomy.knowledge_names || {});
     Object.keys(stored).forEach(function (key) { meta[key] = stored[key]; });
     if (override) Object.keys(override).forEach(function (key) { meta[key] = override[key]; });
     return meta;
@@ -124,12 +129,17 @@
       var text = String(meta[field] == null ? "" : meta[field]).trim();
       if (text) taxonomy[field] = text.slice(0, 64);
     });
-    var examPointIds = (meta.exam_point_ids || []).filter(function (id) { return EXAM_POINT_ID_RE.test(String(id)); }).slice(0, EXAM_POINT_LIMIT);
-    if (examPointIds.length) taxonomy.exam_point_ids = examPointIds;
-    var knowledgeIds = (meta.knowledge_point_ids || []).map(function (id) {
-      return String(id == null ? "" : id).trim().slice(0, 64);
-    }).filter(Boolean).slice(0, EXAM_POINT_LIMIT);
-    if (knowledgeIds.length) taxonomy.knowledge_point_ids = knowledgeIds;
+    // 编码归后端解析：前端只挡空值与超长，不再用本地正则白名单静默丢合法 code。
+    function pointIdsOf(value) {
+      return (Array.isArray(value) ? value : []).map(function (id) {
+        return String(id == null ? "" : id).trim();
+      }).filter(function (id) {
+        return id && id.length <= 64;
+      }).slice(0, EXAM_POINT_LIMIT);
+    }
+    // 两个键始终写出（哪怕是空数组）：保存时「键在但为空」= 老师明确清空关系。
+    taxonomy.exam_point_ids = pointIdsOf(meta.exam_point_ids);
+    taxonomy.knowledge_point_ids = pointIdsOf(meta.knowledge_point_ids);
     if (Object.keys(taxonomy).length) doc.taxonomy = taxonomy;
     var source = {};
     if (meta.paper_title) source.paper_title = String(meta.paper_title).trim().slice(0, 120);

@@ -111,52 +111,91 @@ def _solution(conn: sqlite3.Connection, question_id: str) -> str:
 
 
 def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
-    rows = conn.execute(
-        "SELECT exam_point_id FROM question_exam_map WHERE question_id = ?",
+    exam_rows = conn.execute(
+        "SELECT exam_point_id FROM question_exam_map WHERE question_id = ? "
+        "ORDER BY exam_point_id",
         (question_id,),
     ).fetchall()
-    if not rows:
+    knowledge_rows = conn.execute(
+        "SELECT knowledge_point_id FROM question_knowledge_map WHERE question_id = ? "
+        "ORDER BY knowledge_point_id",
+        (question_id,),
+    ).fetchall()
+    if not exam_rows and not knowledge_rows:
         stored = compat_ext.namespace_value(conn, question_id, compat_ext.TAXONOMY_NS)
-        return stored if isinstance(stored, dict) and stored else None
-    exam_point_ids = [int(row[0]) for row in rows]
-    marks = ",".join("?" for _ in exam_point_ids)
-    exam_points = {
-        int(row["id"]): row
-        for row in conn.execute(
-            "SELECT id, code, name, chapter_id FROM dim_exam_points "
-            "WHERE id IN (" + marks + ")",
-            exam_point_ids,
-        )
-    }
+        if isinstance(stored, dict):
+            # 快照里的空数组只是「清空动作」的遗迹，不是还挂着的关系，回显时丢掉。
+            cleaned = {
+                key: value for key, value in stored.items()
+                if value not in (None, "", [], {})
+            }
+            return cleaned or None
+        return None
+
     taxonomy: dict[str, Any] = {}
-    first = exam_points.get(exam_point_ids[0])
-    chapter_id = int(first["chapter_id"]) if first and first["chapter_id"] is not None else None
-    if chapter_id is not None:
-        chapter = conn.execute(
-            "SELECT id, name, parent_id, textbook_id FROM dim_textbook_chapters WHERE id = ?",
-            (chapter_id,),
-        ).fetchone()
-        if chapter is not None:
-            textbook = conn.execute(
-                "SELECT name FROM dim_textbooks WHERE id = ?", (int(chapter["textbook_id"]),)
+    if exam_rows:
+        exam_point_ids = [int(row[0]) for row in exam_rows]
+        marks = ",".join("?" for _ in exam_point_ids)
+        exam_points = {
+            int(row["id"]): row
+            for row in conn.execute(
+                "SELECT id, code, name, chapter_id FROM dim_exam_points "
+                "WHERE id IN (" + marks + ")",
+                exam_point_ids,
+            )
+        }
+        first = exam_points.get(exam_point_ids[0])
+        chapter_id = int(first["chapter_id"]) if first and first["chapter_id"] is not None else None
+        if chapter_id is not None:
+            chapter = conn.execute(
+                "SELECT id, name, parent_id, textbook_id FROM dim_textbook_chapters WHERE id = ?",
+                (chapter_id,),
             ).fetchone()
-            if textbook is not None:
-                taxonomy["textbook"] = str(textbook["name"])
-            if chapter["parent_id"] is not None:
-                parent = conn.execute(
-                    "SELECT name FROM dim_textbook_chapters WHERE id = ?",
-                    (int(chapter["parent_id"]),),
+            if chapter is not None:
+                textbook = conn.execute(
+                    "SELECT name FROM dim_textbooks WHERE id = ?", (int(chapter["textbook_id"]),)
                 ).fetchone()
-                if parent is not None:
-                    taxonomy["chapter"] = str(parent["name"])
-                taxonomy["section"] = str(chapter["name"])
-            else:
-                taxonomy["chapter"] = str(chapter["name"])
-    if first is not None:
-        taxonomy["topic"] = str(first["name"])
-    taxonomy["exam_point_ids"] = [
-        str(exam_points[item]["code"]) for item in exam_point_ids if item in exam_points
-    ]
+                if textbook is not None:
+                    taxonomy["textbook"] = str(textbook["name"])
+                if chapter["parent_id"] is not None:
+                    parent = conn.execute(
+                        "SELECT name FROM dim_textbook_chapters WHERE id = ?",
+                        (int(chapter["parent_id"]),),
+                    ).fetchone()
+                    if parent is not None:
+                        taxonomy["chapter"] = str(parent["name"])
+                    taxonomy["section"] = str(chapter["name"])
+                else:
+                    taxonomy["chapter"] = str(chapter["name"])
+        if first is not None:
+            taxonomy["topic"] = str(first["name"])
+        taxonomy["exam_point_ids"] = [
+            str(exam_points[item]["code"]) for item in exam_point_ids if item in exam_points
+        ]
+        taxonomy["exam_point_names"] = {
+            str(exam_points[item]["code"]): str(exam_points[item]["name"])
+            for item in exam_point_ids if item in exam_points
+        }
+
+    if knowledge_rows:
+        knowledge_point_ids = [int(row[0]) for row in knowledge_rows]
+        marks = ",".join("?" for _ in knowledge_point_ids)
+        knowledge_points = {
+            int(row["id"]): row
+            for row in conn.execute(
+                "SELECT id, code, name FROM dim_knowledge_points "
+                "WHERE id IN (" + marks + ")",
+                knowledge_point_ids,
+            )
+        }
+        taxonomy["knowledge_point_ids"] = [
+            str(knowledge_points[item]["code"])
+            for item in knowledge_point_ids if item in knowledge_points
+        ]
+        taxonomy["knowledge_names"] = {
+            str(knowledge_points[item]["code"]): str(knowledge_points[item]["name"])
+            for item in knowledge_point_ids if item in knowledge_points
+        }
     return taxonomy
 
 

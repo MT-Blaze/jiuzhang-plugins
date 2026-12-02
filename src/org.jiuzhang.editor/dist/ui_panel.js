@@ -104,17 +104,27 @@
       exam_type: d.exam_type || "",
       year: d.year || "",
       tags: d.tags || "",
-      exam_point_ids: [],
-      exam_point_names: {},
-      knowledge_point_ids: [],
-      knowledge_names: {}
+      exam_point_ids: Array.isArray(d.exam_point_ids) ? d.exam_point_ids.slice() : [],
+      exam_point_names: Object.assign({}, d.exam_point_names || {}),
+      knowledge_point_ids: Array.isArray(d.knowledge_point_ids)
+        ? d.knowledge_point_ids.slice() : [],
+      knowledge_names: Object.assign({}, d.knowledge_names || {})
     };
   }
 
   function entryFor(sel) {
     var key = String(sel.key || "idx:" + Number(sel.index || 0));
     if (!panel.meta[key]) panel.meta[key] = defaultEntry(sel);
-    return panel.meta[key];
+    var entry = panel.meta[key];
+    // 旧草稿可能还没有考点/知识点字段：只补缺，不覆盖老师已清空的值。
+    var defaults = defaultEntry(sel);
+    ["exam_point_ids", "knowledge_point_ids"].forEach(function (field) {
+      if (!Array.isArray(entry[field])) entry[field] = defaults[field];
+    });
+    ["exam_point_names", "knowledge_names"].forEach(function (field) {
+      if (!entry[field] || typeof entry[field] !== "object") entry[field] = defaults[field];
+    });
+    return entry;
   }
 
   function readForm() {

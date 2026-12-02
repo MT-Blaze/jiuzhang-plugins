@@ -224,6 +224,9 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
         known = {
             str(row[0]) for row in conn.execute("SELECT code FROM dim_exam_points")
         }
+        known_knowledge = {
+            str(row[0]) for row in conn.execute("SELECT code FROM dim_knowledge_points")
+        }
         existing = {
             str(row[0]) for row in conn.execute("SELECT id FROM questions")
         }
@@ -231,6 +234,7 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
         skipped = 0
         updated = 0
         dropped = 0
+        dropped_knowledge = 0
         for document in prepared:
             if mode == "skip" and document["id"] in existing:
                 skipped += 1
@@ -239,18 +243,36 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                 updated += 1
             taxonomy = document.get("taxonomy")
             if isinstance(taxonomy, dict):
-                # 旧文档可能还带 topic_ids；只读兼容，清洗后统一写回 exam_point_ids。
+                # 旧文档可能还带 topic_ids / exam_direction_ids；只读兼容，
+                # 清洗后统一写回 exam_point_ids；知识点沿用 knowledge_point_ids。
                 raw = taxonomy.get("exam_point_ids")
                 if raw is None:
                     raw = taxonomy.get("topic_ids")
+                if raw is None:
+                    raw = taxonomy.get("exam_direction_ids")
                 wanted = [item for item in (raw or []) if isinstance(item, str)]
                 allowed = [item for item in wanted if item in known]
                 dropped += len(wanted) - len(allowed)
-                if len(allowed) != len(wanted) or "topic_ids" in taxonomy:
+                knowledge_raw = taxonomy.get("knowledge_point_ids")
+                knowledge_wanted = [
+                    item for item in (knowledge_raw or []) if isinstance(item, str)
+                ]
+                knowledge_allowed = [
+                    item for item in knowledge_wanted if item in known_knowledge
+                ]
+                dropped_knowledge += len(knowledge_wanted) - len(knowledge_allowed)
+                aliases = ("exam_point_ids", "topic_ids", "exam_direction_ids",
+                           "knowledge_point_ids")
+                exam_provided = any(key in taxonomy for key in aliases[:3])
+                knowledge_provided = "knowledge_point_ids" in taxonomy
+                if (len(allowed) != len(wanted) or exam_provided or knowledge_provided):
                     taxonomy = {key: value for key, value in taxonomy.items()
-                                if key not in ("exam_point_ids", "topic_ids")}
-                    if allowed:
+                                if key not in aliases}
+                    # 显式给出的空数组也要写回：导入端靠「键在但为空」清空旧关系。
+                    if exam_provided:
                         taxonomy["exam_point_ids"] = allowed
+                    if knowledge_provided:
+                        taxonomy["knowledge_point_ids"] = knowledge_allowed
                     document = {**document, "taxonomy": taxonomy}
             todo.append(document)
         try:
@@ -266,9 +288,13 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                     "schema_version": _clean(document.get("schema_version"), 32) or None,
                 }
                 if document["id"] in existing:
+                    doc_taxonomy = document.get("taxonomy")
+                    doc_taxonomy = doc_taxonomy if isinstance(doc_taxonomy, dict) else {}
                     writer.replace_question(
                         conn, document["id"], question, **meta,
                         manage_transaction=False, allow_missing_answer=True,
+                        replace_exam_points="exam_point_ids" in doc_taxonomy,
+                        replace_knowledge_points="knowledge_point_ids" in doc_taxonomy,
                     )
                 else:
                     writer.create_question(
@@ -287,5 +313,6 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
         "updated": updated,
         "skipped": skipped,
         "dropped_topics": dropped,
+        "dropped_knowledge": dropped_knowledge,
         "total": len(prepared),
     }

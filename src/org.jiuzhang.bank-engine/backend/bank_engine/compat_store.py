@@ -52,6 +52,8 @@ def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
     raw = taxonomy.get("exam_point_ids")
     if raw is None:
         raw = taxonomy.get("topic_ids")
+    if raw is None:
+        raw = taxonomy.get("exam_direction_ids")
     codes = [item for item in (raw or []) if isinstance(item, str)]
     if codes:
         row = conn.execute(
@@ -131,6 +133,10 @@ def _store_snapshots(
     ):
         if namespace == compat_ext.SOURCES_NS and preserve_sources:
             continue
+        if namespace == compat_ext.TAXONOMY_NS and isinstance(value, dict):
+            # 空数组只是「清空动作」的标记，不值得留一份空快照让回显误判。
+            value = {key: item for key, item in value.items()
+                     if item not in (None, "", [], {})}
         if value:
             compat_ext.replace_namespace(conn, question_id, namespace, value)
         else:
@@ -172,6 +178,13 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
         raise sdk_questions.QuestionValidationError(["(root): 请求体必须是 JSON 对象"])
     extra_sources = sdk_docs.normalize_sources(sources)
     remount_sources = sources is not None or "source" in patch
+    # 编辑链路只重建文档里点名要改的桥表：键缺失 = 老师没碰，原关系原样保留；
+    # 键在但为空数组 = 明确清空。绝不能拿回显文档的缺省值去覆盖整组关系。
+    taxonomy_patch = patch.get("taxonomy") if isinstance(patch.get("taxonomy"), dict) else {}
+    replace_exam_points = any(
+        key in taxonomy_patch for key in ("exam_point_ids", "topic_ids", "exam_direction_ids")
+    )
+    replace_knowledge_points = "knowledge_point_ids" in taxonomy_patch
     with _session() as conn:
         current = _document(conn, question_id)
         document = dict(current)
@@ -230,6 +243,8 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 revision=int(document["meta"]["revision"]),
                 author=_clean(current["meta"].get("author"), 80) or None,
                 schema_version=_clean(document.get("schema_version"), 32) or None,
+                replace_exam_points=replace_exam_points,
+                replace_knowledge_points=replace_knowledge_points,
             )
         except EntryRejected as exc:
             raise sdk_questions.QuestionValidationError([str(exc)]) from exc

@@ -36,7 +36,6 @@
   var DRAFT_RECEIPT_KEY = "editor:v2:receipts";
   var OPTION_KEYS = "ABCDEFGH".split("");
   var COMMAND_QUESTION_ID_RE = /^q_[A-Za-z0-9_-]{1,78}$/;
-  var EXAM_POINT_ID_RE = /^tp_(bo|ch|se|kx)[0-9a-f]{8}$/;
   var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
   var TYPE_LABELS = {
     single_choice: "单选题", multiple_choice: "多选题",
@@ -184,7 +183,6 @@
       SPLIT_W: SPLIT_W,
       STEM_MAX: STEM_MAX,
       TAG_LIMIT: TAG_LIMIT,
-      EXAM_POINT_ID_RE: EXAM_POINT_ID_RE,
       EXAM_POINT_LIMIT: EXAM_POINT_LIMIT,
       TYPE_LABELS: TYPE_LABELS,
       TYPE_VALUES: TYPE_VALUES,

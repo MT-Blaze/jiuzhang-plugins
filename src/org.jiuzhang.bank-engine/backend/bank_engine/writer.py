@@ -221,17 +221,26 @@ def _insert_text_tables(conn: sqlite3.Connection, question_id: str, question: Ne
         )
 
 
-def _insert_maps(conn: sqlite3.Connection, question_id: str, question: NewQuestion) -> None:
-    for exam_point_id in dict.fromkeys(question.exam_point_ids):
-        conn.execute(
-            "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
-            (question_id, exam_point_id),
-        )
-    for point_id in dict.fromkeys(question.knowledge_point_ids):
-        conn.execute(
-            "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
-            (question_id, point_id),
-        )
+def _insert_maps(
+    conn: sqlite3.Connection,
+    question_id: str,
+    question: NewQuestion,
+    *,
+    include_exam: bool = True,
+    include_knowledge: bool = True,
+) -> None:
+    if include_exam:
+        for exam_point_id in dict.fromkeys(question.exam_point_ids):
+            conn.execute(
+                "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
+                (question_id, exam_point_id),
+            )
+    if include_knowledge:
+        for point_id in dict.fromkeys(question.knowledge_point_ids):
+            conn.execute(
+                "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
+                (question_id, point_id),
+            )
 
 
 def ensure_exam_type_id(conn: sqlite3.Connection, name: str) -> int:
@@ -390,8 +399,6 @@ _CHILD_TABLES = (
     "question_remarks",
     "question_solutions",
     "question_supplements",
-    "question_exam_map",
-    "question_knowledge_map",
     "question_exams",
 )
 
@@ -407,8 +414,14 @@ def replace_question(
     schema_version: str | None,
     manage_transaction: bool = True,
     allow_missing_answer: bool = False,
+    replace_exam_points: bool = True,
+    replace_knowledge_points: bool = True,
 ) -> None:
-    """整题覆盖：主表字段更新、九张从表/关系表先清后插；失败整题回滚。"""
+    """整题覆盖：主表字段更新、从表先清后插；关系表按调用方显式授权才重建。
+
+    调用方没在文档里提考点/知识点时必须传 ``False``，否则编辑一次题干就会
+    把老师挂好的关系全部删空。导入与整档替换仍默认全量重建。
+    """
     _validate(conn, question, allow_missing_answer=allow_missing_answer)
     try:
         if manage_transaction:
@@ -433,12 +446,24 @@ def replace_question(
         )
         if cursor.rowcount == 0:
             raise EntryRejected("题目不存在：" + question_id)
+        if replace_exam_points:
+            conn.execute("DELETE FROM question_exam_map WHERE question_id = ?", (question_id,))
+        if replace_knowledge_points:
+            conn.execute(
+                "DELETE FROM question_knowledge_map WHERE question_id = ?", (question_id,)
+            )
         for table in _CHILD_TABLES:
             conn.execute("DELETE FROM " + table + " WHERE question_id = ?", (question_id,))
         option_ids = _insert_options(conn, question_id, question)
         _insert_images(conn, question_id, question.images, option_ids)
         _insert_text_tables(conn, question_id, question)
-        _insert_maps(conn, question_id, question)
+        _insert_maps(
+            conn,
+            question_id,
+            question,
+            include_exam=replace_exam_points,
+            include_knowledge=replace_knowledge_points,
+        )
         _insert_exam(conn, question_id, question.exam)
         if manage_transaction:
             conn.commit()
