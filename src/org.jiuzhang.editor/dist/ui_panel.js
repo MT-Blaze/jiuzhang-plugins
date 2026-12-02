@@ -11,9 +11,7 @@
     var coreState = deps.coreState;
     var TYPE_LABELS = coreState.TYPE_LABELS;
     var aiClear = deps.aiClear;
-    var clearAnswerEditor = deps.clearAnswerEditor || function () {};
     var collapseMetaSection = deps.collapseMetaSection || function () {};
-    var renderAnswerEditor = deps.renderAnswerEditor || function () {};
     var panel = coreState.panel;
     // 录题偏好里的「预设难度」：识别没给难度时兜底；没接偏好模块就回落 L1。
     var presetDifficulty = deps.presetDifficulty || function () { return ""; };
@@ -42,7 +40,6 @@
     var panelMetricsEl = deps.dom.panelMetricsEl;
     var panelProgressEl = deps.dom.panelProgressEl;
     var panelQuestionNoEl = deps.dom.panelQuestionNoEl;
-    var panelScoreEl = deps.dom.panelScoreEl;
     var panelStatusEl = deps.dom.panelStatusEl;
     var panelTagsEl = deps.dom.panelTagsEl;
     var panelTypeEl = deps.dom.panelTypeEl;
@@ -93,7 +90,6 @@
       exam_type: d.exam_type || "",
       year: d.year || "",
       tags: d.tags || "",
-      score: d.score || "",
       topic_ids: [],
       topic_names: {},
       knowledge_point_ids: [],
@@ -114,12 +110,11 @@
     if (panelDifficultyEl) entry.difficulty = panelDifficultyEl.value;
     if (panelQuestionNoEl) entry.question_no = panelQuestionNoEl.value;
     if (panelTagsEl) entry.tags = panelTagsEl.value;
-    if (panelScoreEl) entry.score = panelScoreEl.value;
     return entry;
   }
 
   function bindFormChanges() {
-    [panelTypeEl, panelDifficultyEl, panelQuestionNoEl, panelScoreEl].forEach(function (node) {
+    [panelTypeEl, panelDifficultyEl, panelQuestionNoEl].forEach(function (node) {
       if (!node) return;
       node.addEventListener("input", onFormChange);
       node.addEventListener("change", onFormChange);
@@ -177,7 +172,6 @@
     if (panelTypeEl) panelTypeEl.selectedIndex = -1;
     if (panelDifficultyEl) panelDifficultyEl.selectedIndex = -1;
     if (panelQuestionNoEl) panelQuestionNoEl.value = "";
-    if (panelScoreEl) panelScoreEl.value = "";
     if (panelTagsEl) panelTagsEl.value = "";
     if (panelConfidenceEl) {
       panelConfidenceEl.textContent = "置信度 —";
@@ -207,7 +201,6 @@
     panel.selection = null;
     panel.currentEntry = null;
     clearQuestionState();
-    clearAnswerEditor();
     if (panel.metaConfirmed) collapseMetaSection();
     var cards = Array.isArray(sel.batches) ? sel.batches : [];
     var wanted = String(sel.batch_id || "");
@@ -300,7 +293,6 @@
     if (panelDifficultyEl) panelDifficultyEl.value = merged.difficulty || presetDifficulty() || "L1";
     if (panelQuestionNoEl) panelQuestionNoEl.value = merged.question_no || "";
     if (panelTagsEl) panelTagsEl.value = merged.tags || "";
-    if (panelScoreEl) panelScoreEl.value = merged.score || "";
     if (panelHeadNoEl) panelHeadNoEl.textContent = "第 " + (Number(sel.index || 0) + 1) + " 题";
     // 换批次要把公共元数据面板切过去；题级的原卷名/年份/类型跟着批次走，不再单列字段。
     syncBatchContext(sel.batch_id);
@@ -311,7 +303,6 @@
     renderMounted();
     renderPanelMetrics();
     renderAi();
-    renderAnswerEditor();
     renderPool();
     if (panelSelectionError()) {
       panelSay(panelSelectionError(), "error", "invalid");

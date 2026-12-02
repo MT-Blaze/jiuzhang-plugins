@@ -449,7 +449,7 @@
     dropCleanPreview();
     renderAi();
     Promise.all(jobs.map(function (job) {
-      return hostCall("text.clean_latex", { text: job.text });
+      return hostCall("text.clean_latex", { text: job.text, mode: "exam_source" });
     })).then(function (results) {
       var sections = jobs.map(function (job, index) {
         var result = results[index] || {};

@@ -1,9 +1,12 @@
 """裸数学保守包 ``$...$``：只补没有公式定界符的中文题面与纯数学选项。
 
-识别/文字直取的成品在入库前过这一遍：已有 ``$...$`` / ``$$...$$`` 段一律不碰，
-只处理段外的 gap。中文 gap 只包 1～2 个大写拉丁变量（``O``、``BD``），无中文 gap
-若是纯数学内容整段包；``\\fillin`` / ``\\paren`` 作答位、URL、Markdown 链接目标
-原样保留，只包装它们之间的普通文本；其余反斜杠命令所在的片段整片跳过，避免把
+识别/文字直取的成品在入库前过这一遍：已有 ``$...$`` / ``$$...$$`` 段只做
+标点口径归一（句读外移、坐标折半角、简单并列拆分），不改公式本体；段外 gap
+才补包装。中文 gap 只包 1～2 个大写拉丁变量（``O``、``BD``）与裸坐标
+（``点(1,2)处``）；无中文 gap 若是纯数学内容整段包，顶层并列的简单项逐项成式
+（``A, C, C_1, A_1`` → ``$A$，$C$，$C_1$，$A_1$``），裸坐标整段成式。
+``\\fillin`` / ``\\paren`` 作答位、URL、Markdown 链接目标原样保留，只包装它们
+之间的普通文本；其余反斜杠命令所在的片段整片跳过，避免把
 ``\\triangle ABC`` 或整串选项包坏。
 """
 
@@ -11,7 +14,7 @@ from __future__ import annotations
 
 import re
 
-from jzo_plugin_sdk.content import latex_style_dict
+from jzo_plugin_sdk.content import latex_style_dict, math_terms
 
 # 原样保留的受保护片段：作答位命令（可选 * 与可选 [...]/{..} 参数）、URL、Markdown 链接目标。
 _PROTECTED = re.compile(
@@ -31,6 +34,55 @@ _OPTION_LABEL = re.compile(r"[A-HＡ-Ｈ]\s*[.．、:：)）]")
 _MATH_LETTER = re.compile(r"[A-Za-z\u0370-\u03ff]")
 
 
+def _uppercase_vars(text: str, offset: int, length: int,
+                    left_block: bool, right_block: bool) -> str:
+    """包 1～2 个大写变量；紧贴相邻数学段且会拼出 ``$$`` 的两端不包。"""
+
+    def replace(match: re.Match[str]) -> str:
+        start, end = offset + match.start(), offset + match.end()
+        if (start == 0 and left_block) or (end == length and right_block):
+            return match.group(1)
+        return "$" + match.group(1) + "$"
+
+    return _UPPER_WORD.sub(replace, text)
+
+
+# 公式边界上的 ASCII 句读折成全角：math 内保持半角，公式外中文正文用全角。
+_BOUNDARY_PUNCT = {",": "，", ".": "。", ":": "：", ";": "；",
+                   "?": "？", "!": "！"}
+
+
+def _fullwidth_boundary(text: str, after_math: bool, before_math: bool) -> str:
+    """紧贴公式一侧的 ASCII 句读改成全角；旁有空格则不视为紧贴。"""
+    if not text:
+        return text
+    if after_math and text[0] in _BOUNDARY_PUNCT:
+        text = _BOUNDARY_PUNCT[text[0]] + text[1:]
+    if before_math and text[-1] in _BOUNDARY_PUNCT:
+        text = text[:-1] + _BOUNDARY_PUNCT[text[-1]]
+    return text
+
+
+def _wrap_cjk(segment: str, left_block: bool, right_block: bool) -> str:
+    """中文片段：裸坐标整段包，其余只包 1～2 个大写变量。"""
+    pieces: list[str] = []
+    cursor = 0
+    for start, end in math_terms.coordinate_spans(segment):
+        pieces.append(_uppercase_vars(
+            segment[cursor:start], cursor, len(segment), left_block, right_block
+        ))
+        coord = math_terms.normalize_coordinate(segment[start:end])
+        if (start == 0 and left_block) or (end == len(segment) and right_block):
+            pieces.append(segment[start:end])
+        else:
+            pieces.append("$" + coord + "$")
+        cursor = end
+    pieces.append(_uppercase_vars(
+        segment[cursor:], cursor, len(segment), left_block, right_block
+    ))
+    return "".join(pieces)
+
+
 def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     """包装一段不含受保护片段的普通文本。
 
@@ -45,19 +97,24 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     left_block = left_math and not lead
     right_block = right_math and not trail
     if _CJK.search(segment):
-        return _UPPER_WORD.sub(
-            lambda match: match.group(1) if (
-                (match.start() == 0 and left_block)
-                or (match.end() == len(segment) and right_block)
-            ) else "$" + match.group(1) + "$",
-            segment,
-        )
+        return _wrap_cjk(segment, left_block, right_block)
     core = segment.strip()
     if not core or left_block or right_block:
         return segment
-    if _OPTION_LABEL.search(core) or not _MATH_LETTER.search(core):
+    if _OPTION_LABEL.search(core):
         return segment
-    return lead + "$" + core + "$" + trail
+    core, tail = math_terms.split_sentence_tail(core)
+    if not core:
+        return segment
+    coord = math_terms.normalize_coordinate(core)
+    if coord:
+        return lead + "$" + coord + "$" + tail + trail
+    parts = math_terms.split_parallel(core)
+    if parts:
+        return lead + "，".join("$" + part + "$" for part in parts) + tail + trail
+    if not _MATH_LETTER.search(core):
+        return segment
+    return lead + "$" + core + "$" + tail + trail
 
 
 def _wrap_gap(gap: str, after_math: bool, before_math: bool) -> str:
@@ -81,16 +138,65 @@ def _wrap_gap(gap: str, after_math: bool, before_math: bool) -> str:
         if protected:
             pieces.append(text)
             continue
-        pieces.append(_wrap_plain(
-            text,
-            after_math and index == first_plain,
-            before_math and index == last_plain,
-        ))
+        after = after_math and index == first_plain
+        before = before_math and index == last_plain
+        pieces.append(_wrap_plain(_fullwidth_boundary(text, after, before),
+                                  after, before))
     return "".join(pieces)
 
 
+# 行内公式内部的并列逗号统一半角；``\text{...}`` 里的中文标点原样保留。
+_TEXT_GROUP = re.compile(r"\\text\{[^{}]*\}")
+
+
+def _ascii_math_commas(inner: str) -> str:
+    """公式内部的全角逗号折回半角，跳过 ``\\text{...}`` 文本组。"""
+    if "，" not in inner:
+        return inner
+    pieces: list[str] = []
+    cursor = 0
+    for match in _TEXT_GROUP.finditer(inner):
+        pieces.append(inner[cursor:match.start()].replace("，", ","))
+        pieces.append(match.group(0))
+        cursor = match.end()
+    pieces.append(inner[cursor:].replace("，", ","))
+    return "".join(pieces)
+
+
+def _point_list_parts(inner: str) -> list[str] | None:
+    """已定界公式里的点列：只认大写字母开头的简单项（``A, C_1, A_1``）。
+
+    小写变量并列（``$a, b$``）属于原公式语义，不在入库阶段拆开。
+    """
+    parts = math_terms.split_parallel(inner)
+    if not parts or any(not ("A" <= part[0] <= "Z") for part in parts):
+        return None
+    return parts
+
+
+def _normalize_span(span: str) -> str:
+    """已在公式定界符里的内容：只做句读外移、坐标折半角、点列拆分。
+
+    ``$$...$$`` 块公式整块保留；行内公式若整段是大写点列（``$A, C$``），
+    拆成逐项成式并用全角逗号连接，保证公式内外标点口径一致。
+    """
+    if not span.startswith("$") or span.startswith("$$") or not span.endswith("$"):
+        return span
+    inner = _ascii_math_commas(span[1:-1])
+    body, tail = math_terms.split_sentence_tail(inner)
+    if not body:
+        return span
+    coord = math_terms.normalize_coordinate(body)
+    if coord:
+        return "$" + coord + "$" + tail
+    parts = _point_list_parts(body)
+    if parts:
+        return "，".join("$" + part + "$" for part in parts) + tail
+    return "$" + body + "$" + tail
+
+
 def wrap_text(text: str) -> str:
-    """按 ``math_spans`` 切段，只包装数学段外的 gap；已有公式段原样保留。"""
+    """按 ``math_spans`` 切段，只包装数学段外的 gap；已有公式段做标点归一口径。"""
     if not isinstance(text, str) or not text:
         return text
     spans = latex_style_dict.math_spans(text)
@@ -101,7 +207,7 @@ def wrap_text(text: str) -> str:
     for start, end, _unclosed in spans:
         if cursor < start:
             pieces.append(_wrap_gap(text[cursor:start], cursor > 0, True))
-        pieces.append(text[start:end])
+        pieces.append(_normalize_span(text[start:end]))
         cursor = end
     if cursor < len(text):
         pieces.append(_wrap_gap(text[cursor:], cursor > 0, False))

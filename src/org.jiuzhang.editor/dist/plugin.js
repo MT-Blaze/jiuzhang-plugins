@@ -324,7 +324,7 @@
   var noteFieldNode = uiFormat.noteFieldNode;
   var setFormatButtons = uiFormat.setFormatButtons;
   var setSwapButton = uiFormat.setSwapButton;
-  var toggleSwapFromPanel = uiFormat.toggleSwapFromPanel; var uiReidentify = window.JzoEditorReidentify.create({ coreState: coreState, dockWarn: dockWarn, el: el, hostCall: hostCall, markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); }, refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); }, replaceField: replaceField, toast: toast, writeBackSourceText: function () { return uiColumns.writeBackSourceText.apply(uiColumns, arguments); } }); // T6 审核重认（整块下架：删本行后半与 uiColumns deps 的 reidentify）
+  var toggleSwapFromPanel = uiFormat.toggleSwapFromPanel;
 
   // 渲染栏顶部只读元数据条：独立一小块，整块删掉不影响渲染正文。
   var uiMetaStrip = window.JzoEditorMetaStrip.create({
@@ -365,7 +365,7 @@
     // 原卷页失败徽标（可整块下架）。
     renderPageFailure: uiFailureSurface.renderPageBadge,
     toast: toast,
-    coreState: coreState, reidentify: uiReidentify,
+    coreState: coreState,
   });
   var applyAiPatch = uiColumns.applyAiPatch;
   var itemImage = uiColumns.itemImage;
@@ -511,7 +511,7 @@
     // 循环引用：onFormChange 归更下面的 uiPanel，本块排得靠前，只能等它就位后再取。
     onFormChange: function () { return uiPanel.onFormChange.apply(uiPanel, arguments); },
     panelSay: panelSay,
-    parseExamSource: parseExamSource, patchIdFor: patchIdFor,
+    parseExamSource: parseExamSource,
     publish: publish,
     splitTags: splitTags,
     // 循环引用：toggleTopic 归更下面的 uiTopics，本块排得靠前，只能等它就位后再取。
@@ -532,7 +532,6 @@
   var uiPanel = window.JzoEditorPanel.create({
     dom: dom,
     aiClear: aiClear,
-    clearAnswerEditor: uiPanelGlue.answerEditor.clear,
     clearDup: uiApprove.clearDupWarning,
     collapseMetaSection: collapseMetaSection, panelSay: panelSay,
     precheckDup: precheckDup,
@@ -540,9 +539,9 @@
     // 表单一有动静就重算辅助栏那圈琥珀灯（判据 5.2：左侧题卡与右侧辅助栏边缘同时亮）。
     repaintPanel: uiAmber.repaintPanel,
     presetDifficulty: uiSettings.presetDifficulty,
-    // 分值/难度一改，渲染栏题卡顶部的只读条同步换字（不重排整行、不抢输入焦点）。
+    // 难度一改，渲染栏题卡顶部的只读条同步换字（不重排整行、不抢输入焦点）。
     paintMetaStrip: uiColumns.refreshMetaStrip,
-    renderAi: renderAi, renderAnswerEditor: uiPanelGlue.answerEditor.render,
+    renderAi: renderAi,
     // 循环引用：renderBatchMeta 归更下面的 uiStdName，本块排得靠前，只能等它就位后再取。
     renderBatchMeta: function () { return uiStdName.renderBatchMeta.apply(uiStdName, arguments); },
     renderMounted: renderMounted,
@@ -735,7 +734,7 @@
     toggleSwapFromPanel: toggleSwapFromPanel,
     wireGhost: wireGhost,
     wireGhostCell: wireGhostCell,
-    wireAnswerEditor: uiPanelGlue.answerEditor.wire, wireIntake: wireIntake,
+    wireIntake: wireIntake,
     wirePoolPanel: uiPoolPanel.wire,
     wireDupJudge: uiDupJudge.wire,
     wireAmber: uiAmber.wireApproveAll,

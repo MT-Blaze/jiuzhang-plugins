@@ -178,6 +178,8 @@
         if (!result || result.ok !== true) {
           var failure = new Error((result && result.detail) || "模型没有回话");
           failure.detail = String((result && result.detail) || "");
+          failure.code = String((result && result.code) || "");
+          failure.needsReview = Boolean(result && result.needs_review);
           throw failure;
         }
         return result;
@@ -220,8 +222,14 @@
           button.setAttribute("data-error", "true");
           button.setAttribute("title", shortError(error) + "（详见底部报错诊断）");
         }
-        toast("第 " + (index + 1) + " 题" + verb + "失败，详见报错诊断", "error");
-        dockWarn("第 " + (index + 1) + " 题 AI " + verb + "失败：" + shortError(error), errorDetail(error));
+        if (error && error.needsReview) {
+          toast("第 " + (index + 1) + " 题题型待人工确认，已保留在待审", "info");
+          dockWarn("第 " + (index + 1) + " 题 AI " + verb + "未写库：题型无法确认，"
+            + "请在待审里手动选择题型后再存。", errorDetail(error));
+        } else {
+          toast("第 " + (index + 1) + " 题" + verb + "失败，详见报错诊断", "error");
+          dockWarn("第 " + (index + 1) + " 题 AI " + verb + "失败：" + shortError(error), errorDetail(error));
+        }
       }).catch(function (error) {
         markBusy(button, false);
         if (button) {

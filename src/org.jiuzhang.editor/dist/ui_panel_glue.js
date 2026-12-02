@@ -52,15 +52,9 @@
     var panelRoot = deps.dom.panelRoot;
     var panelTagListEl = deps.dom.panelTagListEl;
     var panelTagsEl = deps.dom.panelTagsEl;
-    var patchIdFor = deps.patchIdFor;
+    var panelToolsEl = deps.dom.panelToolsEl;
     var renderBodyEl = deps.dom.renderBodyEl;
     var sourceBodyEl = deps.dom.sourceBodyEl;
-
-  // 第三层：答案与解析两只可编辑框（独立模块：删此块+脚本行+#epAnswerSec 即可整块下架）。
-  var answerEditor = window.JzoEditorAnswerEditor.create({
-    coreState: coreState, dom: deps.dom, hostCall: hostCall,
-    parseExamSource: parseExamSource, patchIdFor: patchIdFor,
-  });
 
   // ---------- 幽灵胶囊（军令 #29 / #30）：标签与考向共用一套 ----------
   // 空壳、候选、高亮与已经挂上的胶囊都在 dist/ui_capsule.js 里；
@@ -162,6 +156,7 @@
   var breath = window.JzoBreath.create({
     rows: [imageBodyEl, sourceBodyEl, renderBodyEl],
     panelRoot: panelRoot,
+    panelToolsEl: panelToolsEl,
     panelMetaSecEl: panelMetaSecEl,
     panelMetaFoldEl: panelMetaFoldEl,
     panelMetaSummaryEl: panelMetaSummaryEl,
@@ -214,7 +209,6 @@
   }
 
     return {
-      answerEditor: answerEditor,
       applyDraftSelection: applyDraftSelection,
       breath: breath,
       capsule: capsule,

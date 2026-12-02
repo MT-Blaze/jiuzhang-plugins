@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...ai.recognition import type_guard
 from ...pending import assets
 
 _URI_PREFIXES = ("/static/pending/", "/static/uploads/")
@@ -66,16 +67,22 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any]) -> dict[str
         for option in (question.get("options") or [])
         if isinstance(option, dict) and str(option.get("content") or "").strip()
     ]
-    kind = str(question.get("type") or "")
+    kind, reason = type_guard.resolve_type(
+        question.get("type"), options=options, answer=question.get("answer"))
+    if kind is None:
+        raise ValueError("AI 题型不合法：%s" % reason)
     document = _document(
         str(question.get("stem") or ""),
         options,
-        str(question.get("answer") or ""),
+        type_guard.answer_text(question.get("answer")),
         1 if kind == "fill_blank" else 0,
         str(question.get("solution") or ""),
         str(question.get("question_no")
             or (base.get("source") or {}).get("question_no") or ""),
     )
+    # _document 按选项/空位反推题型；AI 已给出合法五型时必须原样保留，
+    # 否则 proof 会被降成 solution、multiple_choice 会被答案字母数改成单选。
+    document["type"] = kind
     difficulty = str(question.get("difficulty") or "").upper()
     if difficulty:
         document["difficulty"] = difficulty or DEFAULT_DIFFICULTY

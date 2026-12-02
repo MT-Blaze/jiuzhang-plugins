@@ -18,7 +18,7 @@
   var DIFFICULTY_LABELS = { L1: "基础", L2: "中档", L3: "难", L4: "压轴" };
   var TYPE_LABELS = {
     single_choice: "单选", multiple_choice: "多选",
-    fill_blank: "填空", solution: "解答"
+    fill_blank: "填空", solution: "解答", proof: "证明"
   };
 
   // 热力图时间档位：后端一次返回 365 天，切档只在前端按日期切片，不再往返请求。
@@ -357,7 +357,7 @@
   // 不依赖 DOM 与激活状态（宿主会为命令自动开页签）。
   var COMMAND_GRADES = ["高一", "高二", "高三"];
   var COMMAND_DIFFICULTIES = ["L1", "L2", "L3", "L4"];
-  var COMMAND_TYPES = ["single_choice", "multiple_choice", "fill_blank", "solution"];
+  var COMMAND_TYPES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
 
   function cut(value, max) {
     if (typeof value !== "string") return "";

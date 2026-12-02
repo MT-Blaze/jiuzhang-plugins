@@ -40,7 +40,7 @@ class Question(_OmitAbsent):
 
     id: str = Field(..., description="题目唯一 ID")
     schema_version: str = Field(..., description="Schema 版本")
-    type: str = Field(..., description="题型 single_choice/multiple_choice/fill_blank/solution/proof/unknown")
+    type: str = Field(..., description="题型 single_choice/multiple_choice/fill_blank/solution/proof")
     stem: str = Field(..., description="题干 Markdown + LaTeX")
     difficulty: str = Field(..., description="难度 L1/L2/L3/L4")
     options: list[QuestionOption] | None = Field(None, description="选择题选项数组")

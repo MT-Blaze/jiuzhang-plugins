@@ -26,7 +26,7 @@
     var publishSelectionSoon = deps.publishSelectionSoon;
     var queueWorklistSave = deps.queueWorklistSave;
     var renderPool = deps.renderPool;
-    var replaceField = deps.replaceField; var reidentify = deps.reidentify; // T6 审核重认钩子（整块下架删这半行与 renderQuestionBlock 末尾 decorate）
+    var replaceField = deps.replaceField;
     var safeAssetUri = deps.safeAssetUri, imageUri = deps.imageUri;
     var setFormatButtons = deps.setFormatButtons;
     var amberReasons = deps.amberReasons;
@@ -331,7 +331,7 @@
     block.setAttribute("data-errors", String(parsed.errors.length));
     item.errorCount = parsed.errors.length;
     var meta = metaFor ? metaFor(item, {}) : {};
-    // 只读信息条（待审进度 + 原卷题号 / 题型 / 分值 / 难度）：永远排在本行最上方。
+    // 只读信息条（待审进度 + 原卷题号 / 题型 / 难度）：永远排在本行最上方。
     if (metaStrip) block.appendChild(
       metaStrip.render(item, index, parsed, meta, state.items.length));
     // 琥珀灯（军令 #32 · 判据 5.2）：这一题还有未清项就在卡片边缘点灯。
@@ -390,11 +390,11 @@
       appendBody(analysis, parsed.analysis);
       block.appendChild(analysis);
     }
-    if (parsed.stray) block.appendChild(el("pre", "ed-raw", parsed.stray)); if (reidentify) reidentify.decorate(block, item, index);
+    if (parsed.stray) block.appendChild(el("pre", "ed-raw", parsed.stray));
     return block;
   }
 
-  /** 辅助栏改了分值/难度：只换这一题顶部的元数据条，不重排整行、不抢表单焦点。 */
+  /** 辅助栏改了难度：只换这一题顶部的元数据条，不重排整行、不抢表单焦点。 */
   function refreshMetaStrip(index, meta) {
     if (!metaStrip) return;
     var item = state.items[index];
@@ -411,8 +411,8 @@
   function growTextarea(node) {
     node.style.height = "auto";
     node.style.height = Math.max(node.scrollHeight, 60) + "px";
+    if (window.JzoSrcHighlight) window.JzoSrcHighlight.refresh(node);
   }
-
   /**
    * 行高取三栏较高者：三栏共用一条滚动，短栏余下的高度正是那层极淡底色。
    *

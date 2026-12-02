@@ -37,10 +37,10 @@
   var OPTION_KEYS = "ABCDEFGH".split("");
   var COMMAND_QUESTION_ID_RE = /^q_[A-Za-z0-9_-]{1,78}$/;
   var TOPIC_ID_RE = /^tp_(bo|ch|se|kx)[0-9a-f]{8}$/;
-  var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution"];
+  var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
   var TYPE_LABELS = {
     single_choice: "单选题", multiple_choice: "多选题",
-    fill_blank: "填空题", solution: "解答题"
+    fill_blank: "填空题", solution: "解答题", proof: "证明题"
   };
   var DIFFICULTY_VALUES = ["L1", "L2", "L3", "L4"];
   var DIFFICULTY_LABELS = { L1: "L1 基础", L2: "L2 中档", L3: "L3 难", L4: "L4 压轴" };

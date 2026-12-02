@@ -76,7 +76,7 @@ description = "难度过滤：L1 基础、L2 中档、L3 难、L4 压轴"
 
 [contributes.commands.params_schema.properties.type]
 type = "string"
-enum = ["single_choice", "multiple_choice", "fill_blank", "solution"]
+enum = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"]
 description = "题型过滤"
 
 [contributes.commands.params_schema.properties.limit]

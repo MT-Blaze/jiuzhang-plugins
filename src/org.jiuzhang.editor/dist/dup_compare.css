@@ -74,6 +74,7 @@
   padding: 12px 14px;
   background: var(--card);
   color: var(--ink);
+  caret-color: var(--ink);
   font-family: var(--font-mono, Consolas, monospace);
   font-size: 13px;
   line-height: 1.65;

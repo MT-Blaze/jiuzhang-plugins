@@ -57,7 +57,7 @@ COLUMN_ORDER = (
     "updated_at",
 )
 FILTER_FIELDS = {
-    "type": ("single_choice", "multiple_choice", "fill_blank", "solution", "proof", "unknown"),
+    "type": ("single_choice", "multiple_choice", "fill_blank", "solution", "proof"),
     "difficulty": DIFFICULTY_LEVELS,
     "status": ("draft", "published", "archived"),
 }

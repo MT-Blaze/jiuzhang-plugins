@@ -135,9 +135,6 @@
     // 契约根字段 grade 在 create 通道里没人读——沿用 v1 录题插件的键双写一次，否则年级落库即丢。
     var editorExt = extras["org.jiuzhang.editor"] || {};
     if (doc.grade) editorExt.grade = doc.grade;
-    // 分值同样没有契约字段：只存进插件自己的扩展里，题目正文一个字都不多。
-    var scoreText = String(meta.score == null ? "" : meta.score).trim().slice(0, 8);
-    if (scoreText) editorExt.score = scoreText;
     if (Object.keys(editorExt).length) extras["org.jiuzhang.editor"] = editorExt;
     if (Object.keys(extras).length) doc.extensions = extras;
     return doc;
@@ -183,8 +180,7 @@
     var out = {
       exam_type: examType,
       region: national ? "" : String(source.region || batch.region || ""),
-      question_no: source.question_no || "",
-      score: Number(meta.score) || 0
+      question_no: source.question_no || ""
     };
     if (examLevel) out.exam_level = examLevel;
     if (source.paper_title) out.paper_title = String(source.paper_title);
@@ -225,7 +221,7 @@
     if (!doc.stem) problems.push("题干不能为空");
     if (doc.stem.length > STEM_MAX) problems.push("题干过长（上限 " + STEM_MAX + " 字）");
     if (TYPE_VALUES.indexOf(doc.type) < 0) {
-      problems.push("题库只收单选、多选、填空、解答四类题型，当前判为「" + (doc.type || "未知") + "」");
+      problems.push("题库只收单选、多选、填空、解答、证明五类题型，当前判为「" + (doc.type || "未知") + "」");
     }
     var isChoice = doc.type === "single_choice" || doc.type === "multiple_choice";
     if (isChoice) {

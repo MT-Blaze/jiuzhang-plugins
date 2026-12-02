@@ -58,7 +58,6 @@ _ANSWER_HEAD_RE = re.compile(r"^\s*答案\s*[:：]\s*([^\n]*)")
 
 # 主问题题号：边界规则单源在 boundaries；此处别名保留给既有调用方。
 _HEAD_NUM_RE = boundaries.HEAD_NUM_RE
-_FILLIN_RE = re.compile(r"\\fillin(?![A-Za-z])")
 
 # 无题号兜底段的发问词：求、证、算、判这类才像是在问一道题。
 _ASK_RE = re.compile(
@@ -284,7 +283,7 @@ def _document_from_exam_zh(block: dict[str, Any],
             analysis = solution
     options = [{"key": chr(ord("A") + index), "content": item}
                for index, item in enumerate(choices)]
-    blanks = len(_FILLIN_RE.findall(stem))
+    blanks = question_parser.count_blanks(stem)
     return _document(stem, options, answer_text, blanks, analysis, warnings=warnings)
 
 

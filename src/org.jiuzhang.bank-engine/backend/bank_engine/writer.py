@@ -19,7 +19,7 @@ from jzo_plugin_sdk import EntryRejected
 from .exam_key import exam_natural_key, find_exam_id
 from .exam_orgs import ensure_exam_org
 from .models import CreatedQuestion, NewExam, NewImage, NewQuestion
-from .seeds.curriculum import QUESTION_TYPE_CHOICE_ID
+from .seeds.curriculum import QUESTION_TYPE_CHOICE_IDS
 
 OPTION_LABEL_RE = re.compile(r"^[A-H]$")
 IMAGE_SLOTS = ("stem", "answer", "solution", "option")
@@ -71,7 +71,7 @@ def _validate(conn: sqlite3.Connection, question: NewQuestion, *,
         if option.label in labels:
             problems.append("选项标号 " + option.label + " 重复")
         labels.append(option.label)
-    is_choice = question.question_type_id == QUESTION_TYPE_CHOICE_ID
+    is_choice = question.question_type_id in QUESTION_TYPE_CHOICE_IDS
     if is_choice:
         if len(question.options) < 2:
             problems.append("选择题至少要有两个选项")

@@ -24,7 +24,7 @@
   <link rel="stylesheet" href="panel_biz.css">
   <link rel="stylesheet" href="effects.css">
   <!-- 失败显性化（可整块下架）：删这一行与下面 ui_failure_surface.js 那一行即可。 -->
-  <link rel="stylesheet" href="failure_surface.css"><link rel="stylesheet" href="panel_reidentify.css"><!-- T6 审核重认（整块下架：删这两行引用与 ui_reidentify.js/panel_reidentify.css） --><link rel="stylesheet" href="panel_batch_return.css"><!-- §2 重新识别打回（整块下架：删本引用与 panel_batch_return.css） -->
+  <link rel="stylesheet" href="failure_surface.css"><link rel="stylesheet" href="panel_batch_return.css"><!-- §2 重新识别打回（整块下架：删本引用与 panel_batch_return.css） -->
 </head>
 <body>
   <!-- 画布实例（stage.center）：两屏。
@@ -370,8 +370,29 @@
       </div>
     </section>
 
-    <!-- ============ 滚动区：公共层 → 题目私有层 → 答案解析层 ============ -->
+    <!-- ============ 滚动区：工具栏 → 公共层 → 题目私有层 ============ -->
     <div class="ep-scroll" id="epScroll">
+      <!-- 死锁区（军令 #30）：返回列表 + 源码/卡片 + 布局 + API 配置排在公共层之上；
+           画布上方从此一根毛的按钮都不留。按钮一律不挂图标，只留文字。
+           这一行自己吸顶，公共层与题目层依次叠在它下面。 -->
+      <div class="ep-head-tools" id="epHeadTools" role="group" aria-label="画布视图">
+        <button type="button" class="ep-btn ep-back-btn ep-mini-btn" id="epBackList"
+                title="回到批次列表">返回列表</button>
+        <div class="ep-seg" role="group" aria-label="源码格式">
+          <button type="button" class="ep-seg-btn is-on" id="epFmtLatex" data-format="latex"
+                  aria-pressed="true" title="源码 · 标准 LaTeX">源码</button>
+          <button type="button" class="ep-seg-btn" id="epFmtBoxed" data-format="boxed"
+                  aria-pressed="false" title="卡片 · 框框视图">卡片</button>
+        </div>
+        <button type="button" class="ep-btn ep-swap-btn ep-mini-btn" id="epSwap" aria-pressed="false"
+                title="源码与渲染左右互换">布局</button>
+        <!-- API 配置中心（终极军令 任务一）：双栏内联视图住在画布那帧（这一帧只有 300px 宽），
+             这里只负责发一句「打开」，密钥原文与出网全走宿主代持的 ai.* 通道。 -->
+        <button type="button" class="ep-btn ep-mini-btn" id="epAiConfig"
+                title="密钥池与任务指派">API 配置</button>
+        <span class="ep-sr" id="epViewNote">源码与卡片只改画布中栏的编辑视图。</span>
+      </div>
+
       <section class="ep-sec ep-meta" id="epMetaSec" data-fold="open" aria-label="批次公共元数据">
         <button type="button" class="ep-fold-head" id="epMetaFold" aria-expanded="true"
                 aria-controls="epMetaFoldBody" title="点标题展开或收起；画布一滚动就自动收起">
@@ -515,30 +536,11 @@
           <span class="ep-badge" id="epStatus" data-status="pending" data-dirty="false">● 待审核</span>
           <span class="ep-head-count" id="epProgress" data-active="0" data-total="0">第 — / — 题</span>
         </div>
-        <!-- 死锁区第二行（军令 #30）：返回列表 + 源码/卡片 + 布局全部挤在同一行；
-             画布上方从此一根毛的按钮都不留。按钮一律不挂图标，只留文字。 -->
-        <div class="ep-head-tools" id="epHeadTools" role="group" aria-label="画布视图">
-          <button type="button" class="ep-btn ep-back-btn ep-mini-btn" id="epBackList"
-                  title="回到批次列表">返回列表</button>
-          <div class="ep-seg" role="group" aria-label="源码格式">
-            <button type="button" class="ep-seg-btn is-on" id="epFmtLatex" data-format="latex"
-                    aria-pressed="true" title="源码 · 标准 LaTeX">源码</button>
-            <button type="button" class="ep-seg-btn" id="epFmtBoxed" data-format="boxed"
-                    aria-pressed="false" title="卡片 · 框框视图">卡片</button>
-          </div>
-          <button type="button" class="ep-btn ep-swap-btn ep-mini-btn" id="epSwap" aria-pressed="false"
-                  title="源码与渲染左右互换">布局</button>
-          <!-- API 配置中心（终极军令 任务一）：双栏内联视图住在画布那帧（这一帧只有 300px 宽），
-               这里只负责发一句「打开」，密钥原文与出网全走宿主代持的 ai.* 通道。 -->
-          <button type="button" class="ep-btn ep-mini-btn" id="epAiConfig"
-                  title="密钥池与任务指派">API 配置</button>
-          <span class="ep-sr" id="epViewNote">源码与卡片只改画布中栏的编辑视图。</span>
-        </div>
         <p class="ep-batch" id="edBatchNote" role="status" aria-live="polite"
            data-batch="idle">辅助栏跟随当前题</p>
         <span class="ep-sr" id="epConfidence" data-confidence="">置信度 —（假数据占位）</span>
 
-        <!-- 私有字段第一行（终极军令任务三）：题号 | 题型 | 分值 | 难度。
+        <!-- 私有字段第一行（终极军令任务三）：题号 | 题型 | 难度。
              窄栏自动折行（flex-wrap），一行放不下就换到下一行，不许撑破面板。 -->
         <div class="ep-head-grid">
           <label class="ep-mini">
@@ -548,11 +550,6 @@
           <label class="ep-mini">
             <span class="ep-mini-label">题型</span>
             <select id="epType" class="ep-mini-select" aria-describedby="epTypeNote"></select>
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">分值</span>
-            <input id="epScore" class="ep-mini-input" type="text" inputmode="decimal"
-                   maxlength="6" placeholder="5">
           </label>
           <label class="ep-mini">
             <span class="ep-mini-label">难度</span>
@@ -703,27 +700,6 @@
           </div>
         </div>
       </section>
-
-      <!-- ============ 第三层：解析私有元数据（吸底） ============
-           答案与解析各一只可编辑框，改完自动经宿主回填画布源码；
-           它不是整段源码、也不是渲染预览，按军令 #23 仍在辅助栏红线之内。 -->
-      <section class="ep-sec ep-answer" id="epAnswerSec" aria-label="答案与解析">
-        <div class="ep-answer-head">
-          <h3 class="ep-sec-title">答案与解析</h3>
-          <span class="ep-hint ep-answer-note" id="epAnswerNote" role="status"
-                aria-live="polite">改完自动回填画布，未入库</span>
-        </div>
-        <label class="ep-answer-field">
-          <span class="ep-label">答案</span>
-          <textarea id="epAnswerInput" class="ep-input ep-answer-input" rows="1" maxlength="20000"
-                    placeholder="如：A / 42 / x=1"></textarea>
-        </label>
-        <label class="ep-answer-field">
-          <span class="ep-label">解析</span>
-          <textarea id="epAnalysisInput" class="ep-input ep-analysis-input" rows="3" maxlength="20000"
-                    placeholder="解析正文；「答案：」行由上面那只框管"></textarea>
-        </label>
-      </section>
     </div>
 
     <!-- ============ 底部固定：审核动作 + 台账 ============ -->
@@ -854,10 +830,10 @@
   <script src="ui_split_board.js"></script>
   <script src="ui_meta_strip.js"></script>
   <script src="ui_columns_scan.js"></script>
+  <script src="ui_src_highlight.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
   <script src="ui_panel.js"></script>
-  <script src="ui_answer_editor.js"></script>
   <script src="ui_layout.js"></script>
   <script src="core_selection.js"></script>
   <script src="ui_format.js"></script>
@@ -892,7 +868,7 @@
   <script src="core_protocol.js"></script>
   <script src="ui_boot.js"></script>
   <script src="dev_probe_api.js"></script>
-  <script src="ui_failure_surface.js"></script><script src="ui_reidentify.js"></script><!-- T6 审核重认（整块下架：删本行后半与 panel_reidentify.css 引用） -->
+  <script src="ui_failure_surface.js"></script>
   <script src="plugin.js"></script>
 </body>
 </html>

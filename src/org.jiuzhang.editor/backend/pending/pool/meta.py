@@ -31,6 +31,7 @@ TYPE_LABELS = {
     "multiple_choice": "多选题",
     "fill_blank": "填空题",
     "solution": "解答题",
+    "proof": "证明题",
 }
 
 

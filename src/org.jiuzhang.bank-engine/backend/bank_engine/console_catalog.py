@@ -18,7 +18,7 @@ def _subs(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 _FOUNDATION = [
     {"table": "dict_subjects", "name": "学科", "desc": "语数英等 15 个一级学科。"},
     {"table": "dict_grades", "name": "年级", "desc": "小学到高三 12 个年级，含学段归属。"},
-    {"table": "dict_question_types", "name": "题型", "desc": "选择 / 填空 / 解答三类。"},
+    {"table": "dict_question_types", "name": "题型", "desc": "单选 / 多选 / 填空 / 解答 / 证明五类。"},
     {"table": "dict_difficulties", "name": "难度", "desc": "L1–L5 五级难度。"},
     {"table": "dict_question_qualities", "name": "题目质量", "desc": "正常 / 待审 / 精品等质量标记。"},
     {"table": "dict_exam_levels", "name": "考试层级", "desc": "全国统考、跨省联考、省级统考……学校统考 7 级。"},

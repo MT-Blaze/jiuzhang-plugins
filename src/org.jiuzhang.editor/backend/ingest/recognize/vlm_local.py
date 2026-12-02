@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import vlm_notation
+from ...ai.recognition import type_guard
 from . import shared as recognize_shared
 
 logger = logging.getLogger(__name__)
@@ -30,7 +31,8 @@ ERROR_BODY_LIMIT = 2048
 RESTART_BUDGET_PER_RUN = 3
 RESTARTABLE_KINDS = frozenset({"mtmd", "conn"})
 
-QUESTION_PROMPT = r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+QUESTION_PROMPT = (
+    r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
 - "type": "single_choice" | "multiple_choice" | "fill_blank" | "solution" | "proof"
 - "stem": 题干正文（含公式，行内公式用 $...$，独立公式用 $$...$$，不要带题号，不要带选项）
@@ -39,9 +41,13 @@ QUESTION_PROMPT = r"""你是数学试卷录题助手。看题图，只输出一�
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
 - "difficulty": "L1" | "L2" | "L3" | "L4"（拿不准就 "L2"）
+"""
+    + type_guard.PROMPT_RULES
+    + r"""
 铁律：只转录看得见的内容，看不清就留空串；答案与解析只能照抄原图，绝不自己解题、推导或补写；绝不编造答案、选项或题号。
 公式：行内公式只用 $...$，独立公式只用 $$...$$，不要写 \( \) 或 \[ \]。
 标点：照抄原卷标点，不要自行添加并列标点。"""
+)
 
 FORMULA_PROMPT = r"""你是公式转写助手。看图中的数学公式，只输出 LaTeX 正文：
 行内形式直接给表达式，不要包 $ 或 $$，不要代码块，不要解释。
@@ -177,6 +183,17 @@ def _question_json(text: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _typed_question(question: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    kind, reason = type_guard.resolve_type(
+        question.get("type"), options=question.get("options"),
+        answer=question.get("answer"))
+    if kind is None:
+        return None, reason
+    typed = dict(question)
+    typed["type"] = kind
+    return typed, ""
+
+
 def recognize_image(png: bytes, endpoint: dict[str, str], *,
                     kind: str = "question",
                     wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
@@ -194,7 +211,24 @@ def recognize_image(png: bytes, endpoint: dict[str, str], *,
     question = _question_json(text)
     if question is None or not str(question.get("stem") or "").strip():
         return {"ok": False, "detail": "本地 VLM 返回的不是可解析的题目 JSON"}
-    question = vlm_notation.normalize_question(question)
+    typed, reason = _typed_question(question)
+    if typed is None:
+        retry = _chat(png, prompt + "\n" + type_guard.TYPE_RETRY_PROMPT,
+                      endpoint, wait=wait)
+        if not retry.get("ok"):
+            return retry
+        question = _question_json(str(retry.get("text") or ""))
+        if question is None or not str(question.get("stem") or "").strip():
+            return {"ok": False, "detail": "本地 VLM 返回的不是可解析的题目 JSON"}
+        typed, reason = _typed_question(question)
+        if typed is None:
+            return {
+                "ok": False,
+                "code": "TYPE_NEEDS_REVIEW",
+                "needs_review": True,
+                "detail": "连续两次没把题型定到五种合法类型（%s）。本题保留在待审，请手动选择题型后再存。" % reason,
+            }
+    question = vlm_notation.normalize_question(typed)
     return {"ok": True, "question": question,
             "detail": "本地 VLM 已识别"}
 

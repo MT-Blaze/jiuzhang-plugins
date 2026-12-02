@@ -66,7 +66,6 @@
     var wireIntake = deps.wireIntake;
     // 重题池辅助栏与【全部入库】那颗钮（军令 #32 · 判据 5.3/5.4/43）：都只在辅助栏这帧接活。
     var wireAmber = deps.wireAmber;
-    var wireAnswerEditor = deps.wireAnswerEditor;
     var wirePoolPanel = deps.wirePoolPanel;
     var wireDupJudge = deps.wireDupJudge;
     // 终极军令 任务一/三：API 配置入口与批量识别只在这帧发声，执行全在画布。
@@ -126,10 +125,7 @@
     var typeNames = engineLabels(meta.question_types, TYPE_LABELS);
     var typeLabels = {};
     TYPE_VALUES.forEach(function (value) {
-      var code = value === "single_choice" || value === "multiple_choice" ? "choice" : value;
-      var suffix = value === "single_choice" ? "（单选）"
-        : value === "multiple_choice" ? "（多选）" : "";
-      typeLabels[value] = (typeNames[code] || TYPE_LABELS[value] || value) + suffix;
+      typeLabels[value] = typeNames[value] || TYPE_LABELS[value] || value;
     });
     fillSelect(panelTypeEl, TYPE_VALUES, typeLabels);
     var difficultyLabels = engineLabels(meta.difficulties, DIFFICULTY_LABELS);
@@ -245,7 +241,6 @@
       panelSchoolConfirmCancelEl.addEventListener("click", cancelSchoolConfirm);
     }
     wireIntake();
-    if (wireAnswerEditor) wireAnswerEditor();
     if (wirePoolPanel) wirePoolPanel();
     if (wireDupJudge) wireDupJudge();
     if (wireAmber) wireAmber();

@@ -35,16 +35,11 @@
     var question = item.question || {};
     var source = question.source || {};
     var taxonomy = question.taxonomy || {};
-    var extensions = question.extensions && typeof question.extensions === "object"
-      ? question.extensions : {};
-    var editorExt = extensions["org.jiuzhang.editor"] && typeof extensions["org.jiuzhang.editor"] === "object"
-      ? extensions["org.jiuzhang.editor"] : {};
     return {
       type: TYPE_VALUES.indexOf(question.type) >= 0 ? question.type : "",
       difficulty: DIFFICULTY_VALUES.indexOf(question.difficulty) >= 0 ? question.difficulty : "L1",
       grade: trunc(question.grade, 20),
       tags: (question.tags || []).slice(0, TAG_LIMIT).join(","),
-      score: trunc(editorExt.score, 8),
       paper_title: trunc(source.paper_title, 120),
       question_no: trunc(source.question_no, 20),
       exam_type: trunc(source.exam_type, 64),

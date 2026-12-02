@@ -1,5 +1,5 @@
 /**
- * ui_meta_strip.js —— 渲染栏每题顶部的只读信息条（待审进度 + 原卷题号 / 题型 / 分值 / 难度）。
+ * ui_meta_strip.js —— 渲染栏每题顶部的只读信息条（待审进度 + 原卷题号 / 题型 / 难度）。
  *
  * 这是一块可以整块下架的展示能力：删掉本文件、index.html 里的一行 <script>、
  * ui_columns.js 里的一行调用与 layout_canvas.css 的 .ed-q-meta 段，渲染栏即回原样。
@@ -35,12 +35,6 @@
       return wrap;
     }
 
-    function scoreText(raw) {
-      var text = String(raw == null ? "" : raw).trim();
-      if (!text) return "分值未设";
-      return /分$/.test(text) ? text : text + "分";
-    }
-
     /** 题号只认原卷：从私有元数据 source.question_no 读，没写就不硬编一个序号。 */
     function questionNo(item, data) {
       var meta = data || {};
@@ -69,7 +63,6 @@
       [
         progressText(item, index, data, total),
         TYPE_LABELS[type] || "题型待定",
-        scoreText(data.score),
         DIFFICULTY_LABELS[difficulty] || "难度未设"
       ].forEach(function (text) {
         strip.appendChild(el("span", "ed-q-meta-item", text));

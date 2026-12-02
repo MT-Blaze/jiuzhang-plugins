@@ -102,6 +102,15 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
     elif incoming and (entry.kind == "fill" or document.get("type") == "fill_blank"):
         if entry.kind == "fill" and not options:
             document["type"] = "fill_blank"
+        # 题型可能刚被答案区从 solution 改成 fill_blank：题干必须重洗作答位，
+        # 否则会出现「填空题却没有 \fillin」的文档。
+        cleaned = question_text.clean_recognized_text(
+            str(document.get("stem") or ""), "fill_blank", label)
+        document["stem"] = cleaned["text"]
+        warnings.extend(cleaned["warnings"])
+        if question_parser.count_blanks(document["stem"]) == 0:
+            warnings.append("%s：已判为填空题，但题干里没有可识别的空位，请人工补答题位"
+                            % label)
         old_final = _existing_final(existing)
         if old_final and old_final != incoming:
             warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"

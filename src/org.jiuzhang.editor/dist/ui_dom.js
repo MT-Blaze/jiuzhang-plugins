@@ -61,6 +61,7 @@
 
       var panelRoot = document.getElementById("epRoot");
       var panelScrollEl = document.getElementById("epScroll");
+      var panelToolsEl = document.getElementById("epHeadTools");
       var panelProgressEl = document.getElementById("epProgress");
       var panelStatusEl = document.getElementById("epStatus");
       var panelConfidenceEl = document.getElementById("epConfidence");
@@ -68,7 +69,6 @@
       var panelTypeNoteEl = document.getElementById("epTypeNote");
       var panelDifficultyEl = document.getElementById("epDifficulty");
       var panelQuestionNoEl = document.getElementById("epQuestionNo");
-      var panelScoreEl = document.getElementById("epScore");
       var panelHeadNoEl = document.getElementById("epHeadNo");
       var panelTagsEl = document.getElementById("epTags");
       var panelTagListEl = document.getElementById("epTagList");
@@ -79,10 +79,6 @@
       var panelMetaSummaryEl = document.getElementById("epMetaSummary");
       var panelMetaConfirmEl = document.getElementById("epMetaConfirm");
       var panelMetaConfirmNoteEl = document.getElementById("epMetaConfirmNote");
-      var panelAnswerSecEl = document.getElementById("epAnswerSec");
-      var panelAnswerInputEl = document.getElementById("epAnswerInput");
-      var panelAnalysisInputEl = document.getElementById("epAnalysisInput");
-      var panelAnswerNoteEl = document.getElementById("epAnswerNote");
       var panelGhostTagMenuEl = document.getElementById("epGhostTagMenu");
       var panelGhostTopicMenuEl = document.getElementById("epGhostTopicMenu");
       var panelGhostKnowledgeMenuEl = document.getElementById("epGhostKnowledgeMenu");
@@ -276,6 +272,7 @@
       basketGoEl: basketGoEl,
       panelRoot: panelRoot,
       panelScrollEl: panelScrollEl,
+      panelToolsEl: panelToolsEl,
       panelProgressEl: panelProgressEl,
       panelStatusEl: panelStatusEl,
       panelConfidenceEl: panelConfidenceEl,
@@ -283,7 +280,6 @@
       panelTypeNoteEl: panelTypeNoteEl,
       panelDifficultyEl: panelDifficultyEl,
       panelQuestionNoEl: panelQuestionNoEl,
-      panelScoreEl: panelScoreEl,
       panelHeadNoEl: panelHeadNoEl,
       panelTagsEl: panelTagsEl,
       panelTagListEl: panelTagListEl,
@@ -294,10 +290,6 @@
       panelMetaSummaryEl: panelMetaSummaryEl,
       panelMetaConfirmEl: panelMetaConfirmEl,
       panelMetaConfirmNoteEl: panelMetaConfirmNoteEl,
-      panelAnswerSecEl: panelAnswerSecEl,
-      panelAnswerInputEl: panelAnswerInputEl,
-      panelAnalysisInputEl: panelAnalysisInputEl,
-      panelAnswerNoteEl: panelAnswerNoteEl,
       panelGhostTagMenuEl: panelGhostTagMenuEl,
       panelGhostTopicMenuEl: panelGhostTopicMenuEl,
       panelGhostKnowledgeMenuEl: panelGhostKnowledgeMenuEl,

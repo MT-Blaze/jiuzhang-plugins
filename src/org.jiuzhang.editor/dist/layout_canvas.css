@@ -332,6 +332,7 @@
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink);
+  caret-color: var(--ink);
   background: var(--card);
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -340,6 +341,48 @@
   white-space: pre-wrap;
   word-break: break-word;
   tab-size: 2;
+}
+
+/* 公式高亮覆盖层：同字体同排版铺在 textarea 背后，只画底色；
+   textarea 保持透明背景与不透明文字，输入、选区、光标、滚动全不受影响。 */
+.ed-src-wrap {
+  position: relative;
+  background: var(--card);
+  border-radius: 4px;
+}
+
+.ed-src-wrap > .ed-src-area {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+.ed-src-highlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  overflow: hidden;
+  pointer-events: none;
+  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: transparent;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+
+.ed-src-math {
+  background: #fff59d;
+  border-radius: 2px;
+}
+
+.ed-src-math-block {
+  background: #fff176;
 }
 
 /* ---------- 卡片：框框视图（框里只有内容，环境名是写死的标签） ---------- */
@@ -393,6 +436,7 @@
   font-size: 12.5px;
   line-height: 1.5;
   color: var(--ink);
+  caret-color: var(--ink);
   background: #fff;
   border: 1px solid var(--line-strong);
   border-left: 3px solid var(--accent);
@@ -427,7 +471,7 @@
   background: var(--card);
 }
 
-/* 每道题最上方的只读信息条：浅灰底、小号字，一眼可见待审进度、原卷题号、题型、分值与难度。
+/* 每道题最上方的只读信息条：浅灰底、小号字，一眼可见待审进度、原卷题号、题型与难度。
    整块可下架：删掉这段与本文件的 .ed-q-meta 规则即可回到原样。 */
 .ed-q-meta {
   display: flex;

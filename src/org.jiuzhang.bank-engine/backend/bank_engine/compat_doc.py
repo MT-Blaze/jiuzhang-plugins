@@ -21,7 +21,6 @@ TYPE_BY_CODE = {
     "fill_blank": "fill_blank",
     "solution": "solution",
     "proof": "proof",
-    "unknown": "unknown",
 }
 CHOICE_TYPES = ("single_choice", "multiple_choice")
 
@@ -52,11 +51,11 @@ def lookups(conn: sqlite3.Connection) -> dict[str, Any]:
 
 
 def type_of(row: sqlite3.Row, options: list[sqlite3.Row], codes: dict[int, str]) -> str:
-    code = codes.get(int(row["question_type_id"]), "unknown")
-    if code == "choice":
-        correct = sum(1 for item in options if int(item["is_correct"]))
-        return "single_choice" if correct <= 1 else "multiple_choice"
-    return TYPE_BY_CODE.get(code, "unknown")
+    code = codes.get(int(row["question_type_id"]))
+    qtype = TYPE_BY_CODE.get(str(code or ""))
+    if qtype is None:
+        raise ValueError("题目引用的题型不在字典里")
+    return qtype
 
 
 def _options(conn: sqlite3.Connection, question_id: str) -> list[sqlite3.Row]:

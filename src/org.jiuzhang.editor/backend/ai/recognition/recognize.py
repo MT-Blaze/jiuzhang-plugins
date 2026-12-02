@@ -23,11 +23,12 @@ from ..platform.client import OpenAICompatibleProvider
 from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
+from . import type_guard
 
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_CONTEXT_CHARS = 12000
-QUESTION_TYPES = {"single_choice", "multiple_choice", "fill_blank", "solution", "proof"}
+QUESTION_TYPES = set(type_guard.QUESTION_TYPES)
 DIFFICULTIES = {"L1", "L2", "L3", "L4"}
 IMAGE_SUFFIX_MIME = {
     ".png": "image/png",
@@ -36,7 +37,8 @@ IMAGE_SUFFIX_MIME = {
     ".webp": "image/webp",
 }
 
-SYSTEM_PROMPT = r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+SYSTEM_PROMPT = (
+    r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
 - "type": "single_choice" | "multiple_choice" | "fill_blank" | "solution" | "proof"
 - "stem": 题干正文（含公式，行内公式用 $...$，不要带题号，不要带选项，不要写 \begin/\end 环境）
@@ -45,10 +47,14 @@ SYSTEM_PROMPT = r"""你是数学试卷录题助手。看题图，只输出一个
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
 - "difficulty": "L1" | "L2" | "L3" | "L4"（拿不准就 "L2"）
+"""
+    + type_guard.PROMPT_RULES
+    + r"""
 铁律：只转录看得见的内容，看不清就留空串；答案与解析只能照抄原图，绝不自己解题、推导或补写；绝不编造答案、选项或题号。
 公式：行内公式只用 $...$，独立公式只用 $$...$$，不要写 \( \) 或 \[ \]。
 标点：照抄原卷标点；原卷有顿号/逗号就保留，原卷没有并列标点就直接输出变量，不要自行添加。
 """
+)
 
 SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责补答案与解析，不改题干、不改选项。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
@@ -125,26 +131,10 @@ def _clean_text(value: Any, limit: int) -> str:
     return text[:limit]
 
 
-def _normalize_type(raw: Any, options: list[dict[str, str]], has_fillin: bool) -> str:
-    text = str(raw or "").strip().lower()
-    aliases = {
-        "choice": "single_choice", "single": "single_choice", "单选": "single_choice",
-        "multiple": "multiple_choice", "多选": "multiple_choice",
-        "fill": "fill_blank", "blank": "fill_blank", "填空": "fill_blank",
-        "proof": "proof", "证明": "proof", "解答": "solution", "solution": "solution",
-    }
-    kind = aliases.get(text, text)
-    if kind not in QUESTION_TYPES:
-        kind = ""
-    if not kind:
-        if options:
-            kind = "single_choice"
-        elif has_fillin:
-            kind = "fill_blank"
-        else:
-            kind = "solution"
-    if kind in ("single_choice", "multiple_choice") and len(options) < 2:
-        kind = "solution"
+def _normalize_type(raw: Any, options: list[dict[str, str]], answer: Any) -> str:
+    kind, reason = type_guard.resolve_type(raw, options=options, answer=answer)
+    if kind is None:
+        raise type_guard.TypeUnresolved(reason, raw)
     return kind
 
 
@@ -172,7 +162,6 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
                 key = OPTION_KEYS[index]
             if content:
                 options.append({"key": key, "content": content})
-    kind = _normalize_type(document.get("type"), options, "\\fillin" in stem)
 
     answer = document.get("answer")
     if isinstance(answer, list):
@@ -181,6 +170,8 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         answer_text = str(answer.get("final") or answer.get("content") or "")
     else:
         answer_text = str(answer or "")
+    kind = _normalize_type(document.get("type"), options, answer_text)
+
     solution = document.get("solution")
     if solution is None:
         solution = document.get("analysis")
@@ -342,7 +333,7 @@ async def recognize(
     payload = dict(context or {})
     if len(wire.dumps(payload, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
         payload = {"type": payload.get("type"), "stem": str(payload.get("stem") or "")[:6000]}
-    user_message = (
+    base_message = (
         "已有信息（可能为空，仅作对照；以图为准）：\n"
         + wire.dumps(payload, ensure_ascii=False)
         + "\n请只输出一个 JSON 对象。"
@@ -355,39 +346,55 @@ async def recognize(
         timeout=120,
         label=binding.name,
     )
-    try:
-        result = await client.chat_completion(
-            system_prompt=SYSTEM_PROMPT,
-            user_message=user_message,
-            temperature=0.1,
-            max_tokens=4000,
-            images=source_images,
-        )
-    except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
-        return {"ok": False, "detail": f"模型调用失败：{exc}"}
+    corrective = ""
+    for attempt in range(2):
+        try:
+            result = await client.chat_completion(
+                system_prompt=SYSTEM_PROMPT,
+                user_message=base_message + corrective,
+                temperature=0.1,
+                max_tokens=4000,
+                images=source_images,
+            )
+        except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
+            return {"ok": False, "detail": f"模型调用失败：{exc}"}
 
-    content = str(result.get("content") or "")
-    try:
-        document = wire.loads(_strip_fences(content))
-    except (TypeError, ValueError):
-        return {"ok": False, "detail": "模型没有返回可解析的 JSON：" + content[:500]}
-    if not isinstance(document, dict):
-        return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
+        content = str(result.get("content") or "")
+        try:
+            document = wire.loads(_strip_fences(content))
+        except (TypeError, ValueError):
+            return {"ok": False, "detail": "模型没有返回可解析的 JSON：" + content[:500]}
+        if not isinstance(document, dict):
+            return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
+        if not str(document.get("stem") or "").strip():
+            return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
 
-    warnings: list[str] = []
-    question = normalize_question(document, payload, warnings)
-    if not question["stem"]:
-        return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
-    source = build_exam_source(question)
-    note = str(result.get("note") or "")[:200]
-    if warnings:
-        note = "；".join(([note] if note else []) + warnings)
-    return {
-        "ok": True,
-        "question": question,
-        "source": source,
-        "note": note,
-        "warnings": warnings,
-        "mock": bool(result.get("mock")),
-        "model": binding.model,
-    }
+        warnings: list[str] = []
+        try:
+            question = normalize_question(document, payload, warnings)
+        except type_guard.TypeUnresolved as exc:
+            if attempt == 0:
+                corrective = "\n" + type_guard.TYPE_RETRY_PROMPT
+                continue
+            return {
+                "ok": False,
+                "code": "TYPE_NEEDS_REVIEW",
+                "needs_review": True,
+                "detail": "连续两次没把题型定到五种合法类型（%s）。本题保留在待审，请手动选择题型后再存。" % exc.reason,
+            }
+        if not question["stem"]:
+            return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
+        source = build_exam_source(question)
+        note = str(result.get("note") or "")[:200]
+        if warnings:
+            note = "；".join(([note] if note else []) + warnings)
+        return {
+            "ok": True,
+            "question": question,
+            "source": source,
+            "note": note,
+            "warnings": warnings,
+            "mock": bool(result.get("mock")),
+            "model": binding.model,
+        }
+    raise AssertionError("题型重试循环不应越界")

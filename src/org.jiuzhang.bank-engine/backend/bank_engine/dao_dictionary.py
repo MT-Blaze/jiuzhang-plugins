@@ -23,15 +23,13 @@ from .models import (
     Subject,
 )
 
-# 录题工作台的四种题型映射到题库字典的三类：单选 / 多选都落「选择题」。
+# 录题工作台与题库字典一一对应：五型各存各的，不再把单选/多选折成「选择题」。
 EDITOR_TYPE_CODES: dict[str, str] = {
-    "single_choice": "choice",
-    "multiple_choice": "choice",
-    "choice": "choice",
+    "single_choice": "single_choice",
+    "multiple_choice": "multiple_choice",
     "fill_blank": "fill_blank",
     "solution": "solution",
-    "proof": "solution",
-    "unknown": "choice",
+    "proof": "proof",
 }
 
 

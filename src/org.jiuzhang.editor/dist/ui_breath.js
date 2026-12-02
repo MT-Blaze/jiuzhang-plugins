@@ -23,6 +23,7 @@
     var lampTimer = 0;
     var scrollSignalAt = 0;
     var lastStickyOffset = -1;
+    var lastToolsOffset = -1;
 
     function paintLamp() {
       var cells = document.querySelectorAll(ROW_SELECTOR);
@@ -58,9 +59,16 @@
         ctx.panelMetaSummaryEl.textContent = ui.summary;
         ctx.panelMetaSummaryEl.title = ui.summary === "—" ? "" : ui.summary;
       }
-      // 题目层的吸顶线必须等于公共层收起后的真实高度：展开时归零，收起时量一次。
+      // 题目层与公共层的吸顶线都要避开顶部工具栏：工具栏高多少由这里量。
+      // 公共层展开时归零，收起时量一次。
       window.requestAnimationFrame(function () {
-        if (!ctx.panelRoot || !ctx.panelMetaSecEl) return;
+        if (!ctx.panelRoot) return;
+        var tools = ctx.panelToolsEl ? ctx.panelToolsEl.offsetHeight : 0;
+        if (tools !== lastToolsOffset) {
+          lastToolsOffset = tools;
+          ctx.panelRoot.style.setProperty("--ep-tools-sticky", tools + "px");
+        }
+        if (!ctx.panelMetaSecEl) return;
         var offset = ui.foldOpen ? 0 : ctx.panelMetaSecEl.offsetHeight;
         if (offset === lastStickyOffset) return;
         lastStickyOffset = offset;

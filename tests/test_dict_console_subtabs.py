@@ -140,10 +140,10 @@ class WritableDictSpecTest(unittest.TestCase):
 
     def test_keyword_search_works_on_dict_table(self) -> None:
         items, total = service.console_list(
-            "dict_question_types", keyword="choice", db_path=self.db_path
+            "dict_question_types", keyword="single", db_path=self.db_path
         )
-        self.assertEqual(total, 3)
-        self.assertIn("choice", {item.code for item in items})
+        self.assertEqual(total, 1)
+        self.assertIn("single_choice", {item.code for item in items})
 
     def test_global_subject_filter_on_versions(self) -> None:
         items, total = service.console_list(

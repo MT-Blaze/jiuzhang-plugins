@@ -118,6 +118,19 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dict_exam_types"], 8)
         self.assertEqual(self.report.counts["dict_exam_orgs"], 1)
         self.assertEqual(self.report.counts["exams"], 1)
+
+    def test_question_type_dictionary_is_five_in_order(self) -> None:
+        dictionaries = service.dictionaries(db_path=self.db_path)
+        self.assertEqual(
+            [(item.code, item.name) for item in dictionaries.question_types],
+            [
+                ("single_choice", "单选题"),
+                ("multiple_choice", "多选题"),
+                ("fill_blank", "填空题"),
+                ("solution", "解答题"),
+                ("proof", "证明题"),
+            ],
+        )
         self.assertEqual(self.report.counts["exam_school_map"], 2)
 
     def test_region_dictionary_feeds_meta_search(self) -> None:
@@ -241,7 +254,7 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(page.total, 1)
         summary = page.items[0]
         self.assertEqual(summary.id, SAMPLE_QUESTION)
-        self.assertEqual(summary.question_type, "choice")
+        self.assertEqual(summary.question_type, "single_choice")
         self.assertEqual(summary.difficulty, "L2")
         self.assertEqual(summary.quality, "NORMAL")
 
@@ -353,7 +366,7 @@ class EngineEntryWriteTest(unittest.TestCase):
 
     def _document(self) -> dict:
         return {
-            "type": "choice",
+            "type": "single_choice",
             "stem": "已知集合 $A=\\{1,2\\}$，判断 $1$ 与 $A$ 的关系。",
             "difficulty": "L2",
             "quality": "NORMAL",
@@ -379,6 +392,14 @@ class EngineEntryWriteTest(unittest.TestCase):
                 "school_ids": [258, 19],
             },
         }
+
+    def test_removed_type_codes_are_rejected(self) -> None:
+        for code in ("choice", "unknown"):
+            with self.subTest(type=code):
+                document = self._document()
+                document["type"] = code
+                with self.assertRaises(EntryRejected):
+                    service.create_question(document, db_path=self.db_path)
 
     def test_create_question_splits_into_child_tables(self) -> None:
         created = service.create_question(self._document(), db_path=self.db_path)

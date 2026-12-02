@@ -2,9 +2,9 @@
 
 /* ---------- 辅助栏实例（sidebar.right）：元数据 + 审核动作 + 格式切换 ---------- */
 
-/* 辅助栏外壳（军令 #29 · 三段式）：段一顶部固定、段二自己滚、段三底部固定。
-   三段各司其职——顶段只放当前题与它的私有元数据，中段放批次级的东西，
-   底段放动作与账。老师不用滚到底才找得到【存入主库】。 */
+/* 辅助栏外壳（军令 #29 · 三段式）：顶部工具栏、段一公共元数据、段二题目私有层。
+   段一与段二各自吸顶，工具栏永远压在最上面；底段固定放动作与账。
+   老师不用滚到底才找得到【存入主库】。 */
 .ep-root {
   position: relative;
   display: flex;
@@ -13,7 +13,9 @@
   min-height: 0;
   font-size: 13px;
   overflow: hidden;
-  /* 公共层收起后的实际高度由 ui_breath.js 量出来写回；题目层按这条线吸顶。 */
+  /* 工具栏与公共层收起后的实际高度由 ui_breath.js 量出来写回；
+     公共层与题目层按这两条线依次吸顶。 */
+  --ep-tools-sticky: 32px;
   --ep-meta-sticky: 30px;
 }
 
@@ -28,26 +30,34 @@
   scrollbar-gutter: stable;
 }
 
-/* ---------- 第一层：批次公共元数据（可折叠 · 吸顶） ---------- */
+/* ---------- 第一层：批次公共元数据（可折叠） ---------- */
+
+/* 工具栏在滚动区第一位，自己吸顶；公共层与题目层依次叠在它下面。 */
+.ep-scroll > .ep-head-tools {
+  position: sticky;
+  top: 0;
+  z-index: 21;
+  background: var(--card);
+}
 
 .ep-scroll > .ep-meta {
   position: sticky;
-  top: 0;
+  top: var(--ep-tools-sticky);
   z-index: 20;
   background: var(--card);
 }
 
-/* 公共层展开时三层都照常随内容滚：它一收，题目层与解析层再各自吸顶，
+/* 公共层展开时题目层照常随内容滚：它一收，题目层再吸顶，
    否则展开的高面板会把中间的 AI 帮改整段盖在吸顶层下面，点都点不到。 */
 .ep-scroll > .ep-meta[data-fold="open"] {
   top: auto;
 }
 
-/* ---------- 第二层：当前题与私有元数据（吸在公共层底部） ---------- */
+/* ---------- 第二层：当前题与私有元数据（吸在工具栏与公共层底部） ---------- */
 
 .ep-scroll > .ep-head {
   position: sticky;
-  top: var(--ep-meta-sticky);
+  top: calc(var(--ep-tools-sticky) + var(--ep-meta-sticky));
   z-index: 19;
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -292,73 +302,3 @@
   color: var(--ink-soft);
   text-align: right;
 }
-
-/* ---------- 第三层：答案与解析（吸在滚动区底部） ---------- */
-
-.ep-answer {
-  position: sticky;
-  bottom: 0;
-  z-index: 18;
-  background: var(--card);
-  box-shadow: 0 -6px 14px rgba(0, 0, 0, 0.06);
-}
-
-.ep-scroll > .ep-meta[data-fold="open"] ~ .ep-answer {
-  bottom: auto;
-}
-
-.ep-answer-head {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.ep-answer-note {
-  margin: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  text-align: right;
-}
-
-.ep-answer-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ep-answer-field .ep-label {
-  font-size: 11px;
-  color: var(--ink-soft);
-}
-
-.ep-answer-input,
-.ep-analysis-input {
-  width: 100%;
-  min-height: 44px;
-  padding: 6px 8px;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  resize: vertical;
-  box-sizing: border-box;
-}
-
-.ep-answer-input {
-  min-height: 34px;
-  resize: none;
-}
-
-.ep-analysis-input {
-  max-height: 160px;
-}
-
-.ep-answer-input:focus-visible,
-.ep-analysis-input:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-

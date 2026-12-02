@@ -15,7 +15,7 @@ from ..db import PendingError, PendingNotFound, connect
 
 _EDITABLE_FIELDS = ("type", "stem", "options", "answer", "solution")
 _QUESTION_TYPES = ("single_choice", "multiple_choice", "fill_blank", "solution",
-                   "proof", "unknown")
+                   "proof")
 _OPTION_KEYS = "ABCDEFGH"
 _MAX_STEM = 50000
 _MAX_OPTION_CONTENT = 5000

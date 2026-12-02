@@ -47,17 +47,13 @@ GRADE_ROWS: tuple[tuple[int, str, str, int, str], ...] = (
     (12, "g12", "高三", 12, "高中"),
 )
 
-# id / code / name / sort_order
+# id / code / name / sort_order：题库只保留五型，顺序即下拉框顺序。
 QUESTION_TYPE_ROWS: tuple[tuple[int, str, str, int], ...] = (
-    (1, "choice", "选择题", 1),
-    (2, "fill_blank", "填空题", 2),
-    (3, "solution", "解答题", 3),
-    # 契约 2.0 的六型在存储层逐型落座：单选/多选不再共用一个 choice，
-    # proof / unknown 也如实存储，避免录题端把证明题折成解答题。
-    (4, "single_choice", "单选题", 4),
-    (5, "multiple_choice", "多选题", 5),
-    (6, "proof", "证明题", 6),
-    (7, "unknown", "未知题型", 7),
+    (1, "single_choice", "单选题", 1),
+    (2, "multiple_choice", "多选题", 2),
+    (3, "fill_blank", "填空题", 3),
+    (4, "solution", "解答题", 4),
+    (5, "proof", "证明题", 5),
 )
 
 SUBJECT_MATH_ID = 2
@@ -65,8 +61,8 @@ STAGE_PRIMARY = "小学"
 STAGE_JUNIOR = "初中"
 STAGE_SENIOR = "高中"
 STAGE_ALL = "全学段"
-QUESTION_TYPE_CHOICE_ID = 1
-QUESTION_TYPE_SOLUTION_ID = 3
+QUESTION_TYPE_CHOICE_IDS = (1, 2)
+QUESTION_TYPE_SOLUTION_ID = 4
 
 # 学科思想与核心素养的课标原文清单见 curriculum_standards.py，
 # 本文件只负责其余基础字典与解题方法。
