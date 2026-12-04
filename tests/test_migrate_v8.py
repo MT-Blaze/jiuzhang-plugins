@@ -31,13 +31,18 @@ class MigrateV8Test(unittest.TestCase):
 
     def _seed_image(self) -> None:
         with service.session(self.db_path) as conn:
+            # v18 两层模型：题干/题型挂 stems，问法属性挂 questions；图片按归属挂 question_id。
             conn.execute(
-                "INSERT INTO questions (id, stem, subject_id, question_type_id,"
-                " difficulty_id, quality_id) VALUES ('q_tikz001', '题', 2, 1, 2, 2)"
+                "INSERT INTO stems (id, subject_id, stem, format_id) "
+                "VALUES ('s_tikz001', 2, '题', 1)"
+            )
+            conn.execute(
+                "INSERT INTO questions (id, stem_id, ordinal, prompt, "
+                "difficulty_id, quality_id) VALUES ('q_tikz001', 's_tikz001', 1, '', 2, 2)"
             )
             conn.execute(
                 "INSERT INTO question_images (question_id, belongs_to, path)"
-                " VALUES ('q_tikz001', 'stem', '/static/uploads/original.png')"
+                " VALUES ('q_tikz001', 'answer', '/static/uploads/original.png')"
             )
             conn.commit()
 

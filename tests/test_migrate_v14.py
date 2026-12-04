@@ -38,7 +38,7 @@ class MigrateV14Test(unittest.TestCase):
 
     def _seed_dirty_rows(self) -> None:
         # 出厂种子带示例卷 id=4；这里清空后按历史脏数据重放。
-        self.conn.execute("DELETE FROM question_exams")
+        # v18 已把旧 question_exams 拆成 stem_exams，不再有该表；本用例只测 v14 的 exams 换表。
         self.conn.execute("DELETE FROM exam_school_map")
         self.conn.execute("DELETE FROM exams")
         self.conn.execute("DELETE FROM dict_exam_orgs")
