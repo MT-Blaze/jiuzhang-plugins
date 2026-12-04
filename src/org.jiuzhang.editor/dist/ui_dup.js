@@ -55,6 +55,7 @@
       target.textContent = "";
       var body = doc && typeof doc === "object" ? doc : {};
       var stem = body.stem == null ? "" : String(body.stem);
+      // 题干分段口径与渲染栏是同一份：appendBody 按行切块，行首小问单独起块并悬挂缩进。
       if (stem.trim()) {
         appendBody(target, stem);
       } else {

@@ -503,6 +503,17 @@
   font-size: 15px;
 }
 
+/* 题干（与查重对比共用 appendBody）按行切块：一行一块 .ed-line，
+   行首 (1) （1） ⑴ 1. 起头的小问再挂 .ed-subitem，续行悬挂缩进、首行顶格。 */
+.ed-q-stem > .ed-line:last-child {
+  margin-bottom: 0;
+}
+
+.ed-line.ed-subitem {
+  padding-left: 2em;
+  text-indent: -2em;
+}
+
 /* 自动切题的题图：右栏直接铺开，老师对着原卷图录题干。 */
 .ed-q-image {
   margin: 0 0 10px;

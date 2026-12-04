@@ -127,7 +127,17 @@
     if (last < source.length) parent.appendChild(document.createTextNode(source.slice(last)));
   }
 
-  /** 把文本按独立公式切成「文字段 / 公式段」，文字段再按空行分段。 */
+  /**
+   * 小问起块：只认**行首**的 (1) （1） ⑴ 1.——「如（1）所示」这种行内括号绝不切。
+   * 题干、解析与查重对比共用这一份口径，别处不许再写第二条。
+   */
+  var SUBITEM_RE = /^(?:\([0-9]{1,2}\)|（[0-9]{1,2}）|[\u2474-\u2487]|[0-9]{1,2}\.)/;
+
+  /**
+   * 把文本按独立公式切成「文字段 / 公式段」；文字段再按换行切块。
+   * 小问序号起头的那一块单独成块，并加 .ed-subitem 让续行悬挂缩进。
+   * 题干（ui_columns）与查重对比（ui_dup）都走这一个函数：分段口径只有一份。
+   */
   function appendBody(parent, text) {
     var source = String(text == null ? "" : text).trim();
     if (!source) return;
@@ -139,10 +149,11 @@
         parent.appendChild(mathNode(segment.slice(2, -2), true));
         return;
       }
-      segment.split(/\n{2,}/).forEach(function (paragraph) {
-        var clean = paragraph.replace(/\n/g, " ").trim();
+      segment.split(/\r?\n/).forEach(function (line) {
+        var clean = line.trim();
         if (!clean) return;
         var p = el("p", "ed-line");
+        if (SUBITEM_RE.test(clean)) p.className += " ed-subitem";
         appendRich(p, clean);
         parent.appendChild(p);
       });

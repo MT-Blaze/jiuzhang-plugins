@@ -362,9 +362,10 @@
       figure.appendChild(picture);
       block.appendChild(figure);
     });
-    var stem = el("p", "ed-q-stem");
+    var stem = el("div", "ed-q-stem");
     // 题号完全以原卷为准（只读条里的「原卷第 X 题」）；渲染区不再按数组下标补 1.2.3.
-    appendRich(stem, parsed.stem || item.source);
+    // 题干按换行切块、小问（行首 (1) （1） ⑴ 1.）单独起块：与查重对比共用 appendBody 一份口径。
+    appendBody(stem, parsed.stem || item.source);
     block.appendChild(stem);
 
     if (parsed.hasChoices) {
@@ -384,7 +385,13 @@
       });
       block.appendChild(list);
     }
-    if (parsed.answer) block.appendChild(el("p", "ed-q-answer", "答案：" + parsed.answer));
+    if (parsed.answer) {
+      // 答案里的 $...$ 必须走富文本：纯 textContent 会把 \frac 原样吐给老师。
+      var answer = el("p", "ed-q-answer");
+      answer.appendChild(document.createTextNode("答案："));
+      appendRich(answer, parsed.answer);
+      block.appendChild(answer);
+    }
     if (parsed.analysis) {
       var analysis = el("div", "ed-q-analysis");
       appendBody(analysis, parsed.analysis);

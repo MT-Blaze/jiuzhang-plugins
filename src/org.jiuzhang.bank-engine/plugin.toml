@@ -1,13 +1,13 @@
 schema_version = "1.0"
 id = "org.jiuzhang.bank-engine"
 name = "九章题库"
-version = "4.0.1"
+version = "5.0.0"
 api_version = "1.0"
 kind = "tool"
-description = "九章题库：引擎、字典与数据看板三合一。46 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考点，数据全部本机落库。"
+description = "九章题库：引擎、字典与数据看板三合一。45 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材、知识点与考点，数据全部本机落库。"
 author = "九章算子"
 license = "Apache-2.0"
-min_host_version = "1.2.1"
+min_host_version = "1.3.0"
 uninstallable = false
 default_view = true
 slots = ["question.card", "stage.center", "sidebar.right"]
