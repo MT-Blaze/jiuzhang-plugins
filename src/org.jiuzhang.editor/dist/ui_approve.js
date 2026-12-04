@@ -254,10 +254,14 @@
 
   // ---------- 审核三钮：存入主库 / 存为待审 / 彻底删除 ----------
   /** 当前题 → 契约里的题目文档（源码解析 + 表单元数据），顺带把该说的话说了。 */
-  function documentFor(item, meta) {
+  function documentFor(item, meta, creating) {
     var parsed = parseExamSource(item.source);
     var doc = questionFromParsed(item, parsed, meta || {});
-    return { doc: doc, parsed: parsed, problems: validateForSave(doc, parsed, meta || {}) };
+    return {
+      doc: doc,
+      parsed: parsed,
+      problems: validateForSave(doc, parsed, meta || {}, { creating: Boolean(creating) })
+    };
   }
 
   function approveBusy(busy) {
@@ -275,7 +279,7 @@
     batchNote("正在存入主库…", "running");
     var payload = { pending_id: item.pendingId, engine: true };
     // 引擎分支收的是契约文档：学科缺省数学，年级/考点/知识点都在 taxonomy 里。
-    if (entry) payload.question = documentFor(item, entry).doc;
+    if (entry) payload.question = documentFor(item, entry, true).doc;
     return hostCall("pending.approve", payload).then(function (result) {
       panel.saving = false;
       approveBusy(false);
@@ -338,7 +342,7 @@
     }
     panel.saving = true;
     approveBusy(true);
-    var engineProblems = documentFor(item, entry).problems;
+    var engineProblems = documentFor(item, entry, true).problems;
     if (engineProblems.length) {
       panel.saving = false;
       approveBusy(false);

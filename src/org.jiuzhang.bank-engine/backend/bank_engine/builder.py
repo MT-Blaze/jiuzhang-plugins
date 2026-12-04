@@ -1,4 +1,4 @@
-"""题库引擎 v2 的自动建库：按插件 schema 建 36 表，再灌入全量种子。
+"""题库引擎 v2 的自动建库：按插件 schema 建 45 表，再灌入全量种子。
 
 建库在临时文件里完成，原子替换目标库；任何一步失败都不留下半成品。
 已有合法结构直接复用；低版本库先在原地迁移，只有显式 ``force`` 或结构损坏时才重建，
@@ -23,6 +23,8 @@ from . import (
     migrate_v14,
     migrate_v15,
     migrate_v16,
+    migrate_v17,
+    migrate_v18,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -53,17 +55,20 @@ BASE_TABLES: tuple[str, ...] = (
     "chapter_knowledge_map",
     "ingest_batches",
     "raw_questions",
+    "dim_modules",
+    "stems",
+    "stem_options",
+    "stem_exams",
     "questions",
-    "question_options",
     "question_images",
     "question_answers",
     "question_remarks",
     "question_solutions",
     "question_supplements",
-    "question_statistics",
+    "question_usage",
+    "question_tag_states",
     "question_exam_map",
     "question_knowledge_map",
-    "question_exams",
     "dict_subject_thoughts",
     "dict_solution_methods",
     "dict_core_competencies",
@@ -73,6 +78,7 @@ BASE_TABLES: tuple[str, ...] = (
     "question_extensions",
     "legacy_textbook_map",
     "bank_meta",
+    "exam_focus_nodes",
 )
 CREATE_TABLE_RE = re.compile(
     r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE
@@ -138,7 +144,7 @@ def _backup_invalid(path: Path) -> Path | None:
 def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
-    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
+    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
         migrate_legacy.run(conn, version)
@@ -164,6 +170,10 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v15.upgrade(conn)
     if version < 16:
         migrate_v16.upgrade(conn)
+    if version < 17:
+        migrate_v17.upgrade(conn)
+    if version < 18:
+        migrate_v18.upgrade(conn)
     return True
 
 

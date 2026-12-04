@@ -38,6 +38,7 @@ class Difficulty:
     sort_order: int
     level: int
     description: str | None
+    ai_prompt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -153,8 +154,12 @@ class NewExam:
     mock_round: int | None = None
     semester: str | None = None
     question_no: str | None = None
-    score: float = 0.0
     school_ids: tuple[int, ...] = ()
+    volume_code: str | None = None
+    file_sha256: str | None = None
+    file_name: str | None = None
+    file_size: int | None = None
+    imported_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -285,6 +290,17 @@ class Region:
 
 
 @dataclass(frozen=True)
+class Module:
+    """学科模块：v18 新增的平级维度，一个模块下挂多条题干。"""
+
+    id: int
+    code: str
+    name: str
+    sort_order: int
+    subject_id: int
+
+
+@dataclass(frozen=True)
 class School:
     id: int
     name: str
@@ -308,6 +324,34 @@ class ImportReport:
     inserted: dict[str, int] = field(default_factory=dict)
     skipped: dict[str, int] = field(default_factory=dict)
     errors: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Stem:
+    """题干（两层模型的上层）：正文/题型格式/模块/来源卷都挂在题干上。"""
+
+    id: str
+    subject_id: int
+    stem: str
+    format_id: int
+    module_id: int | None
+    raw_id: str | None
+    deleted_at: str | None
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class QuestionUsage:
+    """讲义/组卷引用明细：一次引用一行，questions.usage_count 由触发器维护。"""
+
+    id: int
+    question_id: str
+    doc_kind: str
+    doc_id: str
+    section: str | None
+    position: int
+    created_at: str
 
 
 @dataclass(frozen=True)
@@ -366,9 +410,13 @@ class QuestionExam:
     semester: str | None
     display_name: str
     question_no: str | None
-    score: float
     school_ids: tuple[int, ...] = ()
     school_names: tuple[str, ...] = ()
+    volume_code: str | None = None
+    file_sha256: str | None = None
+    file_name: str | None = None
+    file_size: int | None = None
+    imported_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -404,6 +452,10 @@ class QuestionRecord:
     exams: tuple[QuestionExam, ...] = ()
     exam_points: tuple[ExamPoint, ...] = ()
     knowledge_points: tuple[KnowledgePoint, ...] = ()
+    stem_id: str = ""
+    ordinal: int = 1
+    prompt: str = ""
+    usage_count: int = 0
 
 
 @dataclass(frozen=True)

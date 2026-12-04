@@ -15,12 +15,19 @@ EXT_TAXONOMY_KEY = "org.jiuzhang.core-bank.taxonomy"
 EXT_IMAGES_KEY = "org.jiuzhang.core-bank.images"
 EXT_TAGS_KEY = "org.jiuzhang.core-bank.tags"
 EXT_MIGRATION_KEY = "org.jiuzhang.core-bank.migration"
+# 录题插件的私有命名空间：模块 / 卷别等题干级字段在 v18 有独立列之前先落这里。
+EXT_EDITOR_KEY = "org.jiuzhang.editor"
 
 ANSWER_NS = "org.jiuzhang.bank-engine.answer"
 SOURCE_NS = "org.jiuzhang.bank-engine.source"
 SOURCES_NS = "org.jiuzhang.bank-engine.sources"
 TAXONOMY_NS = "org.jiuzhang.bank-engine.taxonomy"
-INTERNAL_NAMESPACES = frozenset({ANSWER_NS, SOURCE_NS, SOURCES_NS, TAXONOMY_NS})
+# 读侧派生元信息（模块 / 卷别 / 引用次数 / 题源）：根部只放契约白名单字段，
+# 这些放扩展里回显；内部命名空间保证它们不会被回写进 question_extensions。
+ENGINE_NS = "org.jiuzhang.bank-engine"
+INTERNAL_NAMESPACES = frozenset(
+    {ANSWER_NS, SOURCE_NS, SOURCES_NS, TAXONOMY_NS, ENGINE_NS}
+)
 
 REVIEW_FLAGS = (
     "answer_absent",
@@ -38,7 +45,8 @@ EXTENSION_LABELS = {
     EXT_IMAGES_KEY: "配图",
     EXT_TAGS_KEY: "知识点标签",
     EXT_MIGRATION_KEY: "迁移标记",
-    "org.jiuzhang.editor": "录题插件私有数据",
+    EXT_EDITOR_KEY: "录题插件私有数据",
+    ENGINE_NS: "引擎派生元信息",
     "org.jiuzhang.legacy": "旧库还原数据",
 }
 
@@ -222,6 +230,42 @@ def namespace_value(conn: sqlite3.Connection, question_id: str, namespace: str) 
                       for row in rows])
 
 
+def volume_code_of(extensions: Any) -> str:
+    """卷别没有独立列：录题插件把卷别落在自己的扩展命名空间里，读回时取回。"""
+    if not isinstance(extensions, dict):
+        return ""
+    editor = extensions.get(EXT_EDITOR_KEY)
+    if isinstance(editor, dict):
+        value = str(editor.get("volume_code") or "").strip()
+        if value:
+            return value[:64]
+    for value in extensions.values():
+        if isinstance(value, dict) and value.get("volume_code"):
+            return str(value["volume_code"]).strip()[:64]
+    return ""
+
+
+def put_engine_meta(extensions: dict[str, Any], *, module_name: str = "",
+                    module_code: str = "", module_id: Any = None,
+                    volume_code: str = "", usage_count: int = 0,
+                    source_kind: str = "") -> None:
+    """模块 / 卷别 / 引用次数 / 题源：契约根部不收，放 ENGINE_NS 扩展里回显（不落库）。"""
+    meta: dict[str, Any] = {"module": module_name, "module_code": module_code,
+                            "volume_code": volume_code,
+                            "usage_count": int(usage_count), "source_kind": source_kind}
+    if module_id is not None:
+        meta["module_id"] = int(module_id)
+    extensions[ENGINE_NS] = meta
+    # 录题插件仍从自己的命名空间回显模块 / 卷别：缺哪项补哪项，绝不覆盖原值。
+    editor = extensions.get(EXT_EDITOR_KEY)
+    editor = dict(editor) if isinstance(editor, dict) else {}
+    for key, value in (("module_code", module_code), ("volume_code", volume_code)):
+        if value and not editor.get(key):
+            editor[key] = value
+    if editor:
+        extensions[EXT_EDITOR_KEY] = editor
+
+
 def flags_of(conn: sqlite3.Connection, question_id: str) -> list[str]:
     value = namespace_value(conn, question_id, EXT_MIGRATION_KEY)
     if not isinstance(value, dict):
@@ -232,7 +276,9 @@ def flags_of(conn: sqlite3.Connection, question_id: str) -> list[str]:
 
 __all__ = [
     "ANSWER_NS",
+    "ENGINE_NS",
     "EXTENSION_LABELS",
+    "EXT_EDITOR_KEY",
     "EXT_GRADE_KEY",
     "EXT_IMAGES_KEY",
     "EXT_MIGRATION_KEY",
@@ -248,7 +294,9 @@ __all__ = [
     "flatten",
     "load_extensions",
     "namespace_value",
+    "put_engine_meta",
     "replace_client_extensions",
     "replace_namespace",
     "unflatten",
+    "volume_code_of",
 ]

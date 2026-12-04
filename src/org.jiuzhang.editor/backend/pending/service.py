@@ -107,6 +107,7 @@ from .meta.rules import (
     apply_meta_to_document,
     clean_text,
     contract_probe,
+    ensure_contract_defaults,
     meta_history,
     normalize_batch_meta,
     remember_meta,
@@ -580,6 +581,8 @@ def approve(pending_id: str, provider_id: str, *, force: bool = False,
         return approve_engine(pending_id, item, document)
     assets = item.get("assets") or []
     document = copy.deepcopy(item["question"])
+    # 旧中转文档没有 3.0 必填的 stem_key/prompt/ordinal：写库端会归一成 3.0 再校验，先补齐再抹池号。
+    document = ensure_contract_defaults(document)
     document.pop("id", None)
     _refuse_placeholders(document)
 

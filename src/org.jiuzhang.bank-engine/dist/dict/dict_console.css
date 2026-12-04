@@ -359,6 +359,23 @@ body.dc-embedded .dc-canvas { border: 0; border-radius: 0; background: var(--pap
   font-size: 0.85rem;
 }
 .dc-cell-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 长文本列（AI 判定规则）：单元格换行限宽，编辑时多行输入框最小 3 行高 */
+.dc-table td[data-col="ai_prompt"] {
+  white-space: normal;
+  min-width: 220px;
+  max-width: 420px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.dc-cell-textarea {
+  min-width: 220px;
+  min-height: 72px;
+  padding: 6px 8px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  resize: vertical;
+}
 .dc-cell-saved { animation: dcSaved 0.9s ease; }
 @keyframes dcSaved { from { background: var(--accent-soft); } to { background: transparent; } }
 .dc-row-new td { background: var(--paper-deep); }

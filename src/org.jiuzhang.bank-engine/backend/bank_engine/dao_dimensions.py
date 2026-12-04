@@ -12,6 +12,7 @@ from .models import (
     ExamPoint,
     KnowledgeNode,
     KnowledgePoint,
+    Module,
     Region,
     Textbook,
     TextbookVersion,
@@ -334,6 +335,38 @@ def list_textbooks(
     )
 
 
+def list_modules(
+    conn: sqlite3.Connection,
+    *,
+    subject_id: int | None = None,
+    keyword: str | None = None,
+) -> tuple[Module, ...]:
+    """模块字典：v18 新增的平级维度，单表读，供录题端 module_code 下拉。"""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if subject_id is not None:
+        clauses.append("subject_id = ?")
+        params.append(subject_id)
+    if keyword:
+        clauses.append("(name LIKE ? OR code LIKE ?)")
+        params.extend(["%" + keyword + "%", "%" + keyword + "%"])
+    sql = (
+        "SELECT id, code, name, sort_order, subject_id FROM dim_modules"
+        + _where(clauses, params)
+        + " ORDER BY subject_id, sort_order, id"
+    )
+    return tuple(
+        Module(
+            id=int(row["id"]),
+            code=str(row["code"]),
+            name=str(row["name"]),
+            sort_order=int(row["sort_order"]),
+            subject_id=int(row["subject_id"]),
+        )
+        for row in conn.execute(sql, params)
+    )
+
+
 def list_regions(
     conn: sqlite3.Connection,
     *,
@@ -407,6 +440,7 @@ __all__ = [
     "list_chapters",
     "list_exam_points",
     "list_knowledge_points",
+    "list_modules",
     "list_regions",
     "list_textbook_versions",
     "list_textbooks",

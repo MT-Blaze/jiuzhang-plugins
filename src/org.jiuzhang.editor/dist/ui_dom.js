@@ -69,6 +69,12 @@
       var panelTypeNoteEl = document.getElementById("epTypeNote");
       var panelDifficultyEl = document.getElementById("epDifficulty");
       var panelQuestionNoEl = document.getElementById("epQuestionNo");
+      // v18 两层题目模型：题干级「模块 / 卷别」，问法级「问法 / 共几问 / 第几问」。
+      var panelModuleEl = document.getElementById("epModule");
+      var panelVolumeCodeEl = document.getElementById("epVolumeCode");
+      var panelPromptEl = document.getElementById("epPrompt");
+      var panelSubCountEl = document.getElementById("epSubCount");
+      var panelOrdinalEl = document.getElementById("epOrdinal");
       var panelHeadNoEl = document.getElementById("epHeadNo");
       var panelTagsEl = document.getElementById("epTags");
       var panelTagListEl = document.getElementById("epTagList");
@@ -280,6 +286,11 @@
       panelTypeNoteEl: panelTypeNoteEl,
       panelDifficultyEl: panelDifficultyEl,
       panelQuestionNoEl: panelQuestionNoEl,
+      panelModuleEl: panelModuleEl,
+      panelVolumeCodeEl: panelVolumeCodeEl,
+      panelPromptEl: panelPromptEl,
+      panelSubCountEl: panelSubCountEl,
+      panelOrdinalEl: panelOrdinalEl,
       panelHeadNoEl: panelHeadNoEl,
       panelTagsEl: panelTagsEl,
       panelTagListEl: panelTagListEl,

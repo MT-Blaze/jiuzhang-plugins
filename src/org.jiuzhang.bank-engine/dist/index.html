@@ -4,11 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>数据看板</title>
-  <link rel="stylesheet" href="./plugin.css?v=4.0.1">
+  <link rel="stylesheet" href="./plugin.css?v=20261204b">
 </head>
 <body>
   <div id="root" hidden></div>
-  <script src="./rail.js?v=4.0.1"></script>
-  <script src="./plugin.js?v=4.0.1"></script>
+  <!-- 派生字段与字典标签（window.DbMeta）：纯数据，先于所有使用者加载 -->
+  <script src="./plugin_meta.js?v=20261204b"></script>
+  <!-- 画布小工具与速览挂载（window.DbUi）：用 DbMeta 与 DbBrowse，排在两者之后 -->
+  <script src="./plugin_ui.js?v=20261204b"></script>
+  <!-- 题库速览（筛选 + 列表，window.DbBrowse）：整块下架删本行即可 -->
+  <script src="./browse.js?v=20261204b"></script>
+  <script src="./rail.js?v=20261204b"></script>
+  <script src="./plugin.js?v=20261204b"></script>
 </body>
 </html>

@@ -1,12 +1,16 @@
-"""录题表单 → ``NewQuestion``：把老师填的名字/编码解析成 35 表的外键。
+"""录题表单 / 3.0 契约文档 → 落库对象：把名字/编码解析成外键，并拆出题干层字段。
 
 只做解析与归一，不写库；任何解析不了的词都在这里收成 ``EntryRejected``，
 由路由原样回 422。所有字典查询都是单表 SELECT，跨表关系留给 writer 分步落库。
+
+3.0 两层语义：``stem_key / prompt / ordinal / module_code`` 是题干-问法拆分后的
+入口字段；旧 1.0/2.0/2.1 文档由契约层归一后再进来（compat_store），缺省 ``ordinal=1``。
 """
 
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from typing import Any
 
 from . import dao_dictionary, regions
@@ -23,6 +27,26 @@ from jzo_plugin_sdk.naming import parse_mock_round
 _IMAGE_ROLES = {"stem": "stem", "option": "option", "solution": "solution", "answer": "answer"}
 
 
+@dataclass(frozen=True)
+class EntryQuestion:
+    """``NewQuestion`` + 题干层字段（stem_key/prompt/ordinal/module_id/卷名）。
+
+    用委托而不是改 ``models.NewQuestion``：老调用方与测试仍可只传 NewQuestion，
+    writer 用 getattr 取缺省值；等两层模型稳定后再把字段收进 models。
+    """
+
+    base: NewQuestion
+    stem_key: str = ""
+    prompt: str = ""
+    ordinal: int = 1
+    module_id: int | None = None
+    exam_name: str | None = None
+    volume_code: str = ""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.base, name)
+
+
 def _text(value: Any, limit: int) -> str:
     return str("" if value is None else value).strip()[:limit]
 
@@ -33,14 +57,6 @@ def _int_or_none(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return number
-
-
-def _float_or_zero(value: Any) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return 0.0
-    return number if number >= 0 else 0.0
 
 
 def _ids_of(values: Any) -> list[int | str]:
@@ -65,8 +81,26 @@ def _resolve_ids(
     return tuple(dict.fromkeys([*numeric, *found_codes])), missing
 
 
-def _option_rows(document: dict[str, Any]) -> tuple[NewOption, ...]:
-    raw = document.get("options")
+def _stem_document(document: dict[str, Any]) -> dict[str, Any]:
+    """3.0 题干文档可能直接以对象形式挂在 ``stem`` 上；拆出来便于逐字段归一。"""
+    raw = document.get("stem")
+    return raw if isinstance(raw, dict) else {}
+
+
+def _stem_content(document: dict[str, Any], stem_doc: dict[str, Any]) -> str:
+    raw = document.get("stem")
+    if isinstance(raw, str) and raw.strip():
+        return _text(raw, 50000)
+    return _text(stem_doc.get("content") or stem_doc.get("stem_text"), 50000)
+
+
+def _options_raw(document: dict[str, Any], stem_doc: dict[str, Any]) -> Any:
+    if isinstance(stem_doc.get("options"), list):
+        return stem_doc["options"]
+    return document.get("options")
+
+
+def _option_rows(raw: Any) -> tuple[NewOption, ...]:
     if not isinstance(raw, list):
         return ()
     options: list[NewOption] = []
@@ -218,20 +252,25 @@ def _region_id(conn: sqlite3.Connection, raw: dict[str, Any]) -> int | None:
     return regions.match_region_id(text)
 
 
+def _exam_region_id(conn: sqlite3.Connection, raw: dict[str, Any]) -> int | None:
+    """契约里 source.region 是单值文本；v18 粗粒度单值落 exams.region_id（可空）。"""
+    return _region_id(conn, raw)
+
+
 def _exam(
     conn: sqlite3.Connection,
     document: dict[str, Any],
     *,
     subject_id: int,
     grade_id: int | None,
-) -> NewExam | None:
+) -> tuple[NewExam | None, str | None]:
     raw = document.get("source")
     if not isinstance(raw, dict):
-        return None
+        return None, None
     exam_type = normalize_exam_type(raw.get("exam_type"))
     if not exam_type:
         # 连类型都没填时不硬编一个假类型；写了类型就一定挂上，由 writer 兜底建档。
-        return None
+        return None, None
     year = _int_or_none(raw.get("year"))
     if year is None or not 1900 <= year <= 2100:
         year = 1900
@@ -246,8 +285,8 @@ def _exam(
     semester = _text(raw.get("semester"), 8) or None
     if semester not in (None, "上学期", "下学期"):
         semester = None
-    school_ids = _school_ids(conn, raw)
-    return NewExam(
+    exam_name = _text(raw.get("paper_title"), 120) or None
+    exam = NewExam(
         year=year,
         exam_level=_text(raw.get("exam_level") or raw.get("level"), 32) or None,
         exam_org=_text(
@@ -257,7 +296,7 @@ def _exam(
         )
         or None,
         exam_org_type=_text(raw.get("exam_org_type"), 16) or None,
-        region_id=_region_id(conn, raw),
+        region_id=_exam_region_id(conn, raw),
         month=month,
         mock_round=mock_round,
         semester=semester,
@@ -265,15 +304,97 @@ def _exam(
         grade_id=grade_id or DEFAULT_EXAM_GRADE_ID,
         exam_type=exam_type,
         question_no=_text(raw.get("question_no"), 20) or None,
-        score=_float_or_zero(raw.get("score")),
-        school_ids=school_ids,
+        school_ids=_school_ids(conn, raw),
+    )
+    return exam, exam_name
+
+
+def _extension_meta(document: dict[str, Any]) -> tuple[int | None, str, str]:
+    """录题插件把模块/册次塞在 extensions 里时，从扩展条目提升出来。
+
+    返回 (module_id, module_code, volume_code)；优先 org.jiuzhang.editor 命名空间。
+    """
+    extensions = document.get("extensions")
+    if not isinstance(extensions, dict):
+        return None, "", ""
+    preferred = extensions.get("org.jiuzhang.editor")
+    candidates = [preferred, *(value for key, value in extensions.items()
+                               if key != "org.jiuzhang.editor")]
+    numeric: int | None = None
+    code = volume_code = ""
+    for value in candidates:
+        if not isinstance(value, dict):
+            continue
+        numeric = numeric or _int_or_none(value.get("module_id"))
+        code = code or _text(value.get("module_code"), 64)
+        volume_code = volume_code or _text(value.get("volume_code"), 64)
+    return numeric, code, volume_code
+
+
+def _module_id(
+    conn: sqlite3.Connection,
+    document: dict[str, Any],
+    stem_doc: dict[str, Any],
+    *,
+    subject_id: int,
+) -> int | None:
+    """模块是 v18 新增的平级字典：接受 module_id / module_code / module 名称。
+
+    3.0 契约根上没有 module 字段，录题插件会把它放在 extensions（反向域名键）里，
+    这里一并提升；根 ``module_code`` 优先，其次扩展条目。
+    """
+    ext_numeric, ext_code, _ext_volume = _extension_meta(document)
+    numeric = (
+        _int_or_none(document.get("module_id") or stem_doc.get("module_id"))
+        or ext_numeric
+    )
+    code = (
+        _text(document.get("module_code"), 64)
+        or _text(stem_doc.get("module_code"), 64)
+        or ext_code
+    )
+    name = _text(document.get("module"), 64) or _text(stem_doc.get("module"), 64)
+    if numeric is None and not code and not name:
+        return None
+    if numeric is not None:
+        row = conn.execute(
+            "SELECT id, subject_id FROM dim_modules WHERE id = ?", (numeric,)
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT id, subject_id FROM dim_modules WHERE code = ? OR name = ? LIMIT 1",
+            (code or name, name or code),
+        ).fetchone()
+    if row is None:
+        raise EntryRejected("模块不在字典里：" + (code or name or str(numeric)))
+    if int(row[1]) != int(subject_id):
+        raise EntryRejected("模块与学科不匹配：" + (code or name or str(numeric)))
+    return int(row[0])
+
+
+def _volume_code(document: dict[str, Any], stem_doc: dict[str, Any]) -> str:
+    """3.0 题干层的 volume_code：根字段优先，其次 extensions（录题插件带过来的）。"""
+    return (
+        _text(document.get("volume_code"), 64)
+        or _text(stem_doc.get("volume_code"), 64)
+        or _extension_meta(document)[2]
     )
 
 
-def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False) -> NewQuestion:
+def _stem_key(document: dict[str, Any], stem_doc: dict[str, Any]) -> str:
+    return _text(document.get("stem_key") or stem_doc.get("stem_key"), 64)
+
+
+def _ordinal(document: dict[str, Any]) -> int:
+    value = _int_or_none(document.get("ordinal"))
+    return 1 if value is None or not 1 <= value <= 99 else value
+
+
+def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False) -> EntryQuestion:
     if not isinstance(document, dict):
         raise EntryRejected("题目必须是对象")
     dictionaries = dao_dictionary.load_dictionaries(conn)
+    stem_doc = _stem_document(document)
 
     subject = dao_dictionary.resolve_subject(
         dictionaries,
@@ -290,7 +411,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         name=_text(document.get("grade"), 20),
         code=_text(document.get("grade_code"), 16),
     )
-    type_text = _text(document.get("type"), 32)
+    type_text = _text(document.get("type"), 32) or _text(stem_doc.get("format"), 32)
     question_type = (
         dao_dictionary.resolve_question_type_exact(dictionaries, type_text)
         if exact_type
@@ -308,7 +429,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         raise EntryRejected("质量分档不在字典里")
 
     is_choice = question_type.code in ("single_choice", "multiple_choice")
-    options = _option_rows(document) if is_choice else ()
+    options = _option_rows(_options_raw(document, stem_doc)) if is_choice else ()
     answer_text, letters = _answer_text(document, is_choice)
     options = _mark_correct(options, letters)
 
@@ -331,8 +452,14 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
     if missing_points:
         raise EntryRejected("知识点编码不在字典里：" + "、".join(missing_points))
 
-    return NewQuestion(
-        stem=_text(document.get("stem"), 50000),
+    exam, exam_name = _exam(
+        conn,
+        document,
+        subject_id=subject.id,
+        grade_id=None if grade is None else grade.id,
+    )
+    base = NewQuestion(
+        stem=_stem_content(document, stem_doc),
         subject_id=subject.id,
         question_type_id=question_type.id,
         difficulty_id=difficulty.id,
@@ -345,13 +472,17 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         images=_images(document),
         exam_point_ids=exam_point_ids,
         knowledge_point_ids=point_ids,
-        exam=_exam(
-            conn,
-            document,
-            subject_id=subject.id,
-            grade_id=None if grade is None else grade.id,
-        ),
+        exam=exam,
+    )
+    return EntryQuestion(
+        base=base,
+        stem_key=_stem_key(document, stem_doc),
+        prompt=_text(document.get("prompt"), 5000),
+        ordinal=_ordinal(document),
+        module_id=_module_id(conn, document, stem_doc, subject_id=subject.id),
+        exam_name=exam_name,
+        volume_code=_volume_code(document, stem_doc),
     )
 
 
-__all__ = ["prepare_question"]
+__all__ = ["EntryQuestion", "prepare_question"]

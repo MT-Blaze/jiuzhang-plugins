@@ -47,22 +47,6 @@
       "min_host_version": "1.0.0"
     },
     {
-      "id": "org.jiuzhang.handout",
-      "name": "讲义排版",
-      "version": "1.0.1",
-      "kind": "tool",
-      "api_version": "1.0",
-      "description": "把 Markdown 讲义原稿实时排成 A4：标题分级、公式渲染、列表与表格自动分页，可直接打印为 PDF。",
-      "zip_url": "https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.handout.zip",
-      "mirrors": [
-        "https://ghfast.top/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.handout.zip",
-        "https://cdn.jsdelivr.net/gh/MT-Blaze/jiuzhang-plugins@main/plugins/org.jiuzhang.handout.zip",
-        "https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins/main/plugins/org.jiuzhang.handout.zip"
-      ],
-      "homepage": "https://github.com/MT-Blaze/jiuzhang-plugins/tree/main/src/org.jiuzhang.handout",
-      "min_host_version": "1.0.0"
-    },
-    {
       "id": "org.jiuzhang.editor",
       "name": "录题工作台",
       "version": "2.27.14",

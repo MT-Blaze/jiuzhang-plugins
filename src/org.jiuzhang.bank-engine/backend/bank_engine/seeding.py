@@ -36,6 +36,7 @@ from .seeds.math import (
     MATH_KNOWLEDGE_ROWS,
 )
 from .seeds.migrated_textbook_seed import MIGRATED_CHAPTER_ROWS
+from .seeds.module_seed import MODULE_ROWS
 from .seeds.physics import (
     PHYSICS_CHAPTER_KNOWLEDGE_ROWS,
     PHYSICS_EXAM_POINT_ROWS,
@@ -59,7 +60,7 @@ EXPECTED_COUNTS: dict[str, int] = {
     "dict_question_types": len(QUESTION_TYPE_ROWS),
     "dict_difficulties": 5,
     "dict_question_qualities": 3,
-    "dict_exam_types": 8,
+    "dict_exam_types": len(EXAM_TYPE_ROWS),
     "dict_exam_levels": 7,
     "dict_exam_orgs": 1,
     "dict_subject_thoughts": CURRICULUM_COUNTS["dict_subject_thoughts"],
@@ -77,6 +78,7 @@ EXPECTED_COUNTS: dict[str, int] = {
     + len(PHYSICS_CHAPTER_KNOWLEDGE_ROWS),
     "dim_regions": len(REGION_ROWS),
     "dim_schools": 347,
+    "dim_modules": len(MODULE_ROWS),
     "exams": 1,
     "exam_school_map": 2,
 }
@@ -141,6 +143,11 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
             "INSERT INTO dict_exam_orgs (id, name, org_type, school_id) "
             "VALUES (?, ?, ?, ?)",
             tuple(EXAM_ORG_ROWS),
+        ),
+        (
+            "INSERT INTO dim_modules (id, code, name, sort_order, subject_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            tuple(MODULE_ROWS),
         ),
     ]
     for table, rows in _TEACHING_DICTIONARIES:
@@ -211,9 +218,10 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
             ),
             (
                 "INSERT INTO exams "
-                "(id, year, region_id, exam_org_id, exam_level_id, month, "
-                "exam_type_id, mock_round, grade_id, semester, subject_id) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "(id, name, year, region_id, exam_org_id, exam_level_id, month, "
+                "exam_type_id, mock_round, grade_id, semester, subject_id, "
+                "volume_code, file_sha256, file_name, file_size, imported_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(EXAM_ROWS),
             ),
             (

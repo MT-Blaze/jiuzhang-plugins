@@ -60,6 +60,64 @@
     return seen.slice(0, TAG_LIMIT);
   }
 
+  // ---------- 3.0 两层字段：题干引用 / 问法 / 小问序号 / 模块 / 卷别 ----------
+
+  /** stem_key 的形状：s_ + 8–64 位 [A-Za-z0-9_-]（契约 STEM_KEY_RE）。由题目 id 派生。 */
+  function stemKeyOf(value) {
+    var raw = String(value == null ? "" : value).replace(/^[qp]_/, "");
+    raw = raw.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+    if (!raw) raw = "00000000";
+    if (raw.length < 8) raw = (raw + "00000000").slice(0, 8);
+    return "s_" + raw;
+  }
+
+  /** 新题 id 由引擎签发：先按草稿里现有的题号派生，读回已有 stem_key 时原样沿用。 */
+  function stemKeyFor(item, meta) {
+    var stored = meta && typeof meta.stem_key === "string" ? meta.stem_key.trim() : "";
+    if (/^s_[A-Za-z0-9_-]{8,64}$/.test(stored)) return stored;
+    var candidates = [
+      item && item.savedId,
+      item && item.question && item.question.id,
+      item && item.key
+    ];
+    for (var index = 0; index < candidates.length; index += 1) {
+      var value = String(candidates[index] == null ? "" : candidates[index]);
+      if (value) return stemKeyOf(value);
+    }
+    return stemKeyOf("");
+  }
+
+  /** prompt：问法文字；单问法题按契约允许空串，多小问时由老师填这一问的问法。 */
+  function promptOf(value) {
+    return String(value == null ? "" : value).trim().slice(0, 5000);
+  }
+
+  /** ordinal：第几小问，契约 1–99；没填就是单问法 1。 */
+  function ordinalOf(value) {
+    var raw = String(value == null ? "" : value).trim();
+    if (!raw) return 1;
+    var number = Math.floor(Number(raw));
+    if (!isFinite(number) || number < 1 || number > 99) return 1;
+    return number;
+  }
+
+  /** 小问序号/共几问的输入校验：空着算合法（按单问法 1），填了就必须是 1–99 的整数。 */
+  function ordinalInputOk(value) {
+    var raw = String(value == null ? "" : value).trim();
+    if (!raw) return true;
+    if (!/^\d{1,2}$/.test(raw)) return false;
+    var number = Number(raw);
+    return number >= 1 && number <= 99;
+  }
+
+  function moduleCodeOf(value) {
+    return String(value == null ? "" : value).trim().slice(0, 64);
+  }
+
+  function volumeCodeOf(value) {
+    return String(value == null ? "" : value).trim().slice(0, 64);
+  }
+
   function lettersFrom(text, type) {
     var letters = String(text == null ? "" : text).toUpperCase().replace(/[^A-H]/g, "");
     var unique = [];
@@ -100,7 +158,11 @@
     var doc = {
       schema_version: "2.0",
       type: type,
-      stem: parsed.stem
+      stem: parsed.stem,
+      // 3.0 根字段：题干引用 / 问法 / 小问序号（旧 2.0 文档里可选，写库端归一后必填）。
+      stem_key: stemKeyFor(item, meta),
+      prompt: promptOf(meta.prompt),
+      ordinal: ordinalOf(meta.ordinal)
     };
     var isChoice = type === "single_choice" || type === "multiple_choice";
     if (isChoice) {
@@ -156,6 +218,15 @@
     // 契约根字段 grade 在 create 通道里没人读——沿用 v1 录题插件的键双写一次，否则年级落库即丢。
     var editorExt = extras["org.jiuzhang.editor"] || {};
     if (doc.grade) editorExt.grade = doc.grade;
+    // 模块/卷别是题干级字段，3.0 的 Question 根上没有这两列：先随插件扩展键落库，
+    // 等引擎 v18 写入端接上 dim_modules / volume_code 再直落（不改契约）。
+    var moduleCode = moduleCodeOf(meta.module_code);
+    if (moduleCode) editorExt.module_code = moduleCode;
+    var volumeCode = volumeCodeOf(meta.volume_code);
+    if (volumeCode) editorExt.volume_code = volumeCode;
+    // 最小多小问能力：老师填了「共几问」就留个分组线索（v18 建题干组时按它归并）。
+    var subCount = Math.floor(Number(meta.sub_count));
+    if (subCount >= 1 && subCount <= 99) editorExt.sub_count = subCount;
     if (Object.keys(editorExt).length) extras["org.jiuzhang.editor"] = editorExt;
     if (Object.keys(extras).length) doc.extensions = extras;
     return doc;
@@ -165,7 +236,7 @@
    * 引擎 v2 的录题文档：字段名与 35 表一一对应，旧的 extensions 不再参与。
    * 题目号由引擎签发；这里只交“老师填了什么”，考点/知识点用字典 code。
    */
-  function engineFromDoc(doc, meta) {
+  function engineFromDoc(doc, meta, item) {
     var batch = panel.batchMeta || {};
     var subject = panelMetaSubjectEl ? String(panelMetaSubjectEl.value || "").trim() : "";
     var grade = panelMetaGradeEl ? String(panelMetaGradeEl.value || "").trim() : "";
@@ -180,6 +251,19 @@
       solution: doc.solution || "",
       options: doc.options || []
     };
+    // 3.0 必填：题干引用 / 问法文字 / 小问序号（引擎 v18 写入端直接吃这三列）。
+    engine.stem_key = doc.stem_key || stemKeyFor(item, meta);
+    engine.prompt = promptOf(doc.prompt != null ? doc.prompt : meta.prompt);
+    engine.ordinal = ordinalOf(doc.ordinal != null ? doc.ordinal : meta.ordinal);
+    // 模块与卷别是题干级字段，随同一个创建载荷上行；当前 17 表引擎忽略未知键，
+    // v18 接上 dim_modules / stem_exams 后即生效。
+    var moduleCode = moduleCodeOf(meta.module_code);
+    if (moduleCode) engine.module_code = moduleCode;
+    var volumeCode = volumeCodeOf(meta.volume_code);
+    if (volumeCode) engine.volume_code = volumeCode;
+    // 模块/卷别的扩展落点随创建载荷一起上行：兼容读回端从 question_extensions 回显。
+    var extras = doc.extensions && typeof doc.extensions === "object" ? doc.extensions : null;
+    if (extras && Object.keys(extras).length) engine.extensions = extras;
     var taxonomy = doc.taxonomy || {};
     if (Array.isArray(taxonomy.exam_point_ids) && taxonomy.exam_point_ids.length) {
       engine.exam_point_ids = taxonomy.exam_point_ids.slice(0, EXAM_POINT_LIMIT);
@@ -236,7 +320,8 @@
   }
 
   /** 保存前的最小校验：先把源码认全，再逐条对照契约的硬边界，问题一律用老师看得懂的话说。 */
-  function validateForSave(doc, parsed, meta) {
+  function validateForSave(doc, parsed, meta, options) {
+    var creating = Boolean(options && options.creating);
     var problems = [];
     parsed.errors.forEach(function (text) { problems.push("源码：" + text); });
     if (!doc.stem) problems.push("题干不能为空");
@@ -263,24 +348,30 @@
     if (doc.taxonomy && doc.taxonomy.exam_point_ids && doc.taxonomy.exam_point_ids.length > EXAM_POINT_LIMIT) {
       problems.push("考点最多挂 " + EXAM_POINT_LIMIT + " 个");
     }
+    // v18：新建题必须落模块；小问序号只收 1–99，共几问只收 1–99。
+    if (creating && !moduleCodeOf(meta.module_code)) {
+      problems.push("请选择模块（v18 强制字段 module_code，讲义按模块选节要靠它）");
+    }
+    if (!ordinalInputOk(meta.ordinal)) problems.push("小问序号只能填 1–99 的数字");
+    if (!ordinalInputOk(meta.sub_count)) problems.push("共几问只能填 1–99 的数字");
     return problems;
   }
 
   function saveItem(item, meta, mode) {
     var parsed = parseExamSource(item.source);
     var doc = questionFromParsed(item, parsed, meta || {});
-    var problems = validateForSave(doc, parsed, meta || {});
+    var updating = mode !== "variant" && item.savedId && item.status === "stored";
+    var problems = validateForSave(doc, parsed, meta || {}, { creating: !updating });
     if (problems.length) {
       return Promise.reject({ code: "LOCAL_INVALID", message: problems.join("；"), retryable: false });
     }
-    var updating = mode !== "variant" && item.savedId && item.status === "stored";
     var payload = { question: doc };
     if (updating) payload.id = item.savedId;
     // 不带 sources：契约的「没给就保持原样」保住一题多卷的其余原卷，
     // 阶段 2 的辅助栏只有一张原卷输入，不能拿它去覆盖老师挂好的整组来源。
     // 新题一律走 v2 引擎：主表与从表由底座分步落库；已入库的旧题仍走旧库更新，
     // 避免拿引擎字段去改旧 17 表记录。
-    if (!updating) payload.question = engineFromDoc(doc, meta || {});
+    if (!updating) payload.question = engineFromDoc(doc, meta || {}, item);
     var method = updating ? "bank.update" : "bank.engine_create";
     return hostCall(method, payload).then(function (result) {
       var id = (result && result.id) || (updating ? item.savedId : "");

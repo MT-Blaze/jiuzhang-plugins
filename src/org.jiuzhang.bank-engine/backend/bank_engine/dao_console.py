@@ -18,7 +18,7 @@ from typing import Any
 from .dict_stage import STAGE_ALL, STAGE_VALUES, clean_stage
 from .models import (
     Chapter, CoreCompetency, Difficulty, ExamPoint, ExamLevel, ExamOrg,
-    ExamType, Grade, ImportReport, KnowledgePoint, Quality, QuestionType,
+    ExamType, Grade, ImportReport, KnowledgePoint, Module, Quality, QuestionType,
     ReferenceHit, Region, School, SolutionMethod, Subject, SubjectThought,
     Textbook, TextbookVersion,
 )
@@ -108,6 +108,16 @@ SPECS: dict[str, TableSpec] = {
         editable=("name", "org_type", "school_id"), required=("name", "org_type"),
         order="id", int_columns=("school_id",), nullable=("school_id",), global_filters=(),
     ),
+    # v18 模块层：学科维度的平级字典（一个模块下挂多条题干），讲义按模块选节。
+    "dim_modules": TableSpec(
+        table="dim_modules", label="模块", model=Module,
+        columns=("id", "name", "code", "sort_order", "subject_id"),
+        editable=("name", "code", "sort_order"), required=("name", "code", "subject_id"),
+        search=("name", "code"), order="subject_id, sort_order, id",
+        int_columns=("sort_order", "subject_id"), nullable=(),
+        global_filters=(("subject_id", "subject_id"),),
+        scope=(("subject_id", "subject_id"),),
+    ),
     "dim_regions": TableSpec(
         table="dim_regions", label="行政区划", model=Region,
         columns=("id", "name", "code", "level", "parent_id", "sort_order"),
@@ -147,11 +157,11 @@ SPECS: dict[str, TableSpec] = {
     "dict_question_types": _flat_spec("dict_question_types", "题型", QuestionType),
     "dict_difficulties": TableSpec(
         table="dict_difficulties", label="难度", model=Difficulty,
-        columns=("id", "name", "code", "sort_order", "level", "description"),
-        editable=("name", "code", "sort_order", "level", "description"),
+        columns=("id", "name", "code", "sort_order", "level", "description", "ai_prompt"),
+        editable=("name", "code", "sort_order", "level", "description", "ai_prompt"),
         required=("name", "code", "level"), search=("name", "code", "description"),
         order="level, sort_order, id", int_columns=("sort_order", "level"),
-        nullable=("description",), global_filters=(),
+        nullable=("description", "ai_prompt"), global_filters=(),
     ),
     "dict_question_qualities": _flat_spec("dict_question_qualities", "题目质量", Quality),
     "dim_textbook_versions": TableSpec(
@@ -196,7 +206,7 @@ COLUMN_LABELS: dict[str, str] = {
     "region": "地区", "region_id": "区划ID", "textbook_id": "教材ID",
     "subject_id": "学科ID", "chapter_id": "章节ID", "description": "说明",
     "publisher": "出版社", "org_type": "主体类型", "school_id": "学校ID",
-    "exam_org_id": "考试主体ID", "exam_level_id": "考试层级ID",
+    "exam_org_id": "考试主体ID", "exam_level_id": "考试层级ID", "ai_prompt": "判定规则（AI 提示词）",
 }
 
 # 子表中文名：删除防呆对话框给老师看的人话，未收录的退回表名。
@@ -210,7 +220,8 @@ TABLE_LABELS: dict[str, str] = {
     "dim_exam_points": "考点", "exams": "试卷", "questions": "题目",
     "exam_school_map": "试卷—学校关联", "chapter_knowledge_map": "章节—知识点关联",
     "knowledge_exam_map": "知识点—考点关联", "question_exam_map": "题目—考点关联",
-    "question_knowledge_map": "题目—知识点关联", "question_exams": "题目—试卷关联",
+    "question_knowledge_map": "题目—知识点关联", "dim_modules": "模块",
+    "stems": "题干", "stem_options": "题干选项", "stem_exams": "题干—试卷关联",
     "dict_subject_thoughts": "学科思想", "dict_solution_methods": "解题方法",
     "dict_core_competencies": "核心素养",
 }

@@ -30,11 +30,18 @@
   var selectionTimer = 0;
   var worklistTimer = 0;
 
+  /** 插件自己的扩展命名空间：模块/卷别在 3.0 契约根上还没有列，先从这里回显。 */
+  function editorExt(question) {
+    var ext = question && question.extensions ? question.extensions["org.jiuzhang.editor"] : null;
+    return ext && typeof ext === "object" ? ext : {};
+  }
+
   /** 元数据默认值：从真题结构里摘出辅助栏表单要预填的那一小组字段。 */
   function defaultsOf(item) {
     var question = item.question || {};
     var source = question.source || {};
     var taxonomy = question.taxonomy || {};
+    var extension = editorExt(question);
     return {
       type: TYPE_VALUES.indexOf(question.type) >= 0 ? question.type : "",
       // 字典没到时不拿 L1 顶掉原题难度（L5 会被悄悄降级）；有 code 就原样保留。
@@ -43,6 +50,12 @@
       tags: (question.tags || []).slice(0, TAG_LIMIT).join(","),
       paper_title: trunc(source.paper_title, 120),
       question_no: trunc(source.question_no, 20),
+      // v18 两层：模块/卷别是题干级，问法/小问序号是问法级；旧题缺列时补空默认值。
+      module_code: trunc(question.module_code || extension.module_code, 64),
+      volume_code: trunc(question.volume_code || extension.volume_code, 64),
+      prompt: trunc(question.prompt, 5000),
+      stem_key: trunc(question.stem_key, 72),
+      ordinal: question.ordinal == null ? "" : String(question.ordinal),
       exam_type: trunc(source.exam_type, 64),
       year: source.year == null ? "" : String(source.year),
       textbook: trunc(taxonomy.textbook, 64),

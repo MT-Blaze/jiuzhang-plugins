@@ -1,11 +1,21 @@
 /**
- * 数据看板插件：四张数据卡片 + 近一周/近一月/近一年绿格子热力图 + 最近录入 5 题。
+ * 数据看板插件：四张数据卡片 + 近一周/近一月/近一年绿格子热力图 + 题库速览（筛选/列表）+ 最近录入 5 题。
  *
  * 画布（stage.center）画战绩；右栏（sidebar.right）铺本插件专属的字典小标签。
  * 全部原生 DOM 渲染，无框架、无 iframe、无远程资源；数据只走宿主开放的只读通道
- * bank.dashboard_stats / bank.dashboard_heatmap 与 dict.catalog / dict.open。
+ * bank.dashboard_stats / bank.dashboard_heatmap / bank.list / bank.engine_meta 与 dict.catalog / dict.open。
  * 点小标签由宿主把字典表原地铺进当前画布，再点同一枚即收回看板——不新开页签。
  * 点击最近题目发 system.open_editor 通知，由宿主打开录题工作台并载入该题——插件之间不直连。
+ *
+ * 拆分（PLUGIN_SPEC §2.8.1，单文件 550 行红线）：
+ *   plugin_meta.js  派生字段与字典标签（window.DbMeta，纯数据）
+ *   plugin_ui.js    画布小工具与速览挂载（window.DbUi）
+ *   browse.js       题库速览面板（window.DbBrowse）
+ *   rail.js         右栏字典导航（window.DbRail）
+ * v18（契约 3.0）：难度一律 L1–L5，标签文案先读 dict_difficulties 字典（bank.engine_meta），
+ * 读不到才退回内置五级文案；模块 / 卷别 / 引用次数 / 题源先读文档根部（旧数据兼容），
+ * 读不到再读 extensions["org.jiuzhang.bank-engine"] 与 extensions["org.jiuzhang.editor"]；
+ * 字段不存在时显示「—」而不是 0，旧库缺字段只少一枚标签，绝不抛错。
  */
 (function () {
   "use strict";
@@ -15,11 +25,7 @@
   var REFRESH_DEBOUNCE_MS = 280;   // 宿主双名广播（system.question_updated / question.updated），去重
 
   var PLUGIN_ID = "org.jiuzhang.bank-engine";
-  var DIFFICULTY_LABELS = { L1: "基础", L2: "中档", L3: "难", L4: "压轴" };
-  var TYPE_LABELS = {
-    single_choice: "单选", multiple_choice: "多选",
-    fill_blank: "填空", solution: "解答", proof: "证明"
-  };
+  // 派生字段与字典标签在 plugin_meta.js（window.DbMeta）：本文件只经它取文案。
 
   // 热力图时间档位：后端一次返回 365 天，切档只在前端按日期切片，不再往返请求。
   var HEAT_RANGES = [
@@ -38,6 +44,7 @@
   var activeSlot = "";
   var heatRange = DEFAULT_HEAT_RANGE;
   var heatDays = [];
+  var lastRecent = [];          // 最近录入原件：字典标签晚到时可原地重画
 
   // ---------- 宿主通道 ----------
   function call(method, payload) {
@@ -166,6 +173,9 @@
     heatPanel.appendChild(legend);
     root.appendChild(heatPanel);
 
+    window.DbUi.init({ root: root, el: el, call: call, notifyHost: notifyHost, dock: dock });
+    root.appendChild(window.DbUi.buildBrowseNode(appendQuestionTags));
+
     var recentPanel = el("section", "db-recent-panel");
     recentPanel.appendChild(el("h2", "db-panel-title", "最近录入"));
     var list = el("ul", "db-recent-list");
@@ -176,66 +186,56 @@
     root.hidden = false;
   }
 
-  function showError(message) {
-    var box = el("div", "db-error");
-    box.setAttribute("role", "alert");
-    box.textContent = message;
-    root.insertBefore(box, root.children[1] || null);
+  /** 一道题的标签串：题型 / 难度（字典名）/ 模块 / 题源 / 引用次数；缺什么就少一枚。 */
+  function appendQuestionTags(button, item) {
+    var typeLabel = window.DbMeta.TYPE_LABELS[item.type] || String(item.type || "");
+    if (typeLabel) button.appendChild(el("span", "db-tag", typeLabel));
+    var difficulty = window.DbMeta.difficultyText(item);
+    if (difficulty) button.appendChild(el("span", "db-tag", difficulty));
+    var module = window.DbMeta.moduleText(item);
+    if (module) button.appendChild(el("span", "db-tag", "模块·" + module));
+    var volume = window.DbMeta.volumeText(item);
+    if (volume) button.appendChild(el("span", "db-tag", "卷别·" + volume));
+    var source = window.DbMeta.sourceKindLabel(window.DbMeta.sourceKindOf(item));
+    if (source) button.appendChild(el("span", "db-tag", source));
+    // 引用次数：字段不存在显示「—」，只有后端明确给 0 才显示 0 次
+    button.appendChild(el("span", "db-tag", window.DbMeta.usageText(item)));
+    var day = String(item.created_at || "").slice(0, 10);
+    if (day) button.appendChild(el("span", "db-tag", day));
   }
 
-  function clearError() {
-    var old = root.querySelector(".db-error");
-    if (old && old.parentNode) old.parentNode.removeChild(old);
-  }
-
-  function num(v) {
-    return typeof v === "number" ? String(v) : "—";
-  }
-
-  function renderStats(stats) {
-    var cards = document.getElementById("dbCards");
-    if (!cards) return;
-    var items = [
-      { kind: "total", label: "总题数", value: stats.total_questions },
-      { kind: "today", label: "今日入库", value: stats.today_added },
-      { kind: "pending", label: "待审核", value: stats.pending_review },
-      { kind: "stored", label: "已落库", value: stats.stored_total }
-    ];
-    var cardsNodes = cards.querySelectorAll(".db-card");
-    items.forEach(function (item, index) {
-      var card = cardsNodes[index];
-      if (!card) return;
-      card.querySelector(".db-card-label").textContent = item.label;
-      card.querySelector(".db-card-value").textContent = num(item.value);
-    });
-    renderRecent(stats.recent || []);
+  function questionButton(item, stemClass) {
+    var button = el("button", stemClass || "db-recent-link");
+    button.type = "button";
+    var id = String(item.id || "");
+    var stem = typeof item.stem === "string" && item.stem ? item.stem : (id || "（无题干）");
+    button.appendChild(el("span", "db-recent-stem", stem));
+    appendQuestionTags(button, item);
+    if (id) {
+      button.addEventListener("click", function () {
+        // 跳转由宿主完成：打开录题工作台并载入该题（插件之间不直连，AGENTS 铁律二）
+        notifyHost("system.open_editor", { question_id: id, from: "org.jiuzhang.bank-engine" });
+        dock("正在跳转到录题工作台，题目 " + id);
+      });
+      button.setAttribute("aria-label", "在录题工作台打开：" + stem);
+    }
+    return button;
   }
 
   function renderRecent(recent) {
+    lastRecent = Array.isArray(recent) ? recent : [];
     var list = document.getElementById("dbRecent");
     if (!list) return;
     list.textContent = "";
-    if (!recent.length) {
+    if (!lastRecent.length) {
       var empty = el("li", "db-empty", "题库还是空的——去录题工作台录入第一题吧。");
       list.appendChild(empty);
       return;
     }
-    recent.forEach(function (item) {
+    lastRecent.forEach(function (item) {
+      if (!item || typeof item !== "object") return;
       var li = el("li", "db-recent-item");
-      var button = el("button", "db-recent-link");
-      button.type = "button";
-      button.appendChild(el("span", "db-recent-stem", item.stem || item.id));
-      button.appendChild(el("span", "db-tag", TYPE_LABELS[item.type] || item.type || ""));
-      button.appendChild(el("span", "db-tag", DIFFICULTY_LABELS[item.difficulty] || item.difficulty || ""));
-      var day = String(item.created_at || "").slice(0, 10);
-      if (day) button.appendChild(el("span", "db-tag", day));
-      button.addEventListener("click", function () {
-        // 跳转由宿主完成：打开录题工作台并载入该题（插件之间不直连，AGENTS 铁律二）
-        notifyHost("system.open_editor", { question_id: item.id, from: "org.jiuzhang.bank-engine" });
-        dock("正在跳转到录题工作台，题目 " + item.id);
-      });
-      button.setAttribute("aria-label", "在录题工作台打开：" + (item.stem || item.id));
-      li.appendChild(button);
+      li.appendChild(questionButton(item));
       list.appendChild(li);
     });
   }
@@ -327,21 +327,27 @@
   }
 
   function loadAll(firstLoad) {
+    window.DbMeta.ensureDictionary(call, function () {
+      // 字典晚到：标签文案与模块下拉原地刷新，列表不重建
+      if (window.DbBrowse) window.DbBrowse.setDictionary();
+      renderRecent(lastRecent);
+    });
     return Promise.all([
       call("bank.dashboard_stats"),
       call("bank.dashboard_heatmap")
     ]).then(function (results) {
-      clearError();
-      renderStats(results[0] || {});
+      window.DbUi.clearError();
+      window.DbUi.renderStats(results[0] || {});
+      renderRecent((results[0] || {}).recent || []);
       renderHeatmap(results[1]);
       if (firstLoad) {
         var stats = results[0] || {};
-        dock("数据看板已就绪：共 " + num(stats.total_questions) + " 题，今日入库 "
-          + num(stats.today_added) + " 题。");
+        dock("数据看板已就绪：共 " + window.DbUi.num(stats.total_questions) + " 题，今日入库 "
+          + window.DbUi.num(stats.today_added) + " 题。");
       }
     }).catch(function (error) {
-      clearError();
-      showError("看板数据加载失败：" + error.message + "（底座其它功能不受影响）");
+      window.DbUi.clearError();
+      window.DbUi.showError("看板数据加载失败：" + error.message + "（底座其它功能不受影响）");
       if (firstLoad) dock("数据看板加载失败：" + error.message);
     });
   }
@@ -349,15 +355,19 @@
   function scheduleRefresh() {
     if (!activated) return;
     window.clearTimeout(refreshTimer);
-    refreshTimer = window.setTimeout(function () { loadAll(false); }, REFRESH_DEBOUNCE_MS);
+    refreshTimer = window.setTimeout(function () {
+      loadAll(false);
+      if (window.DbBrowse) window.DbBrowse.refresh();
+    }, REFRESH_DEBOUNCE_MS);
   }
 
   // ---------- 命令执行（command.execute） ----------
   // 宿主把 command_id 与 context 转发到本页签；这里只走 Host API 取数，
   // 不依赖 DOM 与激活状态（宿主会为命令自动开页签）。
   var COMMAND_GRADES = ["高一", "高二", "高三"];
-  var COMMAND_DIFFICULTIES = ["L1", "L2", "L3", "L4"];
+  var COMMAND_DIFFICULTIES = ["L1", "L2", "L3", "L4", "L5"];
   var COMMAND_TYPES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
+  var COMMAND_SOURCE_KINDS = window.DbMeta.SOURCE_KINDS.map(function (item) { return item.code; });
 
   function cut(value, max) {
     if (typeof value !== "string") return "";
@@ -452,23 +462,39 @@
             fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
           });
         } else if (commandId === "org.jiuzhang.action.data.bank_search") {
-          call("bank.list", {
+          // v18 筛选：难度 L1–L5 + 模块 + 题源五类（宿主 → 后端 questions 接口逐参透传）；
+          // 回执字段一律给默认值（usage_count=0、module/source_kind 空串），读不到不报错。
+          var searchFilters = {
             q: cut(commandContext.query, 100),
             grade: pick(commandContext.grade, COMMAND_GRADES),
             difficulty: pick(commandContext.difficulty, COMMAND_DIFFICULTIES),
             type: pick(commandContext.type, COMMAND_TYPES),
             page: 1,
             page_size: clampLimit(commandContext.limit)
-          }).then(function (result) {
+          };
+          var wantedSource = window.DbMeta.sourceKindCodeOf(cut(commandContext.source_kind, 32));
+          if (wantedSource && pick(wantedSource, COMMAND_SOURCE_KINDS)) {
+            searchFilters.source_kind = wantedSource;
+          }
+          var wantedModule = cut(commandContext.module, 64);
+          if (wantedModule) searchFilters.module = wantedModule;
+          call("bank.list", searchFilters).then(function (result) {
             var items = ((result && result.items) || []).map(function (item) {
               return {
                 id: item.id,
                 type: item.type,
                 difficulty: item.difficulty,
+                difficulty_label: window.DbMeta.difficultyText(item),
+                module_name: window.DbMeta.moduleText(item),
+                module_code: window.DbMeta.derivedValue(item, "module_code") || "",
+                volume_code: window.DbMeta.volumeText(item),
+                source_kind: window.DbMeta.sourceKindOf(item),
+                usage_count: window.DbMeta.usageCountOf(item),
                 stem: cut(item.stem, 120)
               };
             });
-            reply(event.source, msg.id, { total: result.total, items: items });
+            var total = result && typeof result.total === "number" ? result.total : items.length;
+            reply(event.source, msg.id, { total: total, items: items });
           }, function (error) {
             fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
           });

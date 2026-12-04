@@ -1,7 +1,8 @@
-"""题目 DAO：按考点 / 知识点分页与整题装配。
+"""题目 DAO：v18 两层模型（stems + questions）的分页与整题装配。
 
-每次只让一张表当驱动表：先取关系表里的题目 id，再按 id 分片回 ``questions``，
-其余从表各自按 ``question_id`` 单表取回，全部拼装留在 Python 层。
+每次只让一张表当驱动表：先取关系表里的问法 id，再分片回 ``questions``，
+再按 stem_id 分片回 ``stems``；选项在题干侧（stem_options），答案解析仍挂问法侧，
+所有跨表拼装留在 Python 层。题干正文/学科/题型格式从 stems 继承，questions 不再冗余。
 """
 
 from __future__ import annotations
@@ -23,22 +24,30 @@ from .models import (
 )
 from jzo_plugin_sdk.naming import compose_exam_name
 
+# v18：questions 只有问法级属性；题干正文/学科/题型格式在 stems。
 QUESTION_COLUMNS = (
-    "id, stem, subject_id, question_type_id, difficulty_id, quality_id, "
+    "id, stem_id, ordinal, prompt, difficulty_id, quality_id, usage_count, "
     "deleted_at, created_at, updated_at"
 )
+STEM_COLUMNS = "id, subject_id, stem, format_id, module_id, deleted_at"
 
 
 def _optional_int(value: object) -> int | None:
     return None if value is None else int(value)
 
 
-def _summary(row: sqlite3.Row, codes: dict[str, dict[int, str]]) -> QuestionSummary:
+def _summary(
+    row: sqlite3.Row,
+    stem: sqlite3.Row | None,
+    codes: dict[str, dict[int, str]],
+) -> QuestionSummary:
     return QuestionSummary(
         id=str(row["id"]),
-        stem=str(row["stem"]),
-        subject_id=int(row["subject_id"]),
-        question_type=codes["question_types"].get(int(row["question_type_id"]), ""),
+        stem="" if stem is None else str(stem["stem"]),
+        subject_id=0 if stem is None else int(stem["subject_id"]),
+        question_type=(
+            "" if stem is None else codes["question_types"].get(int(stem["format_id"]), "")
+        ),
         difficulty=codes["difficulties"].get(int(row["difficulty_id"]), ""),
         quality=codes["qualities"].get(int(row["quality_id"]), ""),
         deleted_at=None if row["deleted_at"] is None else str(row["deleted_at"]),
@@ -67,6 +76,22 @@ def _driver_ids(
     return [str(row[0]) for row in conn.execute(sql, (value, limit, offset))]
 
 
+def _load_questions(
+    conn: sqlite3.Connection, ids: list[str]
+) -> dict[str, sqlite3.Row]:
+    return dao_base.load_rows_by_ids(
+        conn, "SELECT " + QUESTION_COLUMNS + " FROM questions", ids
+    )
+
+
+def _load_stems(
+    conn: sqlite3.Connection, stem_ids: Iterable[str]
+) -> dict[str, sqlite3.Row]:
+    return dao_base.load_rows_by_ids(
+        conn, "SELECT " + STEM_COLUMNS + " FROM stems", stem_ids
+    )
+
+
 def _page(
     conn: sqlite3.Connection,
     table: str,
@@ -79,11 +104,14 @@ def _page(
     ids = _driver_ids(conn, table, column, value, limit, offset)
     if not ids:
         return QuestionPage((), total, limit, offset)
-    rows = dao_base.load_rows_by_ids(
-        conn, "SELECT " + QUESTION_COLUMNS + " FROM questions", ids
-    )
+    rows = _load_questions(conn, ids)
+    stems = _load_stems(conn, [str(row["stem_id"]) for row in rows.values()])
     codes = dao_base.dictionary_codes(conn)
-    items = tuple(_summary(rows[qid], codes) for qid in ids if qid in rows)
+    items = tuple(
+        _summary(rows[qid], stems.get(str(rows[qid]["stem_id"])), codes)
+        for qid in ids
+        if qid in rows
+    )
     return QuestionPage(items, total, limit, offset)
 
 
@@ -112,11 +140,11 @@ def _children(conn: sqlite3.Connection, table: str, question_id: str, order: str
     return list(conn.execute(sql, (question_id,)))
 
 
-def _options(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionOption, ...]:
+def _options(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionOption, ...]:
     rows = conn.execute(
-        "SELECT id, option_label, content, is_correct FROM question_options "
-        "WHERE question_id = ? ORDER BY option_label",
-        (question_id,),
+        "SELECT id, option_label, content, is_correct FROM stem_options "
+        "WHERE stem_id = ? ORDER BY sort_order, option_label",
+        (stem_id,),
     )
     return tuple(
         QuestionOption(
@@ -165,8 +193,16 @@ def _supplements(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionSu
     )
 
 
-def _images(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionImage, ...]:
-    rows = _children(conn, "question_images", question_id, "belongs_to, sort_order, id")
+def _images(
+    conn: sqlite3.Connection, stem_id: str, question_id: str
+) -> tuple[QuestionImage, ...]:
+    """题干图/选项图按 stem_id，答案图/解析图按 question_id；一张表分两槽位取回。"""
+    rows = conn.execute(
+        "SELECT belongs_to, path, alt, sort_order, option_id, tikz_code "
+        "FROM question_images WHERE stem_id = ? OR question_id = ? "
+        "ORDER BY belongs_to, sort_order, id",
+        (stem_id, question_id),
+    )
     return tuple(
         QuestionImage(
             str(row["belongs_to"]),
@@ -204,19 +240,18 @@ def _schools_by_exam(
     }
 
 
-def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ...]:
+def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
     maps = conn.execute(
-        "SELECT exam_id, question_no, score FROM question_exams "
-        "WHERE question_id = ? ORDER BY exam_id",
-        (question_id,),
+        "SELECT exam_id, question_no FROM stem_exams WHERE stem_id = ? ORDER BY exam_id",
+        (stem_id,),
     ).fetchall()
     if not maps:
         return ()
     exam_ids = [int(row["exam_id"]) for row in maps]
     rows = dao_base.load_rows_by_ids(
         conn,
-        "SELECT id, year, region_id, exam_org_id, exam_level_id, month, "
-        "exam_type_id, mock_round, grade_id, semester, subject_id FROM exams",
+        "SELECT id, year, region_id, exam_org_id, exam_level_id, month, exam_type_id, "
+        "mock_round, grade_id, semester, subject_id FROM exams",
         exam_ids,
     )
     type_ids = [int(row["exam_type_id"]) for row in rows.values()]
@@ -242,7 +277,8 @@ def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ..
         exam = rows.get(int(row["exam_id"]))
         if exam is None:
             continue
-        exam_schools = list(schools.get(int(exam["id"]), ()))
+        exam_id = int(exam["id"])
+        exam_schools = list(schools.get(exam_id, ()))
         exam_type = (
             str(types[int(exam["exam_type_id"])]["name"])
             if int(exam["exam_type_id"]) in types else ""
@@ -265,10 +301,9 @@ def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ..
         mock_round = None if exam["mock_round"] is None else int(exam["mock_round"])
         month = None if exam["month"] is None else int(exam["month"])
         semester = None if exam["semester"] is None else str(exam["semester"])
-        region_id = None if exam["region_id"] is None else int(exam["region_id"])
         items.append(
             QuestionExam(
-                id=int(exam["id"]),
+                id=exam_id,
                 year=int(exam["year"]),
                 month=month,
                 subject_id=subject_id,
@@ -277,7 +312,7 @@ def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ..
                 exam_level=exam_level,
                 exam_org_id=exam_org_id,
                 exam_org_name=exam_org_name,
-                region_id=region_id,
+                region_id=None if exam["region_id"] is None else int(exam["region_id"]),
                 mock_round=mock_round,
                 semester=semester,
                 display_name=compose_exam_name(
@@ -292,7 +327,6 @@ def _exams(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionExam, ..
                     subject_name=subject_name,
                 ),
                 question_no=None if row["question_no"] is None else str(row["question_no"]),
-                score=float(row["score"]),
                 school_ids=tuple(school_id for school_id, _ in exam_schools),
                 school_names=tuple(name for _, name in exam_schools),
             )
@@ -324,10 +358,12 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
     ).fetchone()
     if row is None:
         return None
+    stem_id = str(row["stem_id"])
+    stem = _load_stems(conn, [stem_id]).get(stem_id)
     codes = dao_base.dictionary_codes(conn)
     exam_points = dao_base.load_exam_points(conn, _exam_point_ids(conn, question_id))
     points = dao_base.load_knowledge_points(conn, _point_ids(conn, question_id))
-    summary = _summary(row, codes)
+    summary = _summary(row, stem, codes)
     return QuestionRecord(
         id=summary.id,
         stem=summary.stem,
@@ -338,17 +374,21 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
         deleted_at=summary.deleted_at,
         created_at=summary.created_at,
         updated_at=summary.updated_at,
-        options=_options(conn, question_id),
+        options=_options(conn, stem_id),
         answers=_answers(conn, question_id),
         solutions=_solutions(conn, question_id),
         remarks=_remarks(conn, question_id),
         supplements=_supplements(conn, question_id),
-        images=_images(conn, question_id),
-        exams=_exams(conn, question_id),
+        images=_images(conn, stem_id, question_id),
+        exams=_exams(conn, stem_id),
         exam_points=tuple(
             exam_points[key] for key in sorted(exam_points)
         ),
         knowledge_points=tuple(points[key] for key in sorted(points)),
+        stem_id=stem_id,
+        ordinal=int(row["ordinal"]),
+        prompt=str(row["prompt"] or ""),
+        usage_count=int(row["usage_count"]),
     )
 
 

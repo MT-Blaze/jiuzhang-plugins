@@ -1,159 +1,123 @@
-"""题库引擎 v2 的录题写入：主表与从表逐张分步落库，全程单表语句、事务收口。
+"""题库引擎 v2 的两层录题写入：先 upsert 题干，再写问法与其从表。
 
 铁律对照：
-- 不拼多表 JOIN，每张表一条独立 INSERT / SELECT；
+- 不拼多表 JOIN，每张表一条独立 INSERT / UPDATE / SELECT；
 - 不写 JSON 列，教研杂项落 ``question_supplements`` 的命名空间行；
-- 题目身份由底座签发（``q_`` 前缀），表单带来的 id 一律不认；
-- 任一从表写失败整题回滚，绝不留下「有主表没答案」的半道题。
+- 题目身份由底座签发（``q_``），题干身份优先用契约给的 ``stem_key``，
+  否则由题目 id 派生 ``s_``（与 migrate_v18 的 1:1 搬运用同一口径）；
+- v18 无分值：exams / stem_exams / questions 都不写 score；地区按 exams.region_id 单值写；
+- 任一从表写失败整题回滚，绝不留下「有题干没问法」的半道题。
+
+校验在 ``writer_validate``，卷侧落库在 ``writer_exam``，公共口径在 ``writer_common``
+（同为该目录兄弟文件，只为守住 500 行红线，对外仍只从本模块导入）。
 """
 
 from __future__ import annotations
 
-import re
-import secrets
 import sqlite3
-from datetime import datetime, timezone
+from typing import Any
 
 from jzo_plugin_sdk import EntryRejected
 
-from .exam_key import exam_natural_key, find_exam_id
-from .exam_orgs import ensure_exam_org
-from .models import CreatedQuestion, NewExam, NewImage, NewQuestion
-from .seeds.curriculum import QUESTION_TYPE_CHOICE_IDS
-
-OPTION_LABEL_RE = re.compile(r"^[A-H]$")
-IMAGE_SLOTS = ("stem", "answer", "solution", "option")
-
-
-def normalize_exam_type(text: str) -> str:
-    """只做去空白：认不出就保留老师原话，绝不悄悄改成另一个类型。"""
-    return str(text or "").strip()[:64]
-
-
-def new_question_id() -> str:
-    return "q_" + secrets.token_hex(6)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
-def _clean(text: object, limit: int) -> str:
-    return str("" if text is None else text).strip()[:limit]
-
-
-def _validate(conn: sqlite3.Connection, question: NewQuestion, *,
-              allow_missing_answer: bool = False) -> None:
-    """``allow_missing_answer`` 只给历史库批量导入用：旧数据允许答案缺失并带审核标记。"""
-    problems: list[str] = []
-    if not question.stem.strip():
-        problems.append("题干不能为空")
-    if len(question.stem) > 50000:
-        problems.append("题干过长（上限 50000 字）")
-    for table, value, label in (
-        ("dict_subjects", question.subject_id, "学科"),
-        ("dict_question_types", question.question_type_id, "题型"),
-        ("dict_difficulties", question.difficulty_id, "难度"),
-        ("dict_question_qualities", question.quality_id, "质量分档"),
-    ):
-        if conn.execute("SELECT 1 FROM " + table + " WHERE id = ?", (value,)).fetchone() is None:
-            problems.append(f"{label}不在字典里")
-    image_options = {
-        str(image.option_label) for image in question.images
-        if image.belongs_to == "option" and image.option_label
-    }
-    labels: list[str] = []
-    for option in question.options:
-        if OPTION_LABEL_RE.match(option.label) is None:
-            problems.append("选项标号只能是 A–H")
-        if not option.content.strip() and option.label not in image_options:
-            problems.append("选项 " + option.label + " 内容为空")
-        if option.label in labels:
-            problems.append("选项标号 " + option.label + " 重复")
-        labels.append(option.label)
-    is_choice = question.question_type_id in QUESTION_TYPE_CHOICE_IDS
-    if is_choice:
-        if len(question.options) < 2:
-            problems.append("选择题至少要有两个选项")
-        missing = not question.answer.strip()
-        if not any(option.is_correct for option in question.options) \
-                and not (allow_missing_answer and missing):
-            problems.append("选择题至少要标一个正确选项")
-        if missing and not allow_missing_answer:
-            problems.append("选择题答案不能为空")
-    elif not allow_missing_answer and not question.answer.strip():
-        problems.append("答案不能为空")
-    if question.exam is not None:
-        exam = question.exam
-        if not exam.exam_type:
-            problems.append("考试类型不能为空")
-        if not 1900 <= exam.year <= 2100:
-            problems.append("试卷年份必须在 1900–2100 之间")
-        if exam.month is not None and not 1 <= exam.month <= 12:
-            problems.append("试卷月份必须在 1–12 之间")
-        if exam.mock_round is not None and not 1 <= exam.mock_round <= 10:
-            problems.append("模考轮次必须在 1–10 之间")
-        if exam.semester not in (None, "上学期", "下学期"):
-            problems.append("学期只能是上学期或下学期")
-        if exam.subject_id != question.subject_id:
-            problems.append("试卷学科与题目学科不一致")
-        for table, value, label in (
-            ("dict_grades", exam.grade_id, "年级"),
-            ("dict_subjects", exam.subject_id, "学科"),
-        ):
-            if conn.execute("SELECT 1 FROM " + table + " WHERE id = ?", (value,)).fetchone() is None:
-                problems.append(f"试卷里的{label}不存在")
-        if exam.region_id is not None and conn.execute(
-            "SELECT 1 FROM dim_regions WHERE id = ?", (exam.region_id,)
-        ).fetchone() is None:
-            problems.append("试卷里的参考地区不存在")
-        for school_id in dict.fromkeys(exam.school_ids):
-            if conn.execute("SELECT 1 FROM dim_schools WHERE id = ?", (school_id,)).fetchone() is None:
-                problems.append("试卷里的学校不存在：" + str(school_id))
-    if problems:
-        raise EntryRejected(problems)
-
-    exam_point_ids = list(dict.fromkeys(question.exam_point_ids))
-    if exam_point_ids:
-        placeholders = ",".join("?" for _ in exam_point_ids)
-        rows = conn.execute(
-            "SELECT id, subject_id FROM dim_exam_points WHERE id IN (" + placeholders + ")",
-            exam_point_ids,
-        ).fetchall()
-        found = {int(row["id"]): int(row["subject_id"]) for row in rows}
-        missing = [key for key in exam_point_ids if key not in found]
-        if missing:
-            raise EntryRejected("考点不存在：" + "、".join(str(key) for key in missing))
-        wrong = [str(key) for key, subject in found.items() if subject != question.subject_id]
-        if wrong:
-            raise EntryRejected("考点与学科不匹配：" + "、".join(wrong))
-
-    point_ids = list(dict.fromkeys(question.knowledge_point_ids))
-    if point_ids:
-        placeholders = ",".join("?" for _ in point_ids)
-        rows = conn.execute(
-            "SELECT id, subject_id FROM dim_knowledge_points "
-            "WHERE id IN (" + placeholders + ")",
-            point_ids,
-        ).fetchall()
-        found = {int(row["id"]): int(row["subject_id"]) for row in rows}
-        missing = [key for key in point_ids if key not in found]
-        if missing:
-            raise EntryRejected("知识点不存在：" + "、".join(str(key) for key in missing))
-        wrong = [str(key) for key, subject in found.items() if subject != question.subject_id]
-        if wrong:
-            raise EntryRejected("知识点与学科不匹配：" + "、".join(wrong))
+from .models import CreatedQuestion, NewImage
+from .writer_common import (
+    IMAGE_ROLES,
+    STEM_SLOT_ROLES,
+    answer_kind_of,
+    clean_text,
+    format_code,
+    format_id,
+    module_id,
+    new_question_id,
+    normalize_exam_type,
+    now_iso,
+    ordinal_of,
+    prompt_text,
+    stem_id_for,
+    stem_text,
+)
+from .writer_exam import (
+    ensure_exam,
+    ensure_exam_type_id,
+    exam_name_for,
+    exam_volume_code_for,
+)
+from .writer_validate import validate_question
 
 
-def _insert_options(
-    conn: sqlite3.Connection, question_id: str, question: NewQuestion
+def _upsert_stem(
+    conn: sqlite3.Connection,
+    stem_id: str,
+    question: Any,
+    *,
+    status: str,
+    revision: int,
+    author: str | None,
+    schema_version: str | None,
+    created_at: str | None,
+) -> None:
+    """题干按 stem_id upsert：同题干多问法共用一行，正文/格式/模块以最后一次写为准。"""
+    now = now_iso()
+    row = conn.execute("SELECT id FROM stems WHERE id = ?", (stem_id,)).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO stems "
+            "(id, subject_id, stem, format_id, module_id, status, revision, author, "
+            "schema_version, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                stem_id,
+                int(question.subject_id),
+                stem_text(question),
+                format_id(question),
+                module_id(question),
+                status,
+                max(1, int(revision)),
+                author,
+                schema_version,
+                created_at or now,
+                now,
+            ),
+        )
+    else:
+        conn.execute(
+            "UPDATE stems SET subject_id = ?, stem = ?, format_id = ?, "
+            "module_id = COALESCE(?, module_id), status = ?, revision = ?, "
+            "author = COALESCE(?, author), schema_version = COALESCE(?, schema_version), "
+            "updated_at = ?, deleted_at = NULL WHERE id = ?",
+            (
+                int(question.subject_id),
+                stem_text(question),
+                format_id(question),
+                module_id(question),
+                status,
+                max(1, int(revision)),
+                author,
+                schema_version,
+                now,
+                stem_id,
+            ),
+        )
+
+
+def _replace_stem_options(
+    conn: sqlite3.Connection, stem_id: str, question: Any
 ) -> dict[str, int]:
+    """选项挂题干：先清后插，返回 选项标号 → stem_options.id（供选项配图外键）。"""
+    conn.execute("DELETE FROM stem_options WHERE stem_id = ?", (stem_id,))
     option_ids: dict[str, int] = {}
-    for option in question.options:
+    for position, option in enumerate(question.options):
         cursor = conn.execute(
-            "INSERT INTO question_options (question_id, option_label, content, is_correct) "
-            "VALUES (?, ?, ?, ?)",
-            (question_id, option.label, option.content.strip(), 1 if option.is_correct else 0),
+            "INSERT INTO stem_options "
+            "(stem_id, option_label, content, is_correct, sort_order) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                stem_id,
+                option.label,
+                option.content.strip(),
+                1 if option.is_correct else 0,
+                position,
+            ),
         )
         option_ids[option.label] = int(cursor.lastrowid)
     return option_ids
@@ -161,12 +125,15 @@ def _insert_options(
 
 def _insert_images(
     conn: sqlite3.Connection,
+    stem_id: str,
     question_id: str,
     images: tuple[NewImage, ...],
     option_ids: dict[str, int],
 ) -> None:
+    """题干图/选项图挂 stem_id，答案图/解析图挂 question_id（v18 按槽位分属两层）。"""
     for position, image in enumerate(images):
-        belongs_to = image.belongs_to if image.belongs_to in IMAGE_SLOTS else "stem"
+        belongs_to = image.belongs_to if image.belongs_to in IMAGE_ROLES else "stem"
+        is_stem_slot = belongs_to in STEM_SLOT_ROLES
         option_id = None
         if belongs_to == "option":
             option_id = option_ids.get(image.option_label or "")
@@ -174,10 +141,11 @@ def _insert_images(
                 continue
         conn.execute(
             "INSERT INTO question_images "
-            "(question_id, belongs_to, option_id, path, tikz_code, alt, sort_order) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(stem_id, question_id, belongs_to, option_id, path, tikz_code, alt, sort_order) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
-                question_id,
+                stem_id if is_stem_slot else None,
+                None if is_stem_slot else question_id,
                 belongs_to,
                 option_id,
                 image.path[:500],
@@ -188,23 +156,29 @@ def _insert_images(
         )
 
 
-def _insert_text_tables(conn: sqlite3.Connection, question_id: str, question: NewQuestion) -> None:
-    if question.answer.strip():
+def _insert_text_tables(
+    conn: sqlite3.Connection, question_id: str, question: Any, answer_kind: str
+) -> None:
+    answer = str(question.answer or "").strip()
+    if answer:
         conn.execute(
-            "INSERT INTO question_answers (question_id, answer_content, is_primary, sort_order) "
-            "VALUES (?, ?, 1, 0)",
-            (question_id, question.answer.strip()),
+            "INSERT INTO question_answers "
+            "(question_id, answer_kind, answer_content, is_primary, sort_order) "
+            "VALUES (?, ?, ?, 1, 0)",
+            (question_id, answer_kind, answer),
         )
-    if question.solution.strip():
+    solution = str(question.solution or "").strip()
+    if solution:
         conn.execute(
             "INSERT INTO question_solutions (question_id, content, is_primary, sort_order) "
             "VALUES (?, ?, 1, 0)",
-            (question_id, question.solution.strip()),
+            (question_id, solution),
         )
-    if question.remark.strip():
+    remark = str(question.remark or "").strip()
+    if remark:
         conn.execute(
             "INSERT INTO question_remarks (question_id, remark) VALUES (?, ?)",
-            (question_id, question.remark.strip()),
+            (question_id, remark),
         )
     for supplement in question.supplements:
         conn.execute(
@@ -213,8 +187,8 @@ def _insert_text_tables(conn: sqlite3.Connection, question_id: str, question: Ne
             "VALUES (?, ?, ?, ?, ?)",
             (
                 question_id,
-                _clean(supplement.namespace, 32),
-                _clean(supplement.field_key, 32),
+                clean_text(supplement.namespace, 32),
+                clean_text(supplement.field_key, 32),
                 supplement.field_value,
                 supplement.sort_order,
             ),
@@ -224,123 +198,41 @@ def _insert_text_tables(conn: sqlite3.Connection, question_id: str, question: Ne
 def _insert_maps(
     conn: sqlite3.Connection,
     question_id: str,
-    question: NewQuestion,
+    question: Any,
     *,
-    include_exam: bool = True,
     include_knowledge: bool = True,
 ) -> None:
-    if include_exam:
-        for exam_point_id in dict.fromkeys(question.exam_point_ids):
-            conn.execute(
-                "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
-                (question_id, exam_point_id),
-            )
+    """v18 停写 question_exam_map（考点降级只读）；知识点关系仍属问法层。"""
     if include_knowledge:
         for point_id in dict.fromkeys(question.knowledge_point_ids):
             conn.execute(
-                "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
+                "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) "
+                "VALUES (?, ?)",
                 (question_id, point_id),
             )
 
 
-def ensure_exam_type_id(conn: sqlite3.Connection, name: str) -> int:
-    """字典优先；字典里没有的新类型就地建档，绝不把老师填的类型丢掉或改名。"""
-    text = normalize_exam_type(name)
-    if not text:
-        raise EntryRejected("考试类型不能为空")
-    row = conn.execute(
-        "SELECT id FROM dict_exam_types WHERE name = ? OR code = ?", (text, text)
-    ).fetchone()
-    if row is not None:
-        return int(row["id"])
-    sort_order = int(
-        conn.execute(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM dict_exam_types"
-        ).fetchone()[0]
-    )
-    cursor = conn.execute(
-        "INSERT INTO dict_exam_types (name, code, sort_order) VALUES (?, ?, ?)",
-        (text, "custom_" + secrets.token_hex(5), sort_order),
-    )
-    return int(cursor.lastrowid)
-
-
-def _exam_level_id(conn: sqlite3.Connection, name: str | None) -> int | None:
-    text = str(name or "").strip()
-    if not text:
-        return None
-    row = conn.execute(
-        "SELECT id FROM dict_exam_levels WHERE name = ? OR code = ?", (text, text)
-    ).fetchone()
-    return None if row is None else int(row["id"])
-
-
-def _ensure_exam(conn: sqlite3.Connection, exam: NewExam) -> int:
-    exam_type_id = ensure_exam_type_id(conn, exam.exam_type)
-    exam_org_id = ensure_exam_org(
-        conn, exam.exam_org, exam.exam_org_type, exam.school_ids
-    )
-    exam_level_id = _exam_level_id(conn, exam.exam_level)
-    key = exam_natural_key(
-        year=exam.year,
-        month=exam.month,
-        mock_round=exam.mock_round,
-        semester=exam.semester,
-        exam_org_id=exam_org_id,
-        subject_id=exam.subject_id,
-        grade_id=exam.grade_id,
-        exam_type_id=exam_type_id,
-    )
-    exam_id = find_exam_id(conn, key)
-    if exam_id is not None:
-        # 同一张卷再录一次：范围 / 层级按最后一次口径更新，其余字段由自然键锁定。
-        conn.execute(
-            "UPDATE exams SET region_id = COALESCE(?, region_id), "
-            "exam_level_id = COALESCE(?, exam_level_id) WHERE id = ?",
-            (exam.region_id, exam_level_id, exam_id),
-        )
-    else:
-        cursor = conn.execute(
-            "INSERT INTO exams "
-            "(year, region_id, exam_org_id, exam_level_id, month, exam_type_id, "
-            "mock_round, grade_id, semester, subject_id) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                exam.year,
-                exam.region_id,
-                exam_org_id,
-                exam_level_id,
-                exam.month,
-                exam_type_id,
-                exam.mock_round,
-                exam.grade_id,
-                exam.semester,
-                exam.subject_id,
-            ),
-        )
-        exam_id = int(cursor.lastrowid)
-    for school_id in dict.fromkeys(exam.school_ids):
-        conn.execute(
-            "INSERT OR IGNORE INTO exam_school_map (exam_id, school_id) VALUES (?, ?)",
-            (exam_id, school_id),
-        )
-    return exam_id
-
-
-def _insert_exam(conn: sqlite3.Connection, question_id: str, exam: NewExam | None) -> None:
+def _link_stem_exam(
+    conn: sqlite3.Connection,
+    stem_id: str,
+    exam: Any,
+    name: str | None,
+    volume_code: str | None,
+) -> None:
+    """卷关系挂题干层：stem_exams；v18 无 score，只留卷内题号。"""
     if exam is None:
         return
-    exam_id = _ensure_exam(conn, exam)
+    exam_id = ensure_exam(conn, exam, name, volume_code)
     conn.execute(
-        "INSERT INTO question_exams (question_id, exam_id, question_no, score) "
-        "VALUES (?, ?, ?, ?)",
-        (question_id, exam_id, exam.question_no, max(0.0, float(exam.score or 0.0))),
+        "INSERT OR REPLACE INTO stem_exams (stem_id, exam_id, question_no) "
+        "VALUES (?, ?, ?)",
+        (stem_id, exam_id, exam.question_no),
     )
 
 
 def create_question(
     conn: sqlite3.Connection,
-    question: NewQuestion,
+    question: Any,
     *,
     question_id: str | None = None,
     status: str = "published",
@@ -351,38 +243,55 @@ def create_question(
     manage_transaction: bool = True,
     allow_missing_answer: bool = False,
 ) -> CreatedQuestion:
-    """把一道题分步写进主表与五张从表 / 关系表；失败整题回滚。"""
-    _validate(conn, question, allow_missing_answer=allow_missing_answer)
+    """先 upsert 题干层（stems / stem_options / stem_exams），再写问法层（questions 与从表）。"""
+    validate_question(conn, question, allow_missing_answer=allow_missing_answer)
     question_id = question_id or new_question_id()
-    now = _now()
+    stem_id = stem_id_for(question_id, getattr(question, "stem_key", None))
+    now = now_iso()
     try:
         if manage_transaction:
             conn.execute("BEGIN")
-        conn.execute(
-            "INSERT INTO questions "
-            "(id, stem, subject_id, question_type_id, difficulty_id, quality_id, "
-            "status, revision, author, schema_version, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
-                question_id,
-                question.stem.strip(),
-                question.subject_id,
-                question.question_type_id,
-                question.difficulty_id,
-                question.quality_id,
-                status,
-                max(1, int(revision)),
-                author,
-                schema_version,
-                created_at or now,
-                now,
-            ),
+        _upsert_stem(
+            conn, stem_id, question,
+            status=status, revision=revision, author=author,
+            schema_version=schema_version, created_at=created_at,
         )
-        option_ids = _insert_options(conn, question_id, question)
-        _insert_images(conn, question_id, question.images, option_ids)
-        _insert_text_tables(conn, question_id, question)
+        option_ids = _replace_stem_options(conn, stem_id, question)
+        try:
+            conn.execute(
+                "INSERT INTO questions "
+                "(id, stem_id, ordinal, prompt, difficulty_id, quality_id, "
+                "status, revision, author, schema_version, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    question_id,
+                    stem_id,
+                    ordinal_of(question),
+                    prompt_text(question),
+                    question.difficulty_id,
+                    question.quality_id,
+                    status,
+                    max(1, int(revision)),
+                    author,
+                    schema_version,
+                    created_at or now,
+                    now,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise EntryRejected(
+                "同一题干下问法序号已存在：" + str(ordinal_of(question))
+            ) from exc
+        _insert_images(conn, stem_id, question_id, question.images, option_ids)
+        _insert_text_tables(
+            conn, question_id, question,
+            answer_kind_of(format_code(conn, format_id(question))),
+        )
         _insert_maps(conn, question_id, question)
-        _insert_exam(conn, question_id, question.exam)
+        _link_stem_exam(
+            conn, stem_id, question.exam,
+            exam_name_for(question), exam_volume_code_for(question),
+        )
         if manage_transaction:
             conn.commit()
     except Exception:
@@ -392,21 +301,10 @@ def create_question(
     return CreatedQuestion(question_id)
 
 
-_CHILD_TABLES = (
-    "question_options",
-    "question_images",
-    "question_answers",
-    "question_remarks",
-    "question_solutions",
-    "question_supplements",
-    "question_exams",
-)
-
-
 def replace_question(
     conn: sqlite3.Connection,
     question_id: str,
-    question: NewQuestion,
+    question: Any,
     *,
     status: str,
     revision: int,
@@ -417,54 +315,81 @@ def replace_question(
     replace_exam_points: bool = True,
     replace_knowledge_points: bool = True,
 ) -> None:
-    """整题覆盖：主表字段更新、从表先清后插；关系表按调用方显式授权才重建。
+    """整题覆盖：题干层 upsert + 问法层先清后插；关系表按调用方显式授权才重建。
 
     调用方没在文档里提考点/知识点时必须传 ``False``，否则编辑一次题干就会
     把老师挂好的关系全部删空。导入与整档替换仍默认全量重建。
     """
-    _validate(conn, question, allow_missing_answer=allow_missing_answer)
+    validate_question(conn, question, allow_missing_answer=allow_missing_answer)
+    row = conn.execute(
+        "SELECT stem_id FROM questions WHERE id = ?", (question_id,)
+    ).fetchone()
+    if row is None:
+        raise EntryRejected("题目不存在：" + question_id)
+    old_stem_id = str(row[0])
+    stem_id = stem_id_for(question_id, getattr(question, "stem_key", None))
     try:
         if manage_transaction:
             conn.execute("BEGIN")
-        cursor = conn.execute(
-            "UPDATE questions SET stem = ?, subject_id = ?, question_type_id = ?, "
-            "difficulty_id = ?, quality_id = ?, status = ?, revision = ?, author = ?, "
-            "schema_version = ?, updated_at = ?, deleted_at = NULL WHERE id = ?",
-            (
-                question.stem.strip(),
-                question.subject_id,
-                question.question_type_id,
-                question.difficulty_id,
-                question.quality_id,
-                status,
-                max(1, int(revision)),
-                author,
-                schema_version,
-                _now(),
-                question_id,
-            ),
+        _upsert_stem(
+            conn, stem_id, question,
+            status=status, revision=revision, author=author,
+            schema_version=schema_version, created_at=None,
         )
-        if cursor.rowcount == 0:
-            raise EntryRejected("题目不存在：" + question_id)
-        if replace_exam_points:
-            conn.execute("DELETE FROM question_exam_map WHERE question_id = ?", (question_id,))
+        # 题干层从表先清后插：先删图（含引用选项的图），再删选项。
+        conn.execute(
+            "DELETE FROM question_images WHERE stem_id = ? OR question_id = ?",
+            (old_stem_id, question_id),
+        )
+        if stem_id != old_stem_id:
+            conn.execute("DELETE FROM question_images WHERE stem_id = ?", (stem_id,))
+        conn.execute("DELETE FROM stem_options WHERE stem_id = ?", (old_stem_id,))
+        if stem_id != old_stem_id:
+            conn.execute("DELETE FROM stem_options WHERE stem_id = ?", (stem_id,))
         if replace_knowledge_points:
             conn.execute(
                 "DELETE FROM question_knowledge_map WHERE question_id = ?", (question_id,)
             )
-        for table in _CHILD_TABLES:
+        for table in ("question_answers", "question_solutions", "question_remarks",
+                      "question_supplements"):
             conn.execute("DELETE FROM " + table + " WHERE question_id = ?", (question_id,))
-        option_ids = _insert_options(conn, question_id, question)
-        _insert_images(conn, question_id, question.images, option_ids)
-        _insert_text_tables(conn, question_id, question)
-        _insert_maps(
-            conn,
-            question_id,
-            question,
-            include_exam=replace_exam_points,
-            include_knowledge=replace_knowledge_points,
+        try:
+            conn.execute(
+                "UPDATE questions SET stem_id = ?, ordinal = ?, prompt = ?, "
+                "difficulty_id = ?, quality_id = ?, status = ?, revision = ?, "
+                "author = ?, schema_version = ?, updated_at = ?, deleted_at = NULL "
+                "WHERE id = ?",
+                (
+                    stem_id,
+                    ordinal_of(question),
+                    prompt_text(question),
+                    question.difficulty_id,
+                    question.quality_id,
+                    status,
+                    max(1, int(revision)),
+                    author,
+                    schema_version,
+                    now_iso(),
+                    question_id,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise EntryRejected(
+                "同一题干下问法序号已存在：" + str(ordinal_of(question))
+            ) from exc
+        option_ids = _replace_stem_options(conn, stem_id, question)
+        _insert_images(conn, stem_id, question_id, question.images, option_ids)
+        _insert_text_tables(
+            conn, question_id, question,
+            answer_kind_of(format_code(conn, format_id(question))),
         )
-        _insert_exam(conn, question_id, question.exam)
+        _insert_maps(conn, question_id, question,
+                     include_knowledge=replace_knowledge_points)
+        conn.execute("DELETE FROM stem_exams WHERE stem_id = ?", (stem_id,))
+        _link_stem_exam(
+            conn, stem_id, question.exam,
+            exam_name_for(question), exam_volume_code_for(question),
+        )
         if manage_transaction:
             conn.commit()
     except Exception:
@@ -479,4 +404,6 @@ __all__ = [
     "ensure_exam_type_id",
     "new_question_id",
     "normalize_exam_type",
+    "replace_question",
+    "stem_id_for",
 ]

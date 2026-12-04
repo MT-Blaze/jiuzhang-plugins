@@ -58,6 +58,44 @@ def contract_probe(document: dict[str, Any]) -> dict[str, Any]:
             if isinstance(image, dict):
                 image["uri"] = UPLOAD_ASSET_URI_PREFIX + "_probe.png"
     return probe
+
+
+_STEM_KEY_SAFE = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def stem_key_of(value: Any) -> str:
+    """按题目号派生题干引用：s_ + 8–64 位 [A-Za-z0-9_-]（契约 STEM_KEY_RE）。"""
+    raw = str(value or "").strip()
+    suffix = _STEM_KEY_SAFE.sub("", raw[2:] if raw[:2] in ("q_", "p_") else raw)
+    if not suffix:
+        suffix = secrets.token_hex(8)
+    if len(suffix) < 8:
+        suffix = (suffix + "0" * 8)[:8]
+    return "s_" + suffix[:64]
+
+
+def ensure_contract_defaults(document: dict[str, Any]) -> dict[str, Any]:
+    """写库前把 3.0 的三列必填补齐：stem_key / prompt / ordinal。
+
+    中转文档（自动切题产出的 2.0/2.1 文档）没有这三列，而题库写库端
+    prepare_new_question 会把版本归一成 3.0 再校验，缺一列就 422。
+    这里只补缺，老师（或新前端）已经写好的值一律不动：
+    - stem_key 由池内题目号（p_ 号）派生，同一道题反复入库得到同一个号；
+    - prompt 单问法题允许空串（契约 minimum=0）；
+    - ordinal 默认 1。
+    """
+    out = copy.deepcopy(document)
+    if not str(out.get("schema_version") or "").strip():
+        out["schema_version"] = "3.0"
+    if not str(out.get("stem_key") or "").strip():
+        out["stem_key"] = stem_key_of(out.get("id"))
+    if not isinstance(out.get("prompt"), str):
+        out["prompt"] = ""
+    if not isinstance(out.get("ordinal"), int) or isinstance(out.get("ordinal"), bool):
+        out["ordinal"] = 1
+    return out
+
+
 def clean_text(value: Any, limit: int) -> str:
     """去首尾空白、压掉中间空白；超长截断。"""
     text = re.sub(r"\s+", " ", str(value or "")).strip()

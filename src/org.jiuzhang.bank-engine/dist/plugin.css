@@ -458,3 +458,92 @@ html, body {
 @media (prefers-reduced-motion: no-preference) {
   .db-recent-link { transition: background 120ms ease; }
 }
+
+/* ---------- 题库速览（筛选 + 列表，v18）：难度 L1–L5 / 模块 / 题源 ---------- */
+.db-browse-panel {
+  background: var(--db-card);
+  border: 1px solid var(--db-line);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 20px;
+}
+
+.db-browse-count { color: var(--db-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+
+.db-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.db-filter { display: flex; flex-direction: column; gap: 4px; min-width: 132px; }
+.db-filter-label { color: var(--db-sub); font-size: 12px; }
+
+.db-filter-input,
+.db-filter-select {
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--db-line-strong);
+  border-radius: 8px;
+  background: var(--db-card);
+  color: var(--db-text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.db-filter-input:focus-visible,
+.db-filter-select:focus-visible { outline: 2px solid var(--db-accent); outline-offset: 1px; }
+
+.db-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--db-line-strong);
+  border-radius: 8px;
+  background: var(--db-card);
+  color: var(--db-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.db-btn:hover:not(:disabled) { border-color: var(--db-accent); color: var(--db-accent); }
+.db-btn:focus-visible { outline: 2px solid var(--db-accent); outline-offset: 2px; }
+.db-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.db-btn-primary {
+  border-color: var(--db-accent);
+  background: var(--db-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.db-btn-primary:hover:not(:disabled) { color: #ffffff; filter: brightness(1.08); }
+
+.db-browse-list { list-style: none; margin: 0; padding: 0; }
+.db-browse-item { margin-bottom: 6px; }
+
+.db-browse-state { margin: 8px 2px 0; color: var(--db-sub); font-size: 12px; }
+.db-browse-state:empty { margin: 0; }
+
+.db-pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.db-pager[hidden] { display: none; }
+.db-pager-info { color: var(--db-sub); font-size: 12px; font-variant-numeric: tabular-nums; }
+.db-pager-btn { padding: 0 14px; }
+
+@media (max-width: 520px) {
+  .db-filter { min-width: 100%; }
+  .db-filters .db-btn { flex: 1 1 auto; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .db-browse-link { transition: background 120ms ease; }
+}

@@ -45,7 +45,7 @@ from ..db import (
     new_pool_action_id,
     new_pool_id,
 )
-from ..meta.rules import contract_probe
+from ..meta.rules import contract_probe, ensure_contract_defaults
 from .meta import (
     FIELD_LABELS as META_FIELD_LABELS,
     REQUIRED_UNIQUE_FIELDS,
@@ -611,6 +611,8 @@ def keep_separate(pool_id: str) -> dict[str, Any]:
     """
     row = _pool_row(pool_id)
     document = copy.deepcopy(_json_object(row["doc_json"]))
+    # 旧池文档没有 3.0 必填三列：先按池内 id 补齐，再抹号交给引擎签发 q_ 号。
+    document = ensure_contract_defaults(document)
     document.pop("id", None)
     missing = _missing_required(document)
     if missing:

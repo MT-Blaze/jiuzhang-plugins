@@ -14,6 +14,26 @@
     return value == null ? "" : String(value);
   }
 
+  /** 长文本字段：AI 判定规则等，一律用多行输入框（后端 kind=textarea 或列名 ai_prompt）。 */
+  function isMultiline(field) {
+    return field.kind === "textarea" || field.key === "ai_prompt";
+  }
+
+  /** 按字段类型造编辑框：单行 input 或多行 textarea（3 行起步）。 */
+  function createEditor(field, ariaLabel) {
+    var multi = isMultiline(field);
+    var editor = document.createElement(multi ? "textarea" : "input");
+    if (multi) {
+      editor.rows = 3;
+      editor.className = "dc-cell-input dc-cell-textarea";
+    } else {
+      editor.type = "text";
+      editor.className = "dc-cell-input";
+    }
+    editor.setAttribute("aria-label", ariaLabel);
+    return editor;
+  }
+
   function scopeValue(controller, field) {
     if (!field.scope) return null;
     var query = controller.ctx.globals.query();
@@ -30,25 +50,24 @@
     window.setTimeout(function () { td.classList.remove("dc-cell-saved"); }, 900);
   }
 
-  /** 双击 / 键盘进入编辑：input 替换单元格内容，blur 保存。 */
+  /** 双击 / 键盘进入编辑：input / textarea 替换单元格内容，blur 保存。
+   *  多行字段 Enter 换行、Ctrl+Enter 保存、Esc 取消；单行字段 Enter 直接保存。 */
   function editCell(controller, td, row, field) {
-    if (td.querySelector("input")) return;
+    if (td.querySelector("input, textarea")) return;
     var original = cellText(row[field.key]);
-    var input = document.createElement("input");
-    input.type = "text";
-    input.className = "dc-cell-input";
-    input.value = original;
-    input.setAttribute("aria-label", "编辑" + field.label);
+    var multi = isMultiline(field);
+    var editor = createEditor(field, "编辑" + field.label);
+    editor.value = original;
     td.textContent = "";
-    td.appendChild(input);
-    input.focus();
-    input.select();
+    td.appendChild(editor);
+    editor.focus();
+    if (!multi) editor.select();
 
     var done = false;
     function finish(save) {
       if (done) return;
       done = true;
-      var value = input.value;
+      var value = editor.value;
       if (!save || value === original) {
         td.textContent = original;
         return;
@@ -64,9 +83,17 @@
         window.DcDialog.alert({ title: "保存失败", message: error.message, anchor: td });
       });
     }
-    input.addEventListener("blur", function () { finish(true); });
-    input.addEventListener("keydown", function (event) {
-      if (event.key === "Enter") { event.preventDefault(); input.blur(); }
+    editor.addEventListener("blur", function () { finish(true); });
+    editor.addEventListener("keydown", function (event) {
+      if (multi) {
+        if (event.key === "Escape") { event.preventDefault(); finish(false); td.focus(); }
+        if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          editor.blur();
+        }
+        return;
+      }
+      if (event.key === "Enter") { event.preventDefault(); editor.blur(); }
       if (event.key === "Escape") { event.preventDefault(); finish(false); td.focus(); }
     });
   }
@@ -80,17 +107,19 @@
     controller.fields.forEach(function (field) {
       var td = document.createElement("td");
       if (field.editable) {
-        var input = document.createElement("input");
-        input.type = "text";
-        input.className = "dc-cell-input";
+        var multi = isMultiline(field);
+        var input = createEditor(field, "新增" + field.label);
         input.placeholder = field.label + (field.required ? "（必填）" : "");
-        input.setAttribute("aria-label", "新增" + field.label);
         var preset = scopeValue(controller, field);
         if (preset != null) input.value = String(preset);
         inputs[field.key] = input;
         td.appendChild(input);
         input.addEventListener("keydown", function (event) {
           if (event.key === "Escape") { event.preventDefault(); tr.remove(); }
+          if (multi && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+            event.preventDefault();
+            save.click();
+          }
         });
       } else if (field.scope) {
         var inherited = scopeValue(controller, field);

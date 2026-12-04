@@ -168,13 +168,17 @@ def bank_stats(plugin_id: str) -> dict[str, Any]:
 
 @router.get(
     "/api/bank/plugins/{plugin_id}/questions",
-    summary="按年级/难度/题型/考点/关键词分页取题",
+    summary="按年级/难度/题型/模块/题源/考点/关键词分页取题",
 )
 def bank_questions(
     plugin_id: str,
     grade: str = Query("", max_length=32),
     difficulty: str = Query("", max_length=32),
     type: str = Query("", max_length=32),
+    # v18 只读透传：模块（id 或 name/code）与题源五类，筛选在 compat_query 单表/EXISTS 里做。
+    module: str = Query("", max_length=64),
+    module_id: int | None = Query(default=None, ge=1),
+    source_kind: str = Query("", max_length=32),
     chapter: str = Query("", max_length=64),
     textbook: str = Query("", max_length=64),
     topic: str = Query("", max_length=20),
@@ -187,6 +191,9 @@ def bank_questions(
         grade=grade,
         difficulty=difficulty,
         question_type=type,
+        module=module,
+        module_id=module_id,
+        source_kind=source_kind,
         chapter=chapter,
         textbook=textbook,
         topic=topic,
@@ -379,6 +386,10 @@ def bank_random(
     grade: str = Query("", max_length=32),
     difficulty: str = Query("", max_length=32),
     type: str = Query("", max_length=32),
+    # v18 只读透传：模块（id 或 name/code）与题源五类，筛选在 compat_query 里做。
+    module: str = Query("", max_length=64),
+    module_id: int | None = Query(default=None, ge=1),
+    source_kind: str = Query("", max_length=32),
     chapter: str = Query("", max_length=64),
     textbook: str = Query("", max_length=64),
     topic: str = Query("", max_length=20),
@@ -389,6 +400,9 @@ def bank_random(
         grade=grade,
         difficulty=difficulty,
         question_type=type,
+        module=module,
+        module_id=module_id,
+        source_kind=source_kind,
         chapter=chapter,
         textbook=textbook,
         topic=topic,

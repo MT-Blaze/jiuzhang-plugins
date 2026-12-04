@@ -15,7 +15,45 @@
     var hostCall = deps.hostCall;
     var renderAll = deps.renderAll;
     var refreshPreferences = deps.refreshPreferences;
+    var MODULE_FALLBACK = coreState.MODULE_FALLBACK || [];
     var promise = null;
+
+    /**
+     * 模块候选：真源是引擎 meta 的 modules（v18 dim_modules）；引擎还没下发时
+     * 退回 core_state.js 里那份 18 模块码常量（带 TODO 标注），保证录题端可用。
+     */
+    function moduleRows(meta) {
+      var rows = meta && meta.modules;
+      var out = [];
+      if (Array.isArray(rows)) {
+        rows.forEach(function (row) {
+          var code = row && row.code ? String(row.code) : "";
+          if (!code) return;
+          out.push({ code: code, name: String(row.name || code) });
+        });
+      }
+      return out.length ? out : MODULE_FALLBACK.slice();
+    }
+
+    /** 模块下拉只认 code 当值、name 当文案；字典晚到时要保住老师已选的 code。 */
+    function paintModules(meta) {
+      if (!dom.panelModuleEl) return;
+      var rows = moduleRows(meta);
+      var codes = [];
+      var labels = {};
+      rows.forEach(function (row) {
+        codes.push(row.code);
+        labels[row.code] = row.name;
+      });
+      var current = String(dom.panelModuleEl.value || "");
+      if (!current && coreState.panel.currentEntry) {
+        current = String(coreState.panel.currentEntry.module_code || "");
+      }
+      // 空串是第一项占位：模块是必填，但默认不许替老师悄悄选第一档。
+      labels[""] = "选择模块";
+      fillSelect(dom.panelModuleEl, [""].concat(codes), labels, "选择模块");
+      dom.panelModuleEl.value = current && codes.indexOf(current) >= 0 ? current : "";
+    }
 
     function apply(meta) {
       if (!meta || typeof meta !== "object") return;
@@ -64,11 +102,14 @@
           dom.panelDifficultyEl.value = current;
         }
       }
+      paintModules(meta);
       refreshPreferences();
       renderAll();
     }
 
     function load() {
+      // 引擎字典是异步的：先用手头这份（本地兜底）把模块下拉画出来，字典到了再覆盖。
+      paintModules(coreState.panel.engineMeta || null);
       if (!promise) {
         promise = hostCall("bank.engine_meta", {}).then(apply, function () {
           // 引擎没建成就不造假名：难度保持空表，界面显示占位或原样 code。

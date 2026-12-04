@@ -15,6 +15,7 @@ from typing import Any, Iterable, Iterator
 
 from jzo_plugin_sdk import documents as sdk_docs
 from jzo_plugin_sdk import questions as sdk_questions
+from jzo_plugin_sdk.contract import CONTRACT_VERSION
 from jzo_plugin_sdk.errors import BankConflict, BankNotFound
 
 from . import compat_doc, compat_ext, dao_base, entry, writer
@@ -65,14 +66,30 @@ def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
             ).fetchone()
             if subject is not None:
                 return str(subject[0])
-    return "unspecified"
+    return ""
 
 
-def _prepare(conn: sqlite3.Connection, document: dict[str, Any]) -> Any:
-    """契约文档 → ``NewQuestion``；学科缺省按首个考点推断，再退「未分学科」。"""
+def _subject_code_of(conn: sqlite3.Connection, question_id: str) -> str:
+    """v18 学科挂在题干：编辑/合并时按 stem 回填，别拿「未分学科」把题拒收。"""
+    row = conn.execute(
+        "SELECT s.subject_id FROM questions q JOIN stems s ON s.id = q.stem_id"
+        " WHERE q.id = ?", (question_id,)
+    ).fetchone()
+    if row is None or row[0] is None:
+        return ""
+    subject = conn.execute(
+        "SELECT code FROM dict_subjects WHERE id = ?", (int(row[0]),)
+    ).fetchone()
+    return "" if subject is None else str(subject[0])
+
+
+def _prepare(conn: sqlite3.Connection, document: dict[str, Any], *,
+             subject_code: str = "") -> Any:
+    """契约文档 → ``NewQuestion``；学科缺省取调用方回填，再按考点推断，最后交给入口默认。"""
     payload = dict(document)
-    payload["subject_code"] = _clean(document.get("subject_code"), 32) or _subject_code(
-        conn, document
+    payload["subject_code"] = (
+        _clean(document.get("subject_code"), 32) or _clean(subject_code, 32)
+        or _subject_code(conn, document)
     )
     try:
         return entry.prepare_question(conn, payload, exact_type=True)
@@ -143,13 +160,25 @@ def _store_snapshots(
             compat_ext.drop_namespace(conn, question_id, namespace)
 
 
+def _empty_document(question_id: str) -> dict[str, Any]:
+    """v18 之前的老库没有题干层：题目行还在时返回空壳文档，绝不 IndexError。"""
+    return {
+        "schema_version": CONTRACT_VERSION, "id": question_id, "stem_key": "",
+        "type": "solution", "prompt": "", "ordinal": 1, "stem": "",
+        "difficulty": "L1", "usage_count": 0, "volume_code": "",
+        "module": "", "module_code": "", "source_kind": "", "extensions": {},
+        "meta": {"created_at": "", "updated_at": "", "revision": 1, "status": "published"},
+    }
+
+
 def _document(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
     row = conn.execute(
         "SELECT * FROM questions WHERE id = ? AND deleted_at IS NULL", (question_id,)
     ).fetchone()
     if row is None:
         raise BankNotFound(f"题库中没有题目 {question_id}")
-    return compat_doc.assemble(conn, [row])[0]
+    documents = compat_doc.assemble(conn, [row])
+    return documents[0] if documents else _empty_document(question_id)
 
 
 def create_question(document: Any, *, sources: Any = None) -> dict[str, Any]:
@@ -188,7 +217,10 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
     with _session() as conn:
         current = _document(conn, question_id)
         document = dict(current)
-        for key in ("stem", "options", "answer", "solution", "type", "difficulty", "grade",
+        # 3.0 两层入口字段也随补丁回写：stem_key/prompt/ordinal 缺一不可，
+        # 否则编辑“问法文字/序号”会被静默丢掉。
+        for key in ("stem", "stem_key", "prompt", "ordinal", "options", "answer",
+                    "solution", "type", "difficulty", "grade",
                     "taxonomy", "tags", "source", "images"):
             if key not in patch:
                 continue
@@ -196,6 +228,10 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 document.pop(key, None)
                 continue
             document[key] = patch[key]
+        if document.get("type") not in compat_doc.CHOICE_TYPES and "options" not in patch:
+            # 改题型（选择题 → 解答/填空/证明）：旧文档根上的选项必须一并摘掉，
+            # 否则 3.0 契约按「非选择题带 options」拒写；选项挂在题干侧，替换写会清空。
+            document.pop("options", None)
         answer = document.get("answer")
         if isinstance(answer, dict) and answer.get("kind") == "choice" \
                 and document.get("type") not in compat_doc.CHOICE_TYPES:
@@ -235,7 +271,7 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
             "revision": int(current["meta"].get("revision") or 1) + 1,
         }
 
-        question = _prepare(conn, document)
+        question = _prepare(conn, document, subject_code=_subject_code_of(conn, question_id))
         try:
             writer.replace_question(
                 conn, question_id, question,
@@ -304,6 +340,12 @@ def question_sources(question_id: str) -> dict[str, Any]:
             raise BankNotFound(f"题库中没有题目 {question_id}")
         items = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCES_NS)
         items = list(items) if isinstance(items, list) else []
+        if not items:
+            # v18 原生写入不再落来源快照：直接从题干挂的卷读回（一题多卷是真表行）。
+            stem = conn.execute(
+                "SELECT stem_id FROM questions WHERE id = ?", (question_id,)
+            ).fetchone()
+            items = compat_doc.sources_of(conn, str(stem[0])) if stem else []
         primary = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
         if isinstance(primary, dict) and primary:
             slot = (str(primary.get("paper_title") or ""),
@@ -345,7 +387,7 @@ def _replace_in(
         "updated_at": sdk_questions.now_iso(),
     }
     sdk_questions.validate_question(document)
-    question = _prepare(conn, document)
+    question = _prepare(conn, document, subject_code=_subject_code_of(conn, question_id))
     try:
         writer.replace_question(
             conn, question_id, question,

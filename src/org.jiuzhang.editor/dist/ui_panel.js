@@ -37,6 +37,11 @@
     var panelConfidenceEl = deps.dom.panelConfidenceEl;
     var panelDeleteEl = deps.dom.panelDeleteEl;
     var panelDifficultyEl = deps.dom.panelDifficultyEl;
+    var panelModuleEl = deps.dom.panelModuleEl;
+    var panelVolumeCodeEl = deps.dom.panelVolumeCodeEl;
+    var panelPromptEl = deps.dom.panelPromptEl;
+    var panelSubCountEl = deps.dom.panelSubCountEl;
+    var panelOrdinalEl = deps.dom.panelOrdinalEl;
     var panelHeadNoEl = deps.dom.panelHeadNoEl;
     var panelStashEl = deps.dom.panelStashEl;
     var panelMetricsEl = deps.dom.panelMetricsEl;
@@ -101,6 +106,13 @@
       section: d.section || "",
       paper_title: d.paper_title || "",
       question_no: d.question_no || "",
+      // v18 两层：module_code/volume_code 属题干，prompt/ordinal 属问法（旧题读回是空串）。
+      module_code: d.module_code || "",
+      volume_code: d.volume_code || "",
+      prompt: d.prompt || "",
+      stem_key: d.stem_key || "",
+      ordinal: d.ordinal == null ? "" : String(d.ordinal),
+      sub_count: d.sub_count == null ? "" : String(d.sub_count),
       exam_type: d.exam_type || "",
       year: d.year || "",
       tags: d.tags || "",
@@ -124,6 +136,11 @@
     ["exam_point_names", "knowledge_names"].forEach(function (field) {
       if (!entry[field] || typeof entry[field] !== "object") entry[field] = defaults[field];
     });
+    // 旧草稿没有 v18 的模块/卷别/问法字段：只补缺，不覆盖老师已填的值。
+    ["module_code", "volume_code", "prompt", "stem_key", "ordinal", "sub_count"]
+      .forEach(function (field) {
+        if (typeof entry[field] !== "string") entry[field] = defaults[field];
+      });
     return entry;
   }
 
@@ -134,11 +151,17 @@
     if (panelDifficultyEl) entry.difficulty = panelDifficultyEl.value;
     if (panelQuestionNoEl) entry.question_no = panelQuestionNoEl.value;
     if (panelTagsEl) entry.tags = panelTagsEl.value;
+    if (panelModuleEl) entry.module_code = panelModuleEl.value;
+    if (panelVolumeCodeEl) entry.volume_code = panelVolumeCodeEl.value;
+    if (panelPromptEl) entry.prompt = panelPromptEl.value;
+    if (panelSubCountEl) entry.sub_count = panelSubCountEl.value;
+    if (panelOrdinalEl) entry.ordinal = panelOrdinalEl.value;
     return entry;
   }
 
   function bindFormChanges() {
-    [panelTypeEl, panelDifficultyEl, panelQuestionNoEl].forEach(function (node) {
+    [panelTypeEl, panelDifficultyEl, panelQuestionNoEl, panelModuleEl,
+      panelVolumeCodeEl, panelPromptEl, panelSubCountEl, panelOrdinalEl].forEach(function (node) {
       if (!node) return;
       node.addEventListener("input", onFormChange);
       node.addEventListener("change", onFormChange);
@@ -196,6 +219,11 @@
     if (panelTypeEl) panelTypeEl.selectedIndex = -1;
     if (panelDifficultyEl) panelDifficultyEl.selectedIndex = -1;
     if (panelQuestionNoEl) panelQuestionNoEl.value = "";
+    if (panelModuleEl) panelModuleEl.value = "";
+    if (panelVolumeCodeEl) panelVolumeCodeEl.value = "";
+    if (panelPromptEl) panelPromptEl.value = "";
+    if (panelSubCountEl) panelSubCountEl.value = "";
+    if (panelOrdinalEl) panelOrdinalEl.value = "";
     if (panelTagsEl) panelTagsEl.value = "";
     if (panelConfidenceEl) {
       panelConfidenceEl.textContent = "置信度 —";
@@ -318,6 +346,12 @@
       panelDifficultyEl.value = merged.difficulty || presetDifficulty() || DIFFICULTY_VALUES[0] || "";
     }
     if (panelQuestionNoEl) panelQuestionNoEl.value = merged.question_no || "";
+    // 旧题没有 stem_key/模块/问法：读回时补默认值（模块留空等老师选，小问序号按 1）。
+    if (panelModuleEl) panelModuleEl.value = merged.module_code || "";
+    if (panelVolumeCodeEl) panelVolumeCodeEl.value = merged.volume_code || "";
+    if (panelPromptEl) panelPromptEl.value = merged.prompt || "";
+    if (panelSubCountEl) panelSubCountEl.value = merged.sub_count || "";
+    if (panelOrdinalEl) panelOrdinalEl.value = merged.ordinal || "1";
     if (panelTagsEl) panelTagsEl.value = merged.tags || "";
     if (panelHeadNoEl) panelHeadNoEl.textContent = "第 " + (Number(sel.index || 0) + 1) + " 题";
     // 换批次要把公共元数据面板切过去；题级的原卷名/年份/类型跟着批次走，不再单列字段。

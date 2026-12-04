@@ -567,6 +567,36 @@
             <select id="epDifficulty" class="ep-mini-select"></select>
           </label>
         </div>
+        <!-- v18 两层题目模型：模块（题干级必填，候选来自引擎 meta.modules，未下发时用本地 18 码兜底）、
+             卷别（题干级，可空；自编题不挂卷）、问法 / 共几问 / 第几问（问法级，写进 questions 行）。 -->
+        <div class="ep-head-grid">
+          <label class="ep-mini">
+            <span class="ep-mini-label">模块</span>
+            <select id="epModule" class="ep-mini-select" aria-label="模块"></select>
+          </label>
+          <label class="ep-mini">
+            <span class="ep-mini-label">卷别</span>
+            <input id="epVolumeCode" class="ep-mini-input" type="text" maxlength="64"
+                   autocomplete="off" placeholder="可空">
+          </label>
+          <label class="ep-mini">
+            <span class="ep-mini-label">共几问</span>
+            <input id="epSubCount" class="ep-mini-input" type="text" inputmode="numeric"
+                   maxlength="2" autocomplete="off" placeholder="1">
+          </label>
+          <label class="ep-mini">
+            <span class="ep-mini-label">第几问</span>
+            <input id="epOrdinal" class="ep-mini-input" type="text" inputmode="numeric"
+                   maxlength="2" autocomplete="off" placeholder="1">
+          </label>
+        </div>
+        <div class="ep-head-grid">
+          <label class="ep-mini">
+            <span class="ep-mini-label">问法</span>
+            <input id="epPrompt" class="ep-mini-input" type="text" maxlength="2000"
+                   autocomplete="off" placeholder="单问可留空；多小问写这一问的问法">
+          </label>
+        </div>
         <p class="ep-hint ep-head-hint" id="epTypeNote" data-from="ai">题型由源码自动判断，可人工改。</p>
 
         <!-- 第二行 考点：已挂的胶囊 + 幽灵胶囊（打字出带提纲路径的拼音模糊搜索，回车取第一条）。 -->

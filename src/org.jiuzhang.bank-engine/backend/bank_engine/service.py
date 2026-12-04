@@ -34,6 +34,7 @@ from .models import (
     KnowledgeNode,
     KnowledgePoint,
     LinkedKnowledgePoint,
+    Module,
     QuestionPage,
     QuestionRecord,
     ReferenceHit,
@@ -210,6 +211,17 @@ def dictionaries(*, db_path: Path | None = None) -> Dictionaries:
     """录题下拉框的五张小字典：每一张都单表读出，不做跨表拼接。"""
     with session(db_path) as conn:
         return dao_dictionary.load_dictionaries(conn)
+
+
+def modules(
+    *,
+    subject_id: int | None = None,
+    keyword: str | None = None,
+    db_path: Path | None = None,
+) -> tuple[Module, ...]:
+    """v18 模块字典：录题端按 module_code 挂题干的候选来源。"""
+    with session(db_path) as conn:
+        return dao_dimensions.list_modules(conn, subject_id=subject_id, keyword=keyword)
 
 
 def regions(
@@ -470,6 +482,7 @@ __all__ = [
     "linkage_remove_tag",
     "linkage_reorder",
     "linkage_version_tree",
+    "modules",
     "question",
     "questions_of_exam_point",
     "questions_of_point",

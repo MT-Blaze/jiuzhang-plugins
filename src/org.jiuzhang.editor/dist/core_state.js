@@ -41,9 +41,34 @@
     single_choice: "单选题", multiple_choice: "多选题",
     fill_blank: "填空题", solution: "解答题", proof: "证明题"
   };
-  // 难度没有本地文案：codes 与 name 都只从 dict_difficulties 读。
+  // 难度没有本地文案：codes 与 name 都只从 dict_difficulties 读（v18 起字典里是 L1–L5）。
   // 字典回来前保持空表，界面显示占位（—）或原样 code，绝不显示库外叫法。
   var DIFFICULTY_VALUES = [];
+  // 模块（v18 新增强制字段 module_code）：真源是引擎 meta（Host API bank.engine_meta）的 modules；
+  // 引擎 meta 还没下发 modules 时，先用与 bank_engine/seeds/module_seed.py 一致的
+  // 18 个高中数学模块码兜底，保证录题端不空手。
+  // TODO(v18)：引擎 meta 一旦返回 modules，ui_engine_meta 会用库里的行覆盖这份常量；
+  // 覆盖没落地前它只作离线兜底，绝不当作字典事实来源。
+  var MODULE_FALLBACK = [
+    { code: "set_logic", name: "集合与常用逻辑" },
+    { code: "function_concept", name: "函数概念与性质" },
+    { code: "elementary_function", name: "基本初等函数" },
+    { code: "function_derivative", name: "函数与导数" },
+    { code: "trigonometry", name: "三角函数" },
+    { code: "triangle_solution", name: "解三角形" },
+    { code: "plane_vector", name: "平面向量" },
+    { code: "sequence", name: "数列" },
+    { code: "inequality", name: "不等式" },
+    { code: "solid_geometry", name: "立体几何" },
+    { code: "line_circle", name: "直线与圆" },
+    { code: "conic_section", name: "圆锥曲线" },
+    { code: "conic_comprehensive", name: "圆锥曲线综合" },
+    { code: "counting_principle", name: "计数原理" },
+    { code: "probability", name: "概率" },
+    { code: "statistics", name: "统计" },
+    { code: "complex_number", name: "复数" },
+    { code: "new_definition", name: "新定义与结构不良" }
+  ];
   var DIFFICULTY_LABELS = {};
   var FORMATS = { latex: true, boxed: true };
   var AI_STATE_LABELS = {
@@ -169,6 +194,7 @@
       IDLE_TICK_MS: IDLE_TICK_MS,
       LAMP_DELAY_MS: LAMP_DELAY_MS,
       LAYOUT_DRAFT_MS: LAYOUT_DRAFT_MS,
+      MODULE_FALLBACK: MODULE_FALLBACK,
       OPTION_KEYS: OPTION_KEYS,
       PANEL_DRAFT_RETRY_MS: PANEL_DRAFT_RETRY_MS,
       PANE_MIN: PANE_MIN,

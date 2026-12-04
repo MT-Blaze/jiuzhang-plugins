@@ -29,7 +29,8 @@ MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_CONTEXT_CHARS = 12000
 QUESTION_TYPES = set(type_guard.QUESTION_TYPES)
-DIFFICULTIES = {"L1", "L2", "L3", "L4"}
+# 契约 3.0 起难度是 L1–L5（dict_difficulties 五行）；识别端不许只认前四档。
+DIFFICULTIES = {"L1", "L2", "L3", "L4", "L5"}
 IMAGE_SUFFIX_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -46,7 +47,7 @@ SYSTEM_PROMPT = (
 - "answer": 原图里印出的答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果）；图里没有答案就留空串
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
-- "difficulty": "L1" | "L2" | "L3" | "L4"（拿不准就 "L2"）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（拿不准就 "L2"）
 """
     + type_guard.PROMPT_RULES
     + r"""

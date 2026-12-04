@@ -22,6 +22,10 @@ def approve_engine(
 ) -> dict[str, Any]:
     assets = item.get("assets") or []
     doc = copy.deepcopy(document) if isinstance(document, dict) else copy.deepcopy(item["question"])
+    # 旧中转文档没有 3.0 必填的 stem_key/prompt/ordinal：写库端会归一成 3.0 再校验，先补齐再抹池号。
+    from ..meta.rules import ensure_contract_defaults
+
+    doc = ensure_contract_defaults(doc)
     doc.pop("id", None)
     mapping = move_assets_to_uploads(assets)
     rewrite_asset_uris(doc, mapping)

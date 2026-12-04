@@ -9,7 +9,6 @@ plugins.json                          官方索引（底座默认预填它的 gh
 src/org.jiuzhang.bank-engine/         题库三合一源码（引擎 + 字典 + 数据看板，声明 bank.provider）
 src/org.jiuzhang.editor/              录题工作台源码（表单 + A4 预览 → 入库）
 src/org.jiuzhang.paper-gen/           组卷排版源码（题篮 → A4 练习卷）
-src/org.jiuzhang.handout/             讲义排版源码（Markdown → A4 讲义）
 plugins/<id>.zip                      按 src/ 打出的分发成品（URL 不变，解压即用）
 ```
 

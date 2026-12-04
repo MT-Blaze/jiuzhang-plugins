@@ -2,6 +2,8 @@
 
 口径逐条对齐旧 core-bank：看板四数、逐日补零热力图、审核标记分组、
 以及查重比需要的「主库行快照」（答案给存储文本，配图仍在 extensions 里）。
+v18 起题型/模块直接查 ``stems``，难度与问法查 ``questions``；不再有
+任何预聚合统计表可依赖，计数一律现场聚合。
 """
 
 from __future__ import annotations
@@ -27,6 +29,11 @@ def _grouped(rows: list[tuple[Any, Any]]) -> list[dict[str, Any]]:
             for key, name, count in rows]
 
 
+def _codes(conn: sqlite3.Connection, table: str) -> dict[int, str]:
+    return {int(row["id"]): str(row["code"]) for row in conn.execute(
+        "SELECT id, code FROM " + table)}
+
+
 def stats() -> dict[str, Any]:
     with _session() as conn:
         total = int(conn.execute(
@@ -41,14 +48,7 @@ def stats() -> dict[str, Any]:
                 (compat_ext.EXT_GRADE_KEY,),
             )
         ])
-        difficulty = {
-            int(row["id"]): str(row["code"])
-            for row in conn.execute("SELECT id, code FROM dict_difficulties")
-        }
-        types = {
-            int(row["id"]): str(row["code"])
-            for row in conn.execute("SELECT id, code FROM dict_question_types")
-        }
+        difficulty = _codes(conn, "dict_difficulties")
         difficulties = _grouped([
             (difficulty.get(int(row[0]), ""), difficulty.get(int(row[0]), ""), int(row[1]))
             for row in conn.execute(
@@ -56,13 +56,18 @@ def stats() -> dict[str, Any]:
                 " GROUP BY difficulty_id ORDER BY 2 DESC LIMIT 40"
             )
         ])
-        type_rows = _grouped([
-            (types.get(int(row[0]), ""), types.get(int(row[0]), ""), int(row[1]))
-            for row in conn.execute(
-                "SELECT question_type_id, COUNT(*) FROM questions WHERE deleted_at IS NULL"
-                " GROUP BY question_type_id ORDER BY 2 DESC LIMIT 40"
-            )
-        ])
+        type_rows: list[dict[str, Any]] = []
+        if compat_doc.has_stems(conn):
+            types = _codes(conn, "dict_question_types")
+            type_rows = _grouped([
+                (types.get(int(row[0]), ""), types.get(int(row[0]), ""), int(row[1]))
+                for row in conn.execute(
+                    "SELECT s.format_id, COUNT(*) FROM questions q"
+                    " JOIN stems s ON s.id = q.stem_id"
+                    " WHERE q.deleted_at IS NULL AND s.deleted_at IS NULL"
+                    " GROUP BY s.format_id ORDER BY 2 DESC LIMIT 40"
+                )
+            ])
     chapters, textbooks = compat_outline.group_counts()
     return {
         "total": total,
@@ -107,6 +112,9 @@ def dashboard_stats() -> dict[str, Any]:
                 "difficulty": item["difficulty"],
                 "stem": str(item["stem"])[:80],
                 "created_at": item["meta"]["created_at"],
+                # v18 只读透传：模块 / 卷别 / 引用次数 / 题源在 extensions 回显命名空间里，
+                # 看板原样带出，由前端「先读根部、读不到再读 extensions」。
+                "extensions": item.get("extensions") or {},
             }
             for item in recent
         ],

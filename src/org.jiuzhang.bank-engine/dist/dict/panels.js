@@ -121,6 +121,10 @@
       if (window.DcChapterTree) window.DcChapterTree.mount(host, ctx);
       return;
     }
+    if (sub.mode === "focus-tree") {
+      if (window.DcFocusTree) window.DcFocusTree.mount(host, ctx, sub.tree);
+      return;
+    }
     var item = window.DcCatalog.itemOf(category, sub.table) || {
       table: sub.table, name: sub.label
     };

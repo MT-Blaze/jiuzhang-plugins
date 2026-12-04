@@ -1,5 +1,6 @@
--- 九章题库结构（schema version 14）
--- 38 张纯正关系表：所有嵌套结构拆为关系行，文本字段只存 Markdown/LaTeX 原文。
+-- 九章题库结构（schema version 18）
+-- 45 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
+-- 所有嵌套结构拆为关系行，文本字段只存 Markdown/LaTeX 原文。
 -- SQLite 外键开关按连接生效，读写前必须先执行 PRAGMA foreign_keys = ON。
 -- 外键动作全部收敛为 RESTRICT（保护被引用数据）或 CASCADE（随父行清理从表）。
 -- 命名规范：平铺字典 dict_，业务维度 dim_（树状维度与强绑定学科年级的维度一律 dim_），
@@ -66,7 +67,8 @@ CREATE TABLE dict_question_qualities (
     -- [字段注释] 排序序号，用于前端下拉框或列表的展示顺序，数值越小越靠前
     sort_order INTEGER NOT NULL DEFAULT 0
 );
--- [功能注释] 考试类型字典：只保留高考、学业水平、模拟考、期中、期末、月考、周测、开学考 8 个大类
+-- [功能注释] 考试类型字典：11 个平级大类 = 高考 / 学业水平 / 模拟考 / 期中 / 期末 / 月考 / 周测 / 开学考
+-- + v18 新增 竞赛 / 强基计划 / 自主招生；不建父子体系（不给本表加 parent_id）
 -- 轮次（一模/二模）落 exams.mock_round，考试范围（全国 / 跨省 / 省级 / 地市 / 学校）落 exams.exam_level_id
 CREATE TABLE dict_exam_types (
     id         INTEGER PRIMARY KEY,
@@ -221,6 +223,20 @@ CREATE TABLE dim_exam_points (
     description TEXT,
     UNIQUE (subject_id, name)
 );
+-- [功能注释] 模块字典：v18 新增的学科维度（集合与常用逻辑 / 函数与导数 …），
+-- 一个模块下挂多条题干；模块是平级字典，不建树
+CREATE TABLE dim_modules (
+    id         INTEGER PRIMARY KEY,
+    -- [字段注释] 模块名称，同一学科内唯一
+    name       TEXT NOT NULL,
+    -- [字段注释] 模块编码，系统底层唯一标识，不随名称更改
+    code       TEXT NOT NULL UNIQUE,
+    -- [字段注释] 排序序号，用于讲义选节的展示顺序，数值越小越靠前
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    -- [字段注释] 所属学科外键
+    subject_id INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
+    UNIQUE (subject_id, name)
+);
 -- [功能注释] 知识点与考点关联表：一个考点可串联多个知识点，二者多对多
 CREATE TABLE knowledge_exam_map (
     knowledge_point_id INTEGER NOT NULL
@@ -242,12 +258,15 @@ CREATE TABLE chapter_knowledge_map (
     PRIMARY KEY (chapter_id, knowledge_point_id)
 ) WITHOUT ROWID;
 -- ===== 主表区：业务实体与事实表，不是维度字典 =====
--- [功能注释] 试卷主表（业务事实表）：只存考试属性，试卷名按规则动态拼装，不落库冗余保存
+-- [功能注释] 试卷主表（业务事实表）：只存考试属性；卷名落 name 实体列，不再只靠动态拼装
+-- v18：新增 name 卷名实体列；地区保持粗粒度单值落 region_id，不建地区映射表
 CREATE TABLE exams (
     id            INTEGER PRIMARY KEY,
+    -- [字段注释] 卷名，可选；竞赛的联赛/夏令营/集训队靠它区分，最长 120 字符
+    name          TEXT,
     -- [字段注释] 试卷年份，限定 1900-2100
     year          INTEGER NOT NULL CHECK (year BETWEEN 1900 AND 2100),
-    -- [字段注释] 参考地区外键，指向行政区划；全国卷用「全国」，跨省联考用「东三省」或具体省份
+    -- [字段注释] 参考地区外键（粗粒度单值，全国/省级/地市级节点），旧数据未匹配时可为空
     region_id     INTEGER REFERENCES dim_regions(id) ON DELETE RESTRICT,
     -- [字段注释] 考试主体外键，T8联盟 / 教育局 / 考试院 / 学校等，可为空
     exam_org_id   INTEGER REFERENCES dict_exam_orgs(id) ON DELETE RESTRICT,
@@ -255,7 +274,7 @@ CREATE TABLE exams (
     exam_level_id INTEGER REFERENCES dict_exam_levels(id) ON DELETE RESTRICT,
     -- [字段注释] 试卷月份，仅月考等按月份命名的考试使用，可为空
     month         INTEGER CHECK (month IS NULL OR month BETWEEN 1 AND 12),
-    -- [字段注释] 考试类型外键，指向考试类型字典的 8 个大类
+    -- [字段注释] 考试类型外键，指向考试类型字典的 11 个平级大类
     exam_type_id  INTEGER NOT NULL REFERENCES dict_exam_types(id) ON DELETE RESTRICT,
     -- [字段注释] 模考轮次，1 表示一模、2 表示二模，非模考为空
     mock_round    INTEGER CHECK (mock_round IS NULL OR mock_round BETWEEN 1 AND 10),
@@ -264,7 +283,17 @@ CREATE TABLE exams (
     -- [字段注释] 学期，仅期中/期末使用，限定上学期 / 下学期，可为空
     semester      TEXT CHECK (semester IS NULL OR semester IN ('上学期', '下学期')),
     -- [字段注释] 学科外键，每张试卷必须归属一个学科
-    subject_id    INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT
+    subject_id    INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
+    -- [字段注释] 册次编码（如必修一），来自录题扩展信息，可为空
+    volume_code   TEXT,
+    -- [字段注释] 导入源文件 SHA-256，用于查重与溯源，可为空
+    file_sha256   TEXT,
+    -- [字段注释] 导入源文件名，可为空
+    file_name     TEXT,
+    -- [字段注释] 导入源文件字节数，可为空
+    file_size     INTEGER,
+    -- [字段注释] 导入时间（UTC ISO8601 字符串），可为空
+    imported_at   TEXT
 );
 -- [功能注释] 导入批次表：记录每次入库的流水线版本、起止时间与状态
 CREATE TABLE ingest_batches (
@@ -297,55 +326,106 @@ CREATE TABLE raw_questions (
     -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
     created_at   TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
--- [功能注释] 题目主表：存题干、题型、难度等固有属性，不含答案、解析和时空外键
-CREATE TABLE questions (
-    id               TEXT PRIMARY KEY
-                     CHECK (length(id) > 2 AND substr(id, 1, 2) = 'q_'),
-    -- [字段注释] 题干原文，只存 Markdown/LaTeX 原文
-    stem             TEXT NOT NULL,
-    subject_id       INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
-    question_type_id INTEGER NOT NULL REFERENCES dict_question_types(id) ON DELETE RESTRICT,
-    difficulty_id    INTEGER NOT NULL REFERENCES dict_difficulties(id) ON DELETE RESTRICT,
-    -- [字段注释] 题目质量分档外键，无数据库默认值，写入时必须由调用方显式提供
-    quality_id       INTEGER NOT NULL
-                     REFERENCES dict_question_qualities(id) ON DELETE RESTRICT,
-    raw_id           TEXT REFERENCES raw_questions(id) ON DELETE RESTRICT,
-    -- [字段注释] 软删除时间，为空表示题目有效，非空表示已标记删除
-    deleted_at       TEXT DEFAULT NULL,
+-- [功能注释] 题干主表（两层模型的上层）：正文 / 题型格式 / 模块 / 来源批次都挂题干
+-- 一个题干可派生多条问法（questions）；自编题不挂卷（stem_exams 无行）
+CREATE TABLE stems (
+    id             TEXT PRIMARY KEY
+                   CHECK (length(id) > 2 AND substr(id, 1, 2) = 's_'),
+    -- [字段注释] 学科外键，问法从题干继承，不在 questions 冗余
+    subject_id     INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
+    -- [字段注释] 题干/情境正文，只存 Markdown/LaTeX 原文
+    stem           TEXT NOT NULL,
+    -- [字段注释] 题型格式外键；选择题只有一问，选项挂题干
+    format_id      INTEGER NOT NULL
+                   REFERENCES dict_question_types(id) ON DELETE RESTRICT,
+    -- [字段注释] 模块外键；usable 题干必填，导入初期可为空
+    module_id      INTEGER REFERENCES dim_modules(id) ON DELETE RESTRICT,
+    -- [字段注释] 导入批次原文外键，手工自编题为空
+    raw_id         TEXT REFERENCES raw_questions(id) ON DELETE RESTRICT,
+    -- [字段注释] 软删除时间，为空表示题干有效
+    deleted_at     TEXT DEFAULT NULL,
     -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
-    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     -- [字段注释] 该记录最近一次更新的时间
-    updated_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    -- [字段注释] 契约 2.0 的发布状态；v15 起每题一行，供审核与导出还原
-    status           TEXT NOT NULL DEFAULT 'published'
-                     CHECK (status IN ('draft', 'published', 'archived')),
+    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    -- [字段注释] 题干发布态；题干层不设打标状态机
+    status         TEXT NOT NULL DEFAULT 'published'
+                   CHECK (status IN ('draft', 'published', 'archived')),
     -- [字段注释] 乐观锁修订号；每次覆盖写加一
-    revision         INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    revision       INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
     -- [字段注释] 录入者署名，未填为空
-    author           TEXT,
+    author         TEXT,
     -- [字段注释] 原始契约版本号，导出时原样带回
-    schema_version   TEXT
+    schema_version TEXT
 );
--- [功能注释] 选项从表：存选项标号、内容与正确标记，随题目级联清理
-CREATE TABLE question_options (
+-- [功能注释] 选项从表：选择题选项挂题干，正确标记也在题干侧，随题干级联清理
+CREATE TABLE stem_options (
     id           INTEGER PRIMARY KEY,
-    question_id  TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
-    -- [字段注释] 选项标号，如 A / B / C / D，同一题内唯一
+    stem_id      TEXT NOT NULL REFERENCES stems(id) ON DELETE CASCADE,
+    -- [字段注释] 选项标号，如 A / B / C / D，同一题干内唯一
     option_label TEXT NOT NULL,
     -- [字段注释] 选项内容原文，允许 Markdown/LaTeX
     content      TEXT NOT NULL,
     -- [字段注释] 是否正确选项，1 表示正确，0 表示错误
     is_correct   INTEGER NOT NULL DEFAULT 0 CHECK (is_correct IN (0, 1)),
-    UNIQUE (question_id, option_label),
-    UNIQUE (question_id, id)
+    -- [字段注释] 选项展示排序，数值越小越靠前
+    sort_order   INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (stem_id, option_label),
+    UNIQUE (stem_id, id)
 );
--- [功能注释] 图片从表：存图片路径与归属（题干/答案/解析/选项），选项图绑定具体选项
+-- [功能注释] 题干与试卷关系：题干与试卷多对多，卷内题号属整题；v18 无分值列
+-- 自编题 = 本表无行（固定口径：不设题源类型字段）
+CREATE TABLE stem_exams (
+    stem_id     TEXT NOT NULL REFERENCES stems(id) ON DELETE CASCADE,
+    exam_id     INTEGER NOT NULL REFERENCES exams(id) ON DELETE RESTRICT,
+    -- [字段注释] 整题在该试卷中的题号，可为空
+    question_no TEXT,
+    PRIMARY KEY (stem_id, exam_id)
+) WITHOUT ROWID;
+-- [功能注释] 题目主表（两层模型的下层 = 问法）：问法/序号/难度/质量与使用计数
+-- 属性跟载体走：题干属性在 stems，问法级属性才在这里；v18 删除 score 分值列
+CREATE TABLE questions (
+    id             TEXT PRIMARY KEY
+                   CHECK (length(id) > 2 AND substr(id, 1, 2) = 'q_'),
+    -- [字段注释] 所属题干外键；题干删除时问法级联清理
+    stem_id        TEXT NOT NULL REFERENCES stems(id) ON DELETE CASCADE,
+    -- [字段注释] 同一题干下的问法序号，1..99，题干内唯一
+    ordinal        INTEGER NOT NULL DEFAULT 1 CHECK (ordinal BETWEEN 1 AND 99),
+    -- [字段注释] 问法文字（如「求…」「证明…」）；单问法题可为空串
+    prompt         TEXT NOT NULL DEFAULT '',
+    -- [字段注释] 难度外键，禁止为空；v18 起统一 L1–L5 五阶
+    difficulty_id  INTEGER NOT NULL
+                   REFERENCES dict_difficulties(id) ON DELETE RESTRICT,
+    -- [字段注释] 题目质量分档外键，无数据库默认值，写入时必须由调用方显式提供
+    quality_id     INTEGER NOT NULL
+                   REFERENCES dict_question_qualities(id) ON DELETE RESTRICT,
+    -- [字段注释] 被编入讲义/组卷的次数，由 question_usage 触发器自动加减
+    usage_count    INTEGER NOT NULL DEFAULT 0 CHECK (usage_count >= 0),
+    -- [字段注释] 软删除时间，为空表示问法有效，非空表示已标记删除
+    deleted_at     TEXT DEFAULT NULL,
+    -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
+    created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    -- [字段注释] 该记录最近一次更新的时间
+    updated_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    -- [字段注释] 契约 2.0 的发布状态；供审核与导出还原
+    status         TEXT NOT NULL DEFAULT 'published'
+                   CHECK (status IN ('draft', 'published', 'archived')),
+    -- [字段注释] 乐观锁修订号；每次覆盖写加一
+    revision       INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+    -- [字段注释] 录入者署名，未填为空
+    author         TEXT,
+    -- [字段注释] 原始契约版本号，导出时原样带回
+    schema_version TEXT,
+    UNIQUE (stem_id, ordinal)
+);
+-- [功能注释] 图片从表：按槽位分属两层——题干/选项图挂题干，答案/解析图挂问法
 CREATE TABLE question_images (
     id          INTEGER PRIMARY KEY,
-    question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
-    -- [字段注释] 图片归属位置，限定题干 / 答案 / 解析 / 选项
+    stem_id     TEXT REFERENCES stems(id) ON DELETE CASCADE,
+    question_id TEXT REFERENCES questions(id) ON DELETE CASCADE,
+    -- [字段注释] 图片归属位置，限定题干 / 选项 / 答案 / 解析
     belongs_to  TEXT NOT NULL
-                CHECK (belongs_to IN ('stem', 'answer', 'solution', 'option')),
+                CHECK (belongs_to IN ('stem', 'option', 'answer', 'solution')),
     option_id   INTEGER,
     -- [字段注释] 原图文件路径，指向项目资源目录；该文件是老师资产，任何情况下都不删除
     path        TEXT NOT NULL,
@@ -358,17 +438,23 @@ CREATE TABLE question_images (
     -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     CHECK (
-        (belongs_to = 'option' AND option_id IS NOT NULL)
-        OR (belongs_to <> 'option' AND option_id IS NULL)
+        (belongs_to IN ('stem', 'option')
+            AND stem_id IS NOT NULL AND question_id IS NULL)
+        OR (belongs_to IN ('answer', 'solution')
+            AND question_id IS NOT NULL AND stem_id IS NULL)
     ),
-    FOREIGN KEY (question_id, option_id)
-        REFERENCES question_options (question_id, id) ON DELETE CASCADE
+    CHECK ((belongs_to = 'option') = (option_id IS NOT NULL)),
+    FOREIGN KEY (stem_id, option_id)
+        REFERENCES stem_options (stem_id, id) ON DELETE CASCADE
 );
 -- 答案从表：答案彻底脱离主表，is_primary 标记主答案
 -- [功能注释] 答案从表：存答案原文与主答案标记，一道题可有多条答案
 CREATE TABLE question_answers (
     id             INTEGER PRIMARY KEY,
     question_id    TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    -- [字段注释] 答案形态，choice 时 answer_content 存正确选项字母（如 A / AC）
+    answer_kind    TEXT NOT NULL DEFAULT 'text'
+                   CHECK (answer_kind IN ('choice', 'text', 'expression', 'proof')),
     -- [字段注释] 答案原文，允许 Markdown/LaTeX
     answer_content TEXT NOT NULL,
     -- [字段注释] 是否主答案，1 表示主答案，同一题最多一条
@@ -420,11 +506,30 @@ CREATE TABLE question_supplements (
     sort_order  INTEGER NOT NULL DEFAULT 0,
     UNIQUE (question_id, namespace, field_key)
 );
--- [功能注释] 题目统计从表：与题目 1 对 1，记录被题目来源引用的次数，由触发器自动记账
-CREATE TABLE question_statistics (
-    question_id     TEXT PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
-    -- [字段注释] 被题目来源引用的次数，由触发器在来源关系增删时自动加减
-    reference_count INTEGER NOT NULL DEFAULT 0
+-- [功能注释] 讲义/组卷引用明细：一次引用一行，questions.usage_count 由触发器维护
+-- 重新生成/重排 = 同一 doc 删后整体重写，幂等；不把引用明细塞进 JSON
+CREATE TABLE question_usage (
+    id          INTEGER PRIMARY KEY,
+    question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    -- [字段注释] 引用载体类型：讲义 handout / 组卷 paper
+    doc_kind    TEXT NOT NULL CHECK (doc_kind IN ('handout', 'paper')),
+    -- [字段注释] 讲义或组卷的外部标识
+    doc_id      TEXT NOT NULL,
+    -- [字段注释] 节次（讲义节 / 大题），可为空
+    section     TEXT,
+    -- [字段注释] 文档内位置，同一 doc 内唯一
+    position    INTEGER NOT NULL DEFAULT 0,
+    -- [字段注释] 该记录的创建时间，默认取当前 UTC 时间
+    created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+-- [功能注释] 打标状态：题目独立生命周期 imported → mapped → graded → reviewed → usable
+CREATE TABLE question_tag_states (
+    question_id      TEXT PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+    -- [字段注释] 打标状态，由触发器初始化为 imported，服务层逐步推进
+    state            TEXT NOT NULL DEFAULT 'imported'
+                     CHECK (state IN ('imported', 'mapped', 'graded', 'reviewed', 'usable')),
+    -- [字段注释] 状态最近一次变更时间
+    state_updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 -- [功能注释] 题目与考点关联表：题目直接挂靠考点，支撑按考点一键组卷与生成讲义
 CREATE TABLE question_exam_map (
@@ -439,16 +544,6 @@ CREATE TABLE question_knowledge_map (
     knowledge_point_id INTEGER NOT NULL
                        REFERENCES dim_knowledge_points(id) ON DELETE RESTRICT,
     PRIMARY KEY (question_id, knowledge_point_id)
-) WITHOUT ROWID;
--- [功能注释] 题目与试卷关系：题目与试卷多对多，承载题号与分值
-CREATE TABLE question_exams (
-    question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
-    exam_id     INTEGER NOT NULL REFERENCES exams(id) ON DELETE RESTRICT,
-    -- [字段注释] 题目在该试卷中的题号，可为空
-    question_no TEXT,
-    -- [字段注释] 该题在该试卷中的分值，非负，默认 0
-    score       REAL NOT NULL DEFAULT 0 CHECK (score >= 0),
-    PRIMARY KEY (question_id, exam_id)
 ) WITHOUT ROWID;
 -- [功能注释] 试卷与学校关联表：一张联考卷可同时关联多所学校，多对多拆行
 CREATE TABLE exam_school_map (
@@ -542,9 +637,9 @@ CREATE INDEX ix_dim_schools_region ON dim_schools (region_id);
 CREATE INDEX ix_dim_schools_textbook ON dim_schools (textbook_id);
 CREATE INDEX ix_exams_lookup
     ON exams (year, month, subject_id, grade_id, exam_type_id);
-CREATE INDEX ix_exams_region ON exams (region_id);
 CREATE INDEX ix_exams_org ON exams (exam_org_id);
 CREATE INDEX ix_exams_level ON exams (exam_level_id);
+CREATE INDEX ix_exams_file_sha256 ON exams (file_sha256);
 CREATE INDEX ix_exam_school_map_school ON exam_school_map (school_id);
 CREATE INDEX ix_dict_exam_orgs_school ON dict_exam_orgs (school_id);
 CREATE INDEX ix_dim_knowledge_points_subject
@@ -555,6 +650,7 @@ CREATE INDEX ix_dim_exam_points_subject
     ON dim_exam_points (subject_id);
 CREATE INDEX ix_dim_exam_points_chapter
     ON dim_exam_points (chapter_id);
+CREATE INDEX ix_dim_modules_subject ON dim_modules (subject_id);
 CREATE INDEX ix_dict_subject_thoughts_subject
     ON dict_subject_thoughts (subject_id);
 CREATE INDEX ix_dict_subject_thoughts_stage
@@ -571,18 +667,25 @@ CREATE INDEX ix_ingest_batches_status ON ingest_batches (status);
 CREATE INDEX ix_raw_questions_batch ON raw_questions (batch_id);
 CREATE INDEX ix_raw_questions_status ON raw_questions (status);
 CREATE INDEX ix_raw_questions_content_hash ON raw_questions (content_hash);
-CREATE INDEX ix_questions_subject ON questions (subject_id);
-CREATE INDEX ix_questions_type ON questions (question_type_id);
+CREATE INDEX ix_stems_subject ON stems (subject_id);
+CREATE INDEX ix_stems_format ON stems (format_id);
+CREATE INDEX ix_stems_module ON stems (module_id);
+CREATE INDEX ix_stems_deleted ON stems (deleted_at);
+CREATE INDEX ix_stem_options_stem ON stem_options (stem_id);
+CREATE INDEX ix_stem_exams_exam ON stem_exams (exam_id);
+CREATE INDEX ix_questions_stem ON questions (stem_id);
 CREATE INDEX ix_questions_difficulty ON questions (difficulty_id);
 CREATE INDEX ix_questions_quality ON questions (quality_id);
-CREATE INDEX ix_questions_raw ON questions (raw_id);
 CREATE INDEX ix_questions_deleted ON questions (deleted_at);
-CREATE INDEX ix_question_options_question ON question_options (question_id);
+CREATE INDEX ix_question_images_stem ON question_images (stem_id);
 CREATE INDEX ix_question_images_question ON question_images (question_id);
-CREATE INDEX ix_question_images_option ON question_images (option_id);
 CREATE INDEX ix_question_answers_question ON question_answers (question_id);
 CREATE INDEX ix_question_solutions_question ON question_solutions (question_id);
 CREATE INDEX ix_question_supplements_question ON question_supplements (question_id);
+CREATE UNIQUE INDEX ux_question_usage_slot
+    ON question_usage (doc_kind, doc_id, position);
+CREATE INDEX ix_question_usage_question ON question_usage (question_id);
+CREATE INDEX ix_question_tag_states_state ON question_tag_states (state);
 CREATE INDEX ix_knowledge_exam_map_exam_point
     ON knowledge_exam_map (exam_point_id);
 CREATE INDEX ix_chapter_knowledge_map_knowledge_point
@@ -591,7 +694,6 @@ CREATE INDEX ix_question_exam_map_exam_point
     ON question_exam_map (exam_point_id);
 CREATE INDEX ix_question_knowledge_map_knowledge_point
     ON question_knowledge_map (knowledge_point_id);
-CREATE INDEX ix_question_exams_exam ON question_exams (exam_id);
 CREATE INDEX ix_solution_thought_map_thought
     ON solution_thought_map (thought_id);
 CREATE INDEX ix_solution_method_map_method
@@ -599,49 +701,48 @@ CREATE INDEX ix_solution_method_map_method
 CREATE INDEX ix_solution_competency_map_competency
     ON solution_competency_map (competency_id);
 
--- 外部内容 FTS5：仅索引题干；答案与解析位于从表，查重由 Python 层复核
-CREATE VIRTUAL TABLE questions_fts USING fts5(
+-- 外部内容 FTS5：v18 起题干正文迁到 stems，只索引题干；答案与解析在从表
+CREATE VIRTUAL TABLE stems_fts USING fts5(
     stem,
-    content = 'questions',
+    content = 'stems',
     content_rowid = 'rowid',
     tokenize = 'unicode61'
 );
 
-CREATE TRIGGER trg_questions_fts_insert AFTER INSERT ON questions BEGIN
-    INSERT INTO questions_fts (rowid, stem)
+CREATE TRIGGER trg_stems_fts_insert AFTER INSERT ON stems BEGIN
+    INSERT INTO stems_fts (rowid, stem)
     VALUES (new.rowid, new.stem);
 END;
 
-CREATE TRIGGER trg_questions_fts_delete AFTER DELETE ON questions BEGIN
-    INSERT INTO questions_fts (questions_fts, rowid, stem)
+CREATE TRIGGER trg_stems_fts_delete AFTER DELETE ON stems BEGIN
+    INSERT INTO stems_fts (stems_fts, rowid, stem)
     VALUES ('delete', old.rowid, old.stem);
 END;
 
-CREATE TRIGGER trg_questions_fts_update AFTER UPDATE OF stem ON questions BEGIN
-    INSERT INTO questions_fts (questions_fts, rowid, stem)
+CREATE TRIGGER trg_stems_fts_update AFTER UPDATE OF stem ON stems BEGIN
+    INSERT INTO stems_fts (stems_fts, rowid, stem)
     VALUES ('delete', old.rowid, old.stem);
-    INSERT INTO questions_fts (rowid, stem)
+    INSERT INTO stems_fts (rowid, stem)
     VALUES (new.rowid, new.stem);
 END;
 
--- 统计从表自动记账：题目落库即初始化计数，试卷关系增删即同步增减
-CREATE TRIGGER trg_questions_statistics_init AFTER INSERT ON questions BEGIN
-    INSERT INTO question_statistics (question_id, reference_count)
-    VALUES (new.id, 0);
+-- 引用明细自动记账：usage 行增删即同步增减 questions.usage_count，不直接改计数
+CREATE TRIGGER trg_question_usage_insert AFTER INSERT ON question_usage BEGIN
+    UPDATE questions
+    SET usage_count = usage_count + 1
+    WHERE id = new.question_id;
 END;
 
-CREATE TRIGGER trg_question_exams_statistics_insert
-AFTER INSERT ON question_exams BEGIN
-    UPDATE question_statistics
-    SET reference_count = reference_count + 1
-    WHERE question_id = new.question_id;
+CREATE TRIGGER trg_question_usage_delete AFTER DELETE ON question_usage BEGIN
+    UPDATE questions
+    SET usage_count = usage_count - 1
+    WHERE id = old.question_id;
 END;
 
-CREATE TRIGGER trg_question_exams_statistics_delete
-AFTER DELETE ON question_exams BEGIN
-    UPDATE question_statistics
-    SET reference_count = reference_count - 1
-    WHERE question_id = old.question_id;
+-- 打标状态机初始化：问法落库即进 imported，后续状态由服务层推进
+CREATE TRIGGER trg_questions_tag_state_init AFTER INSERT ON questions BEGIN
+    INSERT INTO question_tag_states (question_id, state)
+    VALUES (new.id, 'imported');
 END;
 
 -- [功能注释] 题目的插件私有扩展：按反向域名命名空间 + 点分叶子键逐行落库，
@@ -675,6 +776,27 @@ CREATE TABLE bank_meta (
     value TEXT NOT NULL
 );
 
-PRAGMA user_version = 16;
+-- [功能注释] 考点树：同步 / 一轮 / 二轮三棵互不相干的考点树，tree 列区分归属，
+-- parent_id 自引用合树；节点只存名称与排序，不把树结构塞进 JSON 文本列
+CREATE TABLE exam_focus_nodes (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    tree       TEXT NOT NULL
+               CHECK (tree IN ('sync', 'round1', 'round2')),
+    parent_id  INTEGER REFERENCES exam_focus_nodes(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL
+               CHECK (length(trim(name)) BETWEEN 1 AND 120),
+    sort_order INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+CREATE INDEX ix_exam_focus_nodes_tree_parent
+    ON exam_focus_nodes (tree, parent_id, sort_order, id);
+
+-- 同一棵树里同一个父节点下不许重名：根节点统一按 parent 0 参与比较
+CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
+    ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
+
+PRAGMA user_version = 18;
 
 COMMIT;
