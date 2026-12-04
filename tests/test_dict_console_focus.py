@@ -52,12 +52,12 @@ class FocusSchemaTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def test_fresh_build_is_v17_with_focus_table(self) -> None:
+    def test_fresh_build_is_v18_with_focus_table(self) -> None:
         conn = sqlite3.connect(self.db_path)
         try:
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 17)
-            self.assertEqual(paths.SCHEMA_VERSION, 17)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]), 18)
+            self.assertEqual(paths.SCHEMA_VERSION, 18)
             names = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
             self.assertIn("exam_focus_nodes", names)
@@ -74,7 +74,7 @@ class FocusSchemaTest(unittest.TestCase):
         try:
             self.assertFalse(migrate_v17.upgrade(conn))
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 17)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]), 18)
         finally:
             conn.close()
 

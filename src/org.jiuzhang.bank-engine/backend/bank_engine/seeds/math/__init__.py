@@ -18,12 +18,10 @@ MODULES = (compulsory1, compulsory2, elective1, elective2, elective3)
 MATH_KNOWLEDGE_ROWS: tuple[tuple[object, ...], ...] = tuple(
     row for module in MODULES for row in module.KNOWLEDGE_ROWS
 )
-MATH_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = tuple(
-    row for module in MODULES for row in module.EXAM_POINT_ROWS
-)
-MATH_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = tuple(
-    row for module in MODULES for row in module.KNOWLEDGE_EXAM_ROWS
-)
+# 2026-12-04 干净发版：考点与知识点-考点映射整体下线，本出口恒返回空行。
+# 各册 KNOWLEDGE_ROWS / CHAPTER_KNOWLEDGE_ROWS 仍照常产出，知识点树与桥表不受影响。
+MATH_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = ()
+MATH_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = ()
 MATH_CHAPTER_KNOWLEDGE_ROWS: tuple[tuple[int, int, int], ...] = tuple(
     row for module in MODULES for row in module.CHAPTER_KNOWLEDGE_ROWS
 )
@@ -131,15 +129,17 @@ def _validate() -> None:
     if missing:
         raise ValueError(f"以下高中数学教材节没有知识点：{missing[:10]}")
 
-    parent_ids = {row[5] for row in MATH_KNOWLEDGE_ROWS if row[5] is not None}
-    leaves = {
-        row[0]
-        for row in MATH_KNOWLEDGE_ROWS
-        if row[0] >= 960001 and row[0] not in parent_ids
-    }
-    without_exam_point = sorted(leaves - covered_points)
-    if without_exam_point:
-        raise ValueError(f"以下高中数学知识点没有考点：{without_exam_point[:10]}")
+    if MATH_EXAM_POINT_ROWS:
+        # 干净发版：考点下线后不再要求叶子知识点必须挂考点；有考点时仍是硬校验。
+        parent_ids = {row[5] for row in MATH_KNOWLEDGE_ROWS if row[5] is not None}
+        leaves = {
+            row[0]
+            for row in MATH_KNOWLEDGE_ROWS
+            if row[0] >= 960001 and row[0] not in parent_ids
+        }
+        without_exam_point = sorted(leaves - covered_points)
+        if without_exam_point:
+            raise ValueError(f"以下高中数学知识点没有考点：{without_exam_point[:10]}")
 
     _validate_segments()
 
@@ -152,7 +152,7 @@ def _validate_segments() -> None:
         offsets = [row[0] - base for row in rows]
         if min(offsets) != 0 or max(offsets) >= 1000:
             raise ValueError(f"数学知识点号段越界：{code}")
-    for code, base in EXAM_BASES.items():
+    for code, base in (EXAM_BASES.items() if MATH_EXAM_POINT_ROWS else ()):
         rows = [row for row in MATH_EXAM_POINT_ROWS if row[2].startswith(f"ED_MATH_{code}_")]
         if not rows:
             raise ValueError(f"数学考点号段 {code} 为空")

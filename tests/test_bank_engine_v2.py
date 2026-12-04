@@ -87,6 +87,12 @@ def _insert_sample(conn: sqlite3.Connection) -> None:
         "INSERT INTO stem_exams (stem_id, exam_id, question_no) VALUES (?, 9001, '1')",
         (SAMPLE_STEM,),
     )
+    # 干净发版后考点种子为空：样例数据自带一条考点，覆盖按考点取题/回显的读路径。
+    conn.execute(
+        "INSERT INTO dim_exam_points (id, name, code, sort_order, subject_id) "
+        "VALUES (?, '样例题考点', 'tp_sample0001', 1, 2)",
+        (SAMPLE_EXAM_POINT,),
+    )
     conn.execute(
         "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
         (SAMPLE_QUESTION, SAMPLE_EXAM_POINT),
@@ -116,8 +122,10 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dim_textbook_chapters"], 3519)
         self.assertEqual(self.report.counts["dim_schools"], 347)
         self.assertEqual(self.report.counts["dim_regions"], 370)
-        self.assertEqual(self.report.counts["dim_exam_points"], 1569)
-        self.assertEqual(self.report.counts["knowledge_exam_map"], 1202)
+        # 2026-12-04 干净发版：考点数据下线，出厂库三张考点表恒为 0 行。
+        self.assertEqual(self.report.counts["dim_exam_points"], 0)
+        self.assertEqual(self.report.counts["knowledge_exam_map"], 0)
+        self.assertEqual(self.report.counts["exam_focus_nodes"], 0)
         self.assertEqual(self.report.counts["chapter_knowledge_map"], 607)
         self.assertEqual(self.report.counts["dict_exam_levels"], 7)
         self.assertEqual(self.report.counts["dict_exam_types"], 11)
@@ -257,8 +265,9 @@ class EngineDaoTest(unittest.TestCase):
 
     def test_exam_points_list_and_count(self) -> None:
         items, total = service.exam_points(subject_id=2, limit=5, db_path=self.db_path)
-        self.assertEqual(total, 1052)
-        self.assertEqual(len(items), 5)
+        # 种子考点已下线；本库只有样例夹具插入的 1 条。
+        self.assertEqual(total, 1)
+        self.assertEqual(len(items), 1)
         self.assertTrue(all(item.subject_id == 2 for item in items))
 
     def test_questions_by_exam_point(self) -> None:
@@ -319,39 +328,6 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(roots[0].point.name, "函数")
         self.assertGreater(len(roots[0].children), 0)
 
-    def test_required1_bridge_walks_exam_point_to_chapter(self) -> None:
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            exam_point = conn.execute(
-                "SELECT id, name FROM dim_exam_points WHERE code = 'ED_MATH_H_001'"
-            ).fetchone()
-            self.assertIsNotNone(exam_point)
-            point_ids = tuple(
-                int(row[0]) for row in conn.execute(
-                    "SELECT knowledge_point_id FROM knowledge_exam_map "
-                    "WHERE exam_point_id = ?", (exam_point["id"],)
-                )
-            )
-            self.assertEqual(len(point_ids), 1)
-            point = conn.execute(
-                "SELECT id, name, code FROM dim_knowledge_points WHERE id = ?",
-                (point_ids[0],),
-            ).fetchone()
-            self.assertEqual((point["name"], point["code"]), ("集合的含义", "KP_MATH_H_001"))
-            chapter_ids = tuple(
-                int(row[0]) for row in conn.execute(
-                    "SELECT chapter_id FROM chapter_knowledge_map "
-                    "WHERE knowledge_point_id = ?", (point["id"],)
-                )
-            )
-            self.assertEqual(len(chapter_ids), 1)
-            chapter = conn.execute(
-                "SELECT name, textbook_id FROM dim_textbook_chapters WHERE id = ?",
-                (chapter_ids[0],),
-            ).fetchone()
-            self.assertEqual(chapter["textbook_id"], 9101)
-            self.assertIn("集合的概念", chapter["name"])
-
     def test_required1_knowledge_names_carry_no_chapter_titles(self) -> None:
         with sqlite3.connect(self.db_path) as conn:
             names = [
@@ -400,7 +376,7 @@ class EngineEntryWriteTest(unittest.TestCase):
             ],
             "answer": {"kind": "choice", "choice_keys": ["A"], "final": "A"},
             "solution": "由列举法直接读出元素属于集合。",
-            "exam_point_ids": ["tp_kx9b03d9eb"],
+            # 干净发版后考点种子下线：录入文档不再携带考点 id（v18 本来也停写考点）。
             "knowledge_point_ids": ["math_function"],
             "tags": ["集合"],
             "module_code": "set_logic",

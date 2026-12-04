@@ -74,7 +74,7 @@ class MigrationTest(unittest.TestCase):
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
     def test_fresh_build_is_v17_with_versions(self) -> None:
-        self.assertEqual(self._version(), 17)
+        self.assertEqual(self._version(), 18)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -90,8 +90,9 @@ class MigrationTest(unittest.TestCase):
                 seeding.EXPECTED_COUNTS["dim_textbook_versions"])
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 607)
+            # 2026-12-04 干净发版：考点表种子清空，恒为 0 行。
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 1202)
+                "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 0)
 
     def test_rollback_then_rebuild_upgrades_in_place(self) -> None:
         # 幂等备份可能已被其他用例提前落盘（v7 状态）；先清掉，让本次升级备份真正的 v6。
@@ -114,7 +115,7 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("version_id", self._columns("dim_textbooks"))
         report = builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.assertFalse(report.created)
-        self.assertEqual(self._version(), 17)
+        self.assertEqual(self._version(), 18)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -128,8 +129,9 @@ class MigrationTest(unittest.TestCase):
             migrate_v7.verify_sort_order(conn)
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 607)
+            # 2026-12-04 干净发版：考点表种子清空，恒为 0 行。
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 1202)
+                "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 0)
 
     def test_backup_is_idempotent(self) -> None:
         with service.session(self.db_path) as conn:
@@ -228,31 +230,25 @@ class LinkageServiceTest(unittest.TestCase):
                 "SELECT textbook_id FROM dim_textbook_chapters WHERE id = ?",
                 (cls.chapter_id,),
             ).fetchone()[0])
-            cls.exam_point_id = int(conn.execute(
-                "SELECT exam_point_id FROM knowledge_exam_map "
-                "GROUP BY exam_point_id HAVING COUNT(*) >= 2 "
-                "ORDER BY exam_point_id LIMIT 1"
-            ).fetchone()[0])
-            cls.point_id = int(conn.execute(
-                "SELECT knowledge_point_id FROM knowledge_exam_map "
-                "WHERE exam_point_id = ? AND sort_order = 0",
-                (cls.exam_point_id,),
-            ).fetchone()[0])
-            cls.secondary_point_id = int(conn.execute(
-                "SELECT knowledge_point_id FROM knowledge_exam_map "
-                "WHERE exam_point_id = ? AND sort_order > 0 ORDER BY sort_order LIMIT 1",
-                (cls.exam_point_id,),
-            ).fetchone()[0])
-            cls.other_point_id = int(conn.execute(
-                "SELECT id FROM dim_knowledge_points WHERE id NOT IN "
-                "(SELECT knowledge_point_id FROM knowledge_exam_map WHERE exam_point_id = ?) "
-                "ORDER BY id LIMIT 1",
-                (cls.exam_point_id,),
-            ).fetchone()[0])
+            # 2026-12-04 干净发版后考点种子为空：联动夹具自建一条考点 + 主/辅知识点，
+            # 不再从种子 knowledge_exam_map 里挑现成行。
+            point_rows = conn.execute(
+                "SELECT id FROM dim_knowledge_points ORDER BY id LIMIT 3"
+            ).fetchall()
+            cls.point_id = int(point_rows[0][0])
+            cls.secondary_point_id = int(point_rows[1][0])
+            cls.other_point_id = int(point_rows[2][0])
             cls.empty_chapter_id = int(conn.execute(
                 "SELECT id FROM dim_textbook_chapters WHERE id NOT IN "
                 "(SELECT chapter_id FROM chapter_knowledge_map) ORDER BY id LIMIT 1"
             ).fetchone()[0])
+        cls.exam_point_id = service.linkage_add_exam_point(
+            cls.point_id, "联动测试考点基座", db_path=cls.db_path
+        ).id
+        service.linkage_add_tag(
+            cls.exam_point_id, cls.secondary_point_id, db_path=cls.db_path
+        )
+        with service.session(cls.db_path) as conn:
             cls.empty_point_id = int(conn.execute(
                 "SELECT id FROM dim_knowledge_points WHERE id NOT IN "
                 "(SELECT knowledge_point_id FROM knowledge_exam_map WHERE sort_order = 0) "
@@ -513,11 +509,18 @@ class LinkageServiceTest(unittest.TestCase):
                 return int(conn.execute(
                     "SELECT id FROM " + table + " ORDER BY id LIMIT 1").fetchone()[0])
             question_id = "q_" + uuid.uuid4().hex[:12]
+            stem_id = "s_" + uuid.uuid4().hex[:12]
+            # v18 两层模型：题干/题型挂 stems，问法级属性挂 questions。
             conn.execute(
-                "INSERT INTO questions (id, stem, subject_id, question_type_id, "
-                "difficulty_id, quality_id) VALUES (?, ?, ?, ?, ?, ?)",
-                (question_id, "引用知识点删除防呆用例", first("dict_subjects"),
-                 first("dict_question_types"), first("dict_difficulties"),
+                "INSERT INTO stems (id, subject_id, stem, format_id) "
+                "VALUES (?, ?, ?, ?)",
+                (stem_id, first("dict_subjects"), "引用知识点删除防呆用例",
+                 first("dict_question_types")),
+            )
+            conn.execute(
+                "INSERT INTO questions (id, stem_id, ordinal, prompt, "
+                "difficulty_id, quality_id) VALUES (?, ?, 1, ?, ?, ?)",
+                (question_id, stem_id, "", first("dict_difficulties"),
                  first("dict_question_qualities")),
             )
             conn.execute(
@@ -527,7 +530,7 @@ class LinkageServiceTest(unittest.TestCase):
             )
             conn.commit()
         # 题目关联删除会留下孤儿引用，仍然 409 拦截。
-        self.addCleanup(self._drop_question, question_id)
+        self.addCleanup(self._drop_question, question_id, stem_id)
         with self.assertRaises(dao_console.ReferencedError) as ctx:
             service.console_delete("dim_knowledge_points", point.id, db_path=self.db_path)
         self.assertIn(
@@ -538,9 +541,10 @@ class LinkageServiceTest(unittest.TestCase):
             point.id,
         )
 
-    def _drop_question(self, question_id: str) -> None:
+    def _drop_question(self, question_id: str, stem_id: str) -> None:
         with service.session(self.db_path) as conn:
             conn.execute("DELETE FROM questions WHERE id = ?", (question_id,))
+            conn.execute("DELETE FROM stems WHERE id = ?", (stem_id,))
             conn.commit()
 
     def test_delete_exam_point_blocked_while_other_point_references(self) -> None:

@@ -18,12 +18,10 @@ MODULES = (
     elective3,
 )
 
-PHYSICS_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = tuple(
-    row for module in MODULES for row in module.EXAM_POINT_ROWS
-)
-PHYSICS_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = tuple(
-    row for module in MODULES for row in module.KNOWLEDGE_EXAM_ROWS
-)
+# 2026-12-04 干净发版：考点与知识点-考点映射整体下线，本出口恒返回空行。
+# 各册 CHAPTER_KNOWLEDGE_ROWS 仍照常产出，知识点树与桥表不受影响。
+PHYSICS_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = ()
+PHYSICS_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = ()
 PHYSICS_CHAPTER_KNOWLEDGE_ROWS: tuple[tuple[int, int, int], ...] = tuple(
     row for module in MODULES for row in module.CHAPTER_KNOWLEDGE_ROWS
 )
@@ -84,15 +82,17 @@ def _validate() -> None:
             raise ValueError(f"章节-知识点映射重复：{pair}")
         bridge_pairs.add(pair)
 
-    parents = {row[5] for row in KNOWLEDGE_ROWS if row[5] is not None}
-    leaves = {
-        row[0]
-        for row in KNOWLEDGE_ROWS
-        if row[4] == SUBJECT_ID and row[0] in KNOWLEDGE_RANGE and row[0] not in parents
-    }
-    missing = sorted(leaves - covered)
-    if missing:
-        raise ValueError(f"以下物理叶子知识点没有考点：{missing[:10]}")
+    if PHYSICS_EXAM_POINT_ROWS:
+        # 干净发版：考点下线后不再要求叶子知识点必须挂考点；有考点时仍是硬校验。
+        parents = {row[5] for row in KNOWLEDGE_ROWS if row[5] is not None}
+        leaves = {
+            row[0]
+            for row in KNOWLEDGE_ROWS
+            if row[4] == SUBJECT_ID and row[0] in KNOWLEDGE_RANGE and row[0] not in parents
+        }
+        missing = sorted(leaves - covered)
+        if missing:
+            raise ValueError(f"以下物理叶子知识点没有考点：{missing[:10]}")
 
 
 _validate()

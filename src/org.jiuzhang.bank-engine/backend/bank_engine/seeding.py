@@ -70,10 +70,11 @@ EXPECTED_COUNTS: dict[str, int] = {
     "dim_textbooks": len(ALL_BOOK_ROWS),
     "dim_textbook_chapters": 3519,
     "dim_knowledge_points": len(KNOWLEDGE_POINT_ROWS) + len(MATH_KNOWLEDGE_ROWS),
-    "dim_exam_points": len(EXAM_POINT_ROWS) + len(MATH_EXAM_POINT_ROWS)
-    + len(PHYSICS_EXAM_POINT_ROWS),
-    "knowledge_exam_map": len(MATH_KNOWLEDGE_EXAM_ROWS)
-    + len(PHYSICS_KNOWLEDGE_EXAM_ROWS),
+    # 2026-12-04 干净发版：考点数据整体下线（导出到本地 data/exports/），
+    # 出厂库与重建库这三张表恒为 0 行；表结构与运行时 API 保留。
+    "dim_exam_points": 0,
+    "knowledge_exam_map": 0,
+    "exam_focus_nodes": 0,
     "chapter_knowledge_map": len(MATH_CHAPTER_KNOWLEDGE_ROWS)
     + len(PHYSICS_CHAPTER_KNOWLEDGE_ROWS),
     "dim_regions": len(REGION_ROWS),

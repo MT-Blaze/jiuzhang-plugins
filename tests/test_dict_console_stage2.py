@@ -446,7 +446,8 @@ class ConsoleServiceTest(unittest.TestCase):
         items, total = service.console_list(
             "dict_exam_types", limit=5, offset=0, db_path=self.db_path
         )
-        self.assertEqual(total, 8)
+        # v18 起考试类型为 8 + 3 共 11 个平级大类。
+        self.assertEqual(total, 11)
         self.assertEqual(len(items), 5)
         self.assertTrue(all(isinstance(item, ExamType) for item in items))
         with self.assertRaises(ValueError):
