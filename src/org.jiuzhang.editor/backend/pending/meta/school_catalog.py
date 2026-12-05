@@ -7,6 +7,8 @@
 读写口径：
 - **读**：只看 bank.provider.dictionaries() 的现成只读快照（不新写 SQL、
   不碰题库库文件），进程内缓存 30 秒，写完字典立刻失效；
+- **频次**：学校被选中的次数住录题端自己的 ``pending.db``（``school_pick_stats``），
+  只用来把常用的学校排到前面；它**不参与命中判定**，搜不到的学校仍然搜不到；
 - **写**：简称回写走 bank.provider.upsert_school（code 与工作区 ID 同一个），
   真去动 dim_schools 的只有这一条既有写路径；
 - **匹配**：包含即命中，前缀优先；空格与「市 / 省 / 区 / 县」、序数「第」在比较时
@@ -27,6 +29,7 @@ from typing import Any
 
 from jzo_plugin_sdk import backends as backend_client
 
+from .. import db as pending_db
 from .autofill_school import region_hit
 
 logger = logging.getLogger("jzo.plugin.org.jiuzhang.editor")
@@ -42,6 +45,11 @@ _LETTERS = re.compile(r"^[a-z]+$")
 _lock = threading.Lock()
 _catalog: dict[str, Any] | None = None
 _loaded_at = 0.0
+# 频次只影响排序：短缓存让连续敲字不必每次读表，写完立刻失效。
+PICK_TTL_SECONDS = 5.0
+_pick_lock = threading.Lock()
+_picks: dict[str, int] | None = None
+_picks_at = 0.0
 
 
 def _norm(value: Any) -> str:
@@ -68,6 +76,78 @@ def invalidate() -> None:
     with _lock:
         _catalog = None
         _loaded_at = 0.0
+
+
+def invalidate_picks() -> None:
+    """丢掉频次快照：记过一次使用后立刻失效，下一次检索就按新次数排。"""
+    global _picks, _picks_at
+    with _pick_lock:
+        _picks = None
+        _picks_at = 0.0
+
+
+def pick_counts(*, force: bool = False) -> dict[str, int]:
+    """``code -> 被选中的次数``：读 pending.db 的频次表，读不到就回空表。
+
+    频次是排序的锦上添花，不是检索的前提：表还没建、库暂时锁住，都只是
+    「这次按 0 次排」，绝不让学校选择框跟着挂掉。
+    """
+    global _picks, _picks_at
+    now = time.monotonic()
+    if not force and _picks is not None and now - _picks_at < PICK_TTL_SECONDS:
+        return _picks
+    with _pick_lock:
+        if not force and _picks is not None and time.monotonic() - _picks_at < PICK_TTL_SECONDS:
+            return _picks
+        loaded: dict[str, int] = {}
+        try:
+            con = pending_db.connect()
+            try:
+                rows = con.execute(
+                    "SELECT code, pick_count FROM school_pick_stats WHERE pick_count > 0"
+                ).fetchall()
+                loaded = {str(row["code"]): int(row["pick_count"]) for row in rows}
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 - 频次读不到只影响排序，绝不拦住检索
+            loaded = {}
+        _picks = loaded
+        _picks_at = time.monotonic()
+        return loaded
+
+
+def bump(code: str) -> int:
+    """给一所学校记一次使用：``pick_count + 1``、``last_used_at = 现在``，回新次数。
+
+    同一个 code 连续调用就是连续累加；调用方负责先确认这所学校真的存在。
+    """
+    ident = str(code or "").strip()
+    if not ident:
+        raise ValueError("学校编号不能为空")
+    stamp = pending_db.local_now().isoformat(timespec="seconds")
+    con = pending_db.connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute(
+            "INSERT INTO school_pick_stats (code, pick_count, last_used_at)"
+            " VALUES (?, 1, ?)"
+            " ON CONFLICT(code) DO UPDATE SET"
+            " pick_count = school_pick_stats.pick_count + 1,"
+            " last_used_at = excluded.last_used_at",
+            (ident, stamp),
+        )
+        row = con.execute(
+            "SELECT pick_count FROM school_pick_stats WHERE code = ?", (ident,)
+        ).fetchone()
+        count = int(row["pick_count"]) if row is not None else 0
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    invalidate_picks()
+    return count
 
 
 def _fetch() -> dict[str, Any] | None:
@@ -195,24 +275,37 @@ def _score(row: dict[str, Any], needle: str) -> int:
 
 
 def rank(rows: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
-    """按规范形检索并排序；空查询原样放行（工作区在前，引擎在后）。"""
+    """按规范形检索并排序；空查询原样放行（工作区在前，引擎在后）。
+
+    排序第一关键字是**被选中的次数**（降序）：常用的大庆实验中学、哈三中
+    自动靠前；次数相同才回到原来的「命中分 → 短名 → 全拼 → 编号」规则。
+    频次只在命中集合内部换次序，绝不把搜不到的学校放进来。
+    """
     needle = _norm(query)
     size = max(1, min(int(limit or 30), 100))
     if not needle:
         return rows[:size]
-    scored: list[tuple[int, int, str, dict[str, Any]]] = []
+    counts = pick_counts()
+    scored: list[tuple[int, int, int, str, str, dict[str, Any]]] = []
     for row in rows:
         score = _score(row, needle)
         if not score:
             continue
+        ident = str(row.get("id") or "")
         # 同一档里短名优先：命中字段越短，覆盖度越高（「哈三中」压过「哈三十二中」）。
         # 再按简称的**全拼**定先后：「哈三中」与「哈四中」的首字母都是 hsz（撞车是
         # 数据本身的常态），hasanzhong < hasizhong 让三中排在四中前面——这不是猜，
         # 只是给同分候选一个稳定、可解释的先手，绝不用它筛掉任何一条命中。
-        scored.append((score, len(_norm(row.get("full_name"))),
-                       _letters(row.get("short_pinyin")), str(row.get("id") or ""), row))
-    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
-    return [item[4] for item in scored[:size]]
+        scored.append((int(counts.get(ident, 0)), score,
+                       len(_norm(row.get("full_name"))),
+                       _letters(row.get("short_pinyin")), ident, row))
+    scored.sort(key=lambda item: (-item[0], -item[1], item[2], item[3], item[4]))
+    out: list[dict[str, Any]] = []
+    for picks, _score_value, _length, _spell, _ident, row in scored[:size]:
+        item = dict(row)
+        item["pick_count"] = picks
+        out.append(item)
+    return out
 
 
 def enrich(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -306,8 +399,11 @@ __all__ = [
     "enrich",
     "has_short",
     "invalidate",
+    "invalidate_picks",
+    "pick_counts",
     "places",
     "rank",
     "snapshot",
+    "bump",
     "upsert",
 ]

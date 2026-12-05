@@ -513,3 +513,38 @@
   font-weight: 700;
   color: var(--danger, #d33);
 }
+
+/* ---------- 学校入库轻提示（2026-12-05） ----------
+   右下角、2 秒淡出、pointer-events: none：不遮输入框、不抢焦点，可被下一次提示直接覆盖。
+   位置抬到全局 #edToast 上方，避免两条话同时出现时叠在一起。 */
+.ep-school-toast {
+  position: fixed;
+  right: 22px;
+  bottom: 96px;
+  max-width: min(320px, 90vw);
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.5;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  z-index: 1200;
+}
+
+.ep-school-toast[data-show="true"] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.ep-school-toast[data-tone="error"] {
+  background: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ep-school-toast { transition: none; }
+}

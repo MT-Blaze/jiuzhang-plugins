@@ -71,6 +71,22 @@ def meta_schools_create(
 
 
 @router.post(
+    "/api/meta/schools/pick",
+    summary="记一次学校使用频次（只影响候选排序，不建档、不改学校行）",
+    dependencies=[Depends(require_write_token)],
+)
+def meta_school_pick(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """老师选中一所学校时记一笔：pick_count + 1、last_used_at 更新。
+
+    编号不合法 / 字典里没有这所学校 / 频次表暂时写不进去，一律回 200 +
+    recorded=false，由后端记日志——频次失败绝不能变成老师选不中学校的理由。
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    return dictionary.record_pick(payload.get("code"))
+
+
+@router.post(
     "/api/meta/schools/suggest",
     summary="AI 补全学校全称（只给建议，不落库）",
     dependencies=[Depends(require_write_token)],

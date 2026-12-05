@@ -1,0 +1,121 @@
+/* 新建学校浮动表单（2026-12-05 用户第二轮拍板：常驻按钮 → 直接开表单）。
+ *
+ * 从 panel_body.css 拆出的同目录兄弟样式（550 行红线）：那一份管「考试主体那三行」，
+ * 这一份只管「新建学校」这张浮层。与 panel_meta.css 的 .ep-pick-menu 分工不变：
+ * 候选菜单仍挂 body、z-index 900；这层遮罩只到 80，绝不能把它压到下面去。
+ */
+.ep-school-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(42, 36, 29, 0.42);
+}
+
+.ep-school-modal[hidden] {
+  display: none;
+}
+
+/* 卡片吃可用高度但不顶出屏幕：字段多了自身滚动，绝不把按钮挤出视口。 */
+.ep-school-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(420px, 100%);
+  max-height: calc(100vh - 32px);
+  padding: 14px;
+  overflow-y: auto;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 16px 40px rgba(42, 36, 29, 0.26);
+}
+
+.ep-school-dialog-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.ep-school-dialog-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+
+.ep-school-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ep-school-field-label {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+}
+
+/* 省 / 市 两格并排：窄到 400px 以下才落成一列，375px 宽度下也不横向溢出。 */
+.ep-school-cascade {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ep-school-cascade .ep-school-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 窗内错误：失败不关窗、输入原样留着，这一行是老师唯一需要读的字。 */
+.ep-school-dialog-error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fdecec;
+  color: var(--danger, #d33);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.ep-school-dialog-error[hidden] {
+  display: none;
+}
+
+.ep-school-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.ep-school-dialog-actions .ep-btn {
+  flex: 0 0 auto;
+}
+
+/* 学校候选「一条都没命中」时只剩一句说明：让鼠标穿透，别把下面的
+   【新建学校】按钮挡死（老师下一步就是要点它）。 */
+.ep-school-menu[data-empty="true"] {
+  pointer-events: none;
+}
+
+/* 【新建学校】与【换一所学校】并排：右对齐、各占自身宽度，不抢输入框。 */
+.ep-body-swap {
+  gap: 8px;
+}
+
+.ep-body-swap .ep-btn {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 400px) {
+  .ep-school-cascade {
+    flex-direction: column;
+  }
+}

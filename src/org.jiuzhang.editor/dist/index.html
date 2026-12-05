@@ -15,6 +15,8 @@
   <link rel="stylesheet" href="panel.css">
   <link rel="stylesheet" href="panel_meta.css">
 <link rel="stylesheet" href="panel_body.css">
+  <!-- 新建学校浮动表单：遮罩 + 居中卡片，与考试主体那一格同源（2026-12-05）。 -->
+  <link rel="stylesheet" href="panel_school_create.css">
   <link rel="stylesheet" href="panel_dialog.css">
   <link rel="stylesheet" href="panel_model.css">
   <!-- 模型配置页（可整块下架）：删这一行与下面 ui_model_config.js 那一行即可。 -->
@@ -532,6 +534,8 @@
                 </p>
                 <p class="ep-body-hint" id="epMetaBodyHint" role="status" hidden></p>
                 <div class="ep-body-swap">
+                  <!-- 常驻入口：不做「字典里有没有」的自动判定，点它直接开浮动表单。 -->
+                  <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolNew">新建学校</button>
                   <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolChange"
                           hidden>换一所学校</button>
                 </div>
@@ -746,8 +750,12 @@
   <script src="core_meta_parse.js"></script>
   <script src="ui_meta_combo.js"></script>
   <script src="ui_meta_region.js"></script>
-  <!-- 2026-12-05：字段层拆出的三个兄弟模块（550 行红线），必须在 ui_meta_fields.js 之前加载：
+  <!-- 2026-12-05：字段层拆出的兄弟模块（550 行红线），必须在 ui_meta_fields.js 之前加载：
        学年（年份+学期↔区间）、全局设置兜底（学段/学科/教材版本）、考试主体·学校那一侧。 -->
+  <!-- 新建学校：区划识别纯函数 → 浮动表单 → 学校输入框流程，按依赖顺序加载。 -->
+  <script src="ui_meta_school_region.js"></script>
+  <script src="ui_meta_school_create.js"></script>
+  <script src="ui_meta_school_flow.js"></script>
   <script src="ui_meta_school.js"></script>
   <script src="ui_meta_parse.js"></script>
   <script src="ui_meta_year.js"></script>

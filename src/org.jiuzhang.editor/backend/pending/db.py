@@ -48,7 +48,7 @@ POOL_ASSET_PREFIX = "cimg_"
 POOL_ASSET_RE = re.compile(r"^cimg_[0-9a-f]{16}\.(?:png|jpg|webp)$")
 POOL_ASSET_URI_PREFIX = "/static/pool/"
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 MAX_BATCH_QUESTIONS = 500
 
 # 配图的口径与 uploads 那条通道保持一致：只认 PNG / JPEG / WebP 的魔数，
@@ -75,6 +75,18 @@ GROUP_SEP = "|"
 GROUP_ITEM_SEP = "\x1f"
 
 # 旧字典表 scene_types / exam_types 的表结构保留（禁止删表），本版不再播种、也不再读写。
+
+# 学校使用频次（2026-12-05 用户拍板）：只影响候选排序，绝不改题库引擎的 schema。
+# code 与 schools.id / dim_schools.code 同号，学校改名不换号，频次跟着走。
+_PICK_STATS_DDL = """
+CREATE TABLE IF NOT EXISTS school_pick_stats (
+    code         TEXT PRIMARY KEY,
+    pick_count   INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_school_pick_stats_count
+    ON school_pick_stats (pick_count DESC);
+"""
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -211,7 +223,7 @@ CREATE TABLE IF NOT EXISTS pool_actions (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pool_actions_item ON pool_actions (item_id, created_at);
-"""
+""" + _PICK_STATS_DDL
 
 
 class PendingError(Exception):
@@ -320,6 +332,8 @@ _DEDUPE_TABLES = ("dedupe_scans", "dedupe_findings")
 # 重题池两张表（军令 #32 · S4）与上面两张同属「本轮新长出来的表」：
 # 版本号已是最新、表却还没建的半成品库，靠同一个补建分支收口。
 _POOL_TABLES = ("duplicate_pool", "pool_actions")
+# 学校频次表（v12）：与上面几张同属「本轮新长出来的表」，半成品库靠同一个补建分支收口。
+_PICK_STATS_TABLES = ("school_pick_stats",)
 
 
 def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
@@ -329,7 +343,7 @@ def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
     全是读 + 至多两条补列语句，缺省时零写入，不抢 WAL 写锁。
     """
     names = _table_names(con)
-    if not set(_DEDUPE_TABLES + _POOL_TABLES) <= names:
+    if not set(_DEDUPE_TABLES + _POOL_TABLES + _PICK_STATS_TABLES) <= names:
         # 表整个不存在（开发期拿半成品库跑过）：把 _SCHEMA 里那两句
         # ``CREATE TABLE IF NOT EXISTS`` 补上——全是 IF NOT EXISTS，已有对象一律不动。
         for statement in _SCHEMA.strip().split(";"):
@@ -391,6 +405,8 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         _migrate_v9_scan_batch(con)
     if version < 11:
         _migrate_v10_route_json(con)
+    if version < 12:
+        _migrate_v11_school_pick_stats(con)
     # 次序号的索引必须等迁移把列补上再建：
     # 老库里还没有 seq 这一列，先建索引就是一句「no such column: seq」，
     # 整个服务起不来。
@@ -529,6 +545,18 @@ def _migrate_v10_route_json(con: sqlite3.Connection) -> None:
     have = {str(row[1]) for row in con.execute("PRAGMA table_info(batches)")}
     if "route_json" not in have:
         con.execute("ALTER TABLE batches ADD COLUMN route_json TEXT NOT NULL DEFAULT '{}'")
+
+
+def _migrate_v11_school_pick_stats(con: sqlite3.Connection) -> None:
+    """v11 → v12：新增学校使用频次表（只影响候选排序，不动题库引擎 schema）。
+
+    表是纯增量：老库一行不用改，连上就补一张空表；频次为 0 的学校照旧按
+    原来的拼音 / 长度规则排。
+    """
+    for statement in _PICK_STATS_DDL.strip().split(";"):
+        text = statement.strip()
+        if text:
+            con.execute(text)
 
 
 def _migrate_v2_columns(con: sqlite3.Connection) -> None:

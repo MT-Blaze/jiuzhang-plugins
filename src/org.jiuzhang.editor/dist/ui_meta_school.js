@@ -68,6 +68,27 @@
     var comboShim = null;
     var settleTimer = 0;
     var hintTimer = 0;
+    // 回车只搜不建、选中记频次、新建表单入口在 ui_meta_school_flow.js（同目录兄弟文件）。
+    var flow = window.JzoEditorMetaSchoolFlow ? window.JzoEditorMetaSchoolFlow.create({
+      hostCall: hostCall,
+      bodyInput: bodyInput,
+      fullInput: fullInput,
+      normalize: normalize,
+      applyRecord: applyRecord,
+      realShort: realShort,
+      getSelected: function () { return selected; },
+      onChange: onChange,
+      onRenamed: onRenamed,
+      setHint: setHint,
+      closeAll: function () { closeAll(); },
+      // 区划字典（level1 省 / level2 市·县）交给新建学校表单做省市级联与预填。
+      regions: function () { return panel.engineMeta && panel.engineMeta.regions; },
+      pick: function (row) { pick(row); },
+      searchRows: function (query) { return searchRows(query); },
+      refreshCandidates: function (query) {
+        return searchRows(query).then(function (rows) { panel.schoolOptions = rows; return rows; });
+      }
+    }) : null;
 
     // ---------------------------------------------------------------- 提示语
 
@@ -86,17 +107,6 @@
           hintEl.hidden = true;
         }
       }, 6000);
-    }
-
-    function conflictMessage(error) {
-      var name = text(error && (error.existingFullName || error.existing_full_name));
-      if (name) return "❌ 简称冲突，已被【" + name + "】占用，请换一个";
-      var code = text(error && (error.detailCode || error.detail_code));
-      var message = text(error && error.message);
-      if (code === "short_name_conflict" || message.indexOf("简称冲突") >= 0) {
-        return message.indexOf("简称冲突") >= 0 ? message : "❌ 简称冲突，请换一个";
-      }
-      return "";
     }
 
     // ---------------------------------------------------------------- 记录归一
@@ -147,6 +157,7 @@
     function applyRecord(record, options) {
       var settings = options || {};
       selected = record;
+      if (flow) flow.resetDirty();
       editing = Boolean(settings.keepEditing);
       setSchool(record);
       if (fullInput) {
@@ -194,6 +205,7 @@
       if (typingNow()) return;
       selected = null;
       editing = true;
+      if (flow) flow.resetDirty();
       closeAll();
       if (comboShim) comboShim.current = null;
       if (fullInput) {
@@ -246,10 +258,17 @@
       picker.timer = window.setTimeout(function () { search(picker, token); }, SEARCH_DELAY_MS);
     }
 
+    function searchRows(query) {
+      return hostCall("meta.schools", { q: query, limit: SEARCH_LIMIT }).then(function (result) {
+        return (result && Array.isArray(result.schools)) ? result.schools : [];
+      });
+    }
+
     function search(picker, token) {
-      hostCall("meta.schools", { q: picker.query, limit: SEARCH_LIMIT }).then(function (result) {
+      var query = picker.query;
+      searchRows(query).then(function (rows) {
         if (token !== picker.token || !editing) return;
-        var rows = (result && Array.isArray(result.schools)) ? result.schools : [];
+        picker.rowsQuery = query;
         renderPicker(picker, rows);
       }, function () {
         if (token === picker.token) closePicker(picker);
@@ -302,11 +321,14 @@
         var empty = document.createElement("li");
         empty.className = "ep-pick-empty";
         empty.textContent = "学校字典里没有「" + picker.query
-          + "」：换个简称再搜，或先去题库的「字典 · 学校」里建档";
+          + "」：换个简称再搜，或点下面的【新建学校】直接建档";
         picker.menu.appendChild(empty);
+        // 空结果没有任何可点的项：让鼠标穿透，别把下面的【新建学校】按钮挡死。
+        picker.menu.setAttribute("data-empty", "true");
         openPicker(picker);
         return;
       }
+      picker.menu.removeAttribute("data-empty");
       picker.rows.forEach(function (row, index) {
         var record = normalize(row);
         var item = document.createElement("li");
@@ -377,10 +399,17 @@
         return;
       }
       if (key === "Enter") {
-        if (picker.menu.hidden) return;
-        if (!picker.rows.length) return;
+        var query = text(picker.input.value);
+        if (!query) return;
         event.preventDefault();
-        pick(picker.rows[picker.active] || picker.rows[0]);
+        // 候选就是这一次输入的结果：直接选中，不再多问一次字典。
+        if (!picker.menu.hidden && picker.rows.length && picker.rowsQuery === query) {
+          pick(picker.rows[picker.active] || picker.rows[0]);
+          return;
+        }
+        // 其余情况（还没搜 / 空结果 / 菜单被 Esc 收起）先实搜一次：能命中就选中，
+        // 一条都没有只提示去点【新建学校】——绝不替老师判定这是一所新学校。
+        if (flow) flow.onEnter(picker, query);
         return;
       }
       if (key === "Escape") {
@@ -399,6 +428,8 @@
         // 焦点走了就收起自己的候选：两个框各挂一个菜单，绝不许两张一起摊着。
         // 这一步必须排在「焦点还在别的输入框」判断之前，否则切到另一个框时旧菜单不关。
         if (picker) closePicker(picker);
+        // 新建学校的浮动表单开着：绝不因为点了一下表单就把老师刚敲的字抹掉。
+        if (window.JzoEditorMetaSchoolCreate && window.JzoEditorMetaSchoolCreate.isOpen()) return;
         var active = document.activeElement;
         if (active === bodyInput || active === fullInput || active === changeEl) return;
         if (!editing) return;
@@ -413,41 +444,8 @@
       applyRecord(record);
       closeAll();
       onChange(record);
-    }
-
-    // ---------------------------------------------------------------- 简称写回
-
-    /** 没有简称的学校：失焦时把老师填的字写回字典（同名冲突由底座原话拦下）。 */
-    function commitShortName() {
-      if (!selected || !bodyInput || realShort(selected)) return;
-      var value = text(bodyInput.value);
-      var before = text(selected.short_name);
-      if (!value || value === before) return;
-      var target = selected;
-      hostCall("meta.school_create", {
-        full_name: target.full_name,
-        short_name: value
-      }).then(function (result) {
-        var saved = normalize((result && result.school) || {});
-        if (!saved.id) return;
-        saved.has_short = true;
-        saved.region = target.region;
-        saved.province = target.province;
-        saved.region_id = target.region_id;
-        applyRecord(saved);
-        if (onRenamed) onRenamed(saved);
-        else onChange(saved);
-        setHint("简称已写回学校字典：" + (before && before !== saved.full_name
-          ? before + " → " : "") + saved.short_name, "ok");
-      }, function (error) {
-        var message = conflictMessage(error)
-          || ("简称没写回去：" + ((error && error.message) || "未知原因"));
-        setHint(message, "error");
-        if (bodyInput) {
-          bodyInput.readOnly = false;
-          bodyInput.focus();
-        }
-      });
+      // 选中即记一次使用：fire-and-forget，失败不影响这次选中。
+      if (flow) flow.notePick(record);
     }
 
     // ---------------------------------------------------------------- 对外
@@ -478,6 +476,7 @@
     function unlock() {
       window.clearTimeout(settleTimer);
       editing = true;
+      if (flow) flow.resetDirty();
       closeAll();
       if (fullInput) fullInput.readOnly = false;
       if (bodyInput) {
@@ -514,7 +513,7 @@
       if (bodyInput) {
         bodyInput.addEventListener("blur", function () {
           if (editing || !selected || realShort(selected)) return;
-          window.setTimeout(commitShortName, 0);
+          window.setTimeout(function () { if (flow) flow.commitShort(); }, 0);
         });
       }
       if (changeEl) changeEl.addEventListener("click", unlock);

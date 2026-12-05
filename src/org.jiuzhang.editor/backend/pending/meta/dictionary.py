@@ -5,6 +5,7 @@
 学校名永远留在字典表里，改一次名不必回写每一道题。
 
 ``schools``：``sch_xxx`` / 全称 / 简称。简称唯一，冲突时按主公裁定的原话拦截。
+``school_pick_stats``：学校被选中的次数（只影响检索排序），与题库引擎的 schema 无关。
 ``scene_types`` 与 ``exam_types`` 两张旧字典表的表结构原样保留（禁止删表），
 本版不再提供候选，也不再写入。
 
@@ -285,6 +286,32 @@ def create_school(full_name: Any, short_name: Any = "", region: Any = "") -> dic
         autofill_store.invalidate_dict_snapshot()
     outcome["audit"] = audit
     return outcome
+
+
+def record_pick(code: Any) -> dict[str, Any]:
+    """记一次「老师选中了这所学校」：只累加频次与时间，建档与学校行一个字节都不动。
+
+    编号不合法、字典里没有这所学校、频次表暂时写不进去——三种情况都**静默忽略**
+    并记一笔日志：频次只是排序的锦上添花，绝不能让一次选择因为记频次而失败。
+    """
+    ident = _clean(code, 40)
+    if not SCHOOL_ID_RE.match(ident):
+        logger.warning("学校频次回执的编号不合法：%s", ident[:40])
+        return {"code": ident, "recorded": False, "pick_count": 0}
+    try:
+        con = db.connect()
+        try:
+            known = con.execute("SELECT 1 FROM schools WHERE id = ?", (ident,)).fetchone()
+        finally:
+            con.close()
+        if known is None and not school_catalog.by_codes([ident]):
+            logger.warning("学校频次回执指向字典里没有的学校：%s", ident)
+            return {"code": ident, "recorded": False, "pick_count": 0}
+        count = school_catalog.bump(ident)
+    except Exception as exc:  # noqa: BLE001 - 频次失败只记日志，绝不升级成 500
+        logger.warning("学校频次没记上（%s）：%s", ident, exc)
+        return {"code": ident, "recorded": False, "pick_count": 0}
+    return {"code": ident, "recorded": True, "pick_count": count}
 
 
 def ensure_school(school_id: Any, full_name: Any, short_name: Any = "") -> dict[str, Any] | None:
