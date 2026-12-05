@@ -8,7 +8,7 @@
        layout* = 画布骨架与三栏，panel* = 右栏辅助栏，effects = 动效。见 PLUGIN_SPEC §2.8.2。 -->
   <link rel="stylesheet" href="layout.css">
   <link rel="stylesheet" href="layout_canvas.css">
-  <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta.js 那一行脚本即可）。 -->
+  <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta*.js 那两行脚本即可）。 -->
   <link rel="stylesheet" href="layout_q_meta.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
@@ -762,7 +762,8 @@
   <script src="split_board_dom.js"></script>
   <script src="split_board_zoom.js"></script>
   <script src="ui_split_board.js"></script>
-  <!-- 题块顶部的可编辑元数据表。 -->
+  <!-- 题块顶部的可编辑元数据表：知识点胶囊串是它的兄弟文件，必须先于它加载。 -->
+  <script src="ui_q_meta_chips.js"></script>
   <script src="ui_q_meta.js"></script>
   <script src="ui_columns_scan.js"></script>
   <script src="ui_src_highlight.js"></script>
