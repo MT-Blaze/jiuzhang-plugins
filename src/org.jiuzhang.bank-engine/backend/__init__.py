@@ -11,7 +11,14 @@ from typing import Any
 
 from jzo_plugin_sdk import PluginContext
 
-from .bank_engine import builder, compat_api, runtime, service as engine_service
+from .bank_engine import (
+    builder,
+    compat_api,
+    dict_cache,
+    dict_pinyin,
+    runtime,
+    service as engine_service,
+)
 from .routes import router
 
 # 学校字典一页取多少条：与 bank_engine.service.MAX_LIMIT（200）同一个口，
@@ -37,12 +44,18 @@ class BankEngineService:
         """幂等自举：已有合法库直接复用，首次启动建 35 表并落种子。"""
         report = builder.build_engine()
         self.ready = True
+        # 拼音字典一次全量要 200ms 上下（读库只要 20ms）：启动时就先算一遍塞进缓存。
+        # 录题端预填只有 100ms 软预算，首算绝不能留给第一个请求去撞。
+        spent = dict_cache.warm(self._dictionary_payload)
         self.context.logger.info(
-            "题库引擎 v2 就绪：%s（本次新建=%s）", report.db_path, report.created
+            "题库引擎 v2 就绪：%s（本次新建=%s；字典载荷预热 %.0f ms）",
+            report.db_path, report.created, spent,
         )
 
     def stop(self) -> None:
         self.ready = False
+        # 换工作区 / 停插件时把方言字典缓存一并丢掉：下一个工作区的库不是这一本。
+        dict_cache.invalidate()
 
     def create_question(self, document: Any, *, sources: Any = None) -> Any:
         return compat_api.create_question(document, sources=sources)
@@ -78,7 +91,13 @@ class BankEngineService:
         （bank_engine.service.dictionaries() 与 regions()），不新写 SQL、不碰写路径。
         引擎没起来或还没建库时回空结构——调用方（录题端预填）不许因为字典缺席
         把上传流程带崩，拿不到 ID 就留空，绝不猜。
+
+        整份载荷走 dict_cache：拼音是贵的（一次全量 200ms），命中缓存必须 <5ms。
         """
+        return dict_cache.cached(self._dictionary_payload)
+
+    def _dictionary_payload(self) -> dict[str, Any]:
+        """真正拼载荷：三支只读查询 + 补拼音；只在缓存未命中时被调到。"""
         empty: dict[str, Any] = {
             "grades": [], "subjects": [], "exam_types": [],
             "exam_levels": [], "regions": [], "schools": [],
@@ -92,11 +111,15 @@ class BankEngineService:
         return {
             "grades": [asdict(item) for item in found.grades],
             "subjects": [asdict(item) for item in found.subjects],
-            "exam_types": [asdict(item) for item in found.exam_types],
-            "exam_levels": [asdict(item) for item in found.exam_levels],
-            "regions": [asdict(item) for item in regions],
-            # 学校字典只出预填要的几列：认名字、落主键、顺手带出所在地区。
-            "schools": schools,
+            # 考试类型 / 层级 / 地区 / 学校都多两个字段：initials（首字母）与 pinyin（全拼）。
+            # 在服务端一次算好、跟着 60 秒缓存走，前端只拿它们做匹配，绝不在浏览器里现算。
+            "exam_types": dict_pinyin.with_pinyin(
+                [asdict(item) for item in found.exam_types]),
+            "exam_levels": dict_pinyin.with_pinyin(
+                [asdict(item) for item in found.exam_levels]),
+            "regions": dict_pinyin.with_pinyin([asdict(item) for item in regions]),
+            # 学校字典只出预填要的几列：认名字、落主键、顺手带出地区与全称/简称拼音。
+            "schools": dict_pinyin.with_school_pinyin(schools),
         }
 
     @staticmethod
@@ -168,7 +191,12 @@ class BankEngineService:
         return compat_api.merge_questions(primary_id, copy_ids)
 
     def upsert_school(self, school: Any, region: str = "") -> Any:
-        return compat_api.upsert_school(school, region)
+        try:
+            return compat_api.upsert_school(school, region)
+        finally:
+            # 学校字典换了内容（新增 / 简称回写）：缓存立刻作废，
+            # 否则老师刚录入的学校要等 60 秒才搜得到。
+            dict_cache.invalidate()
 
     def ensure_bank(self) -> Any:
         return compat_api.ensure_bank()

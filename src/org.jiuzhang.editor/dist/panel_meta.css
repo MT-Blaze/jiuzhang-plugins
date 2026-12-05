@@ -477,29 +477,33 @@
   cursor: not-allowed;
 }
 
-/* ---------- 考试主体「学校 / 机构」二段 ---------- */
-.ep-seg-slim {
-  margin: 2px 0 4px;
-}
-
-.ep-seg-slim .ep-seg-btn {
-  min-height: 24px;
-  padding: 0 10px;
-  font-size: 11.5px;
-}
-
-/* ---------- 年份 + 学年：同一行各占一半（2026-12-05 用户拍板） ----------
+/* ---------- 学年 / 年份 / 月份：同一行三等分（2026-12-05 用户拍板） ----------
    选择器压在 panel_dialog.css 的 .ep-field-narrow（flex: 1 1 84px）之上：
-   .ep-row-year 是这一行专属的类，别处吃不到这条规则。
-   flex-basis 取 0 才是真正的对半分——84px 那种基准在窄面板里两格宽度会不等。 */
-.ep-row.ep-row-year > .ep-field {
+   .ep-row-thirds 是这一行专属的类，别处吃不到这条规则。
+   flex-basis 取 0 才是真正的三等分——84px 那种基准在窄面板里几格宽度会不等；
+   月份按类型收起时，剩下两格照样各占一半，不会留一块空洞。 */
+.ep-row.ep-row-thirds > .ep-field {
   flex: 1 1 0;
   min-width: 0;
 }
 
-/* 学年由年份 + 学期推导，字号与年份一致；窄面板里 2022-2023 也要一行站得住。 */
+/* 学年由年份 + 学期推导；窄面板三等分格子只有 65px，2024-2025 九个字符
+   必须整串站得住（不被截成「2024-2…」），所以这一格字号与横向内边距单独收一档，
+   数字用等宽字形，宽度可算。 */
 #epMetaAcademicYear {
   font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  letter-spacing: -0.01em;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+/* 三等分格子一共 65px：横向内边距统一收到 6px，省下来的都给值本身。
+   选择器只用元素名，与 .ep-cascade input 同一写法——契约判据取整包 CSS 里
+   第一条「输入框类」规则，这条若带上那个类名就会把它抢先命中，44px 判据读错一条。 */
+.ep-row.ep-row-thirds > .ep-field > input {
+  padding-left: 6px;
+  padding-right: 6px;
 }
 
 /* 必填星号：层级是 7 条字典行之一，空着不许保存。 */

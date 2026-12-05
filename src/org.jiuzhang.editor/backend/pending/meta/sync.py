@@ -92,8 +92,9 @@ def apply_meta_to_document(document: dict[str, Any], meta: dict[str, Any]) -> tu
             updated[field] = value
         else:
             updated.pop(field, None)
-    # body 是面板给老师看的字（学校简称 / 机构名），exam_org_name 是题库落 dict_exam_orgs
-    # 的规范名（选了学校就是学校全称）：主体名认得 dim_schools 才会把 school_id 挂对。
+    # body 是面板给老师看的字（学校简称），exam_org_name 是题库落 dict_exam_orgs 的规范名。
+    # 机构下线（2026-12-05）后 exam_org_name 只由 rules 层按 school_id 反查学校全称得到；
+    # 这里仍留 body 兜底，是为了老草稿（只有主体名、没有学校 ID）照样同步得下去。
     org = "" if national else str(meta.get("exam_org_name") or meta.get("body") or "")
     if org:
         updated["exam_org_name"] = org

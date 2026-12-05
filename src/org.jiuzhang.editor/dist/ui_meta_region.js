@@ -26,7 +26,18 @@
     function itemsOf(list) {
       return (list || []).map(function (row) {
         if (!row || !text(row.name)) return null;
-        return { id: row.id == null ? text(row.name) : row.id, name: text(row.name), kind: "region" };
+        var item = {
+          id: row.id == null ? text(row.name) : row.id,
+          name: text(row.name),
+          kind: "region"
+        };
+        // 拼音跟着字典行走（库里算好的一份）：有了它，「hlj」与「heilongjiang」
+        // 才都搜得到「黑龙江」。
+        ["initials", "pinyin"].forEach(function (key) {
+          var value = text(row[key]).toLowerCase();
+          if (value) item[key] = value;
+        });
+        return item;
       }).filter(Boolean);
     }
 

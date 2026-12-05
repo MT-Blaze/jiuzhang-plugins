@@ -50,7 +50,7 @@
     var T = window.DcTreeAdd;
     var G = window.DcLinkGuide;
     var wrap = el("section", "dkl-wrap");
-    wrap.setAttribute("aria-label", "知识点与考点折叠树");
+    wrap.setAttribute("aria-label", "知识点折叠树");
 
     var toolbar = el("div", "dkl-toolbar");
     toolbar.appendChild(el("span", "dkl-toolbar-label", "教材版本"));

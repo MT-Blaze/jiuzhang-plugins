@@ -73,8 +73,8 @@ class MigrationTest(unittest.TestCase):
         with service.session(self.db_path) as conn:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
-    def test_fresh_build_is_v20_with_versions(self) -> None:
-        self.assertEqual(self._version(), 20)
+    def test_fresh_build_is_v21_with_versions(self) -> None:
+        self.assertEqual(self._version(), 21)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -88,8 +88,9 @@ class MigrationTest(unittest.TestCase):
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM dim_textbook_versions").fetchone()[0],
                 seeding.EXPECTED_COUNTS["dim_textbook_versions"])
+            # 2026-12-05 v21：知识点种子与章节映射种子作废，两张表恒为 0 行。
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 607)
+                "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 0)
             # 2026-12-04 干净发版：考点表种子清空，恒为 0 行。
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 0)
@@ -115,7 +116,7 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("version_id", self._columns("dim_textbooks"))
         report = builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.assertFalse(report.created)
-        self.assertEqual(self._version(), 20)
+        self.assertEqual(self._version(), 21)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -128,7 +129,7 @@ class MigrationTest(unittest.TestCase):
         with service.session(self.db_path) as conn:
             migrate_v7.verify_sort_order(conn)
             self.assertEqual(conn.execute(
-                "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 607)
+                "SELECT COUNT(*) FROM chapter_knowledge_map").fetchone()[0], 0)
             # 2026-12-04 干净发版：考点表种子清空，恒为 0 行。
             self.assertEqual(conn.execute(
                 "SELECT COUNT(*) FROM knowledge_exam_map").fetchone()[0], 0)
@@ -222,26 +223,38 @@ class LinkageServiceTest(unittest.TestCase):
         cls.db_path = cls.tmp / "engine.v2.db"
         builder.build_engine(db_path=cls.db_path, schema=SCHEMA)
         with service.session(cls.db_path) as conn:
-            cls.chapter_id = int(conn.execute(
-                "SELECT chapter_id FROM chapter_knowledge_map "
-                "GROUP BY chapter_id HAVING COUNT(*) >= 2 ORDER BY chapter_id LIMIT 1"
-            ).fetchone()[0])
+            # 2026-12-05 v21：知识点与章节映射种子整体作废（空表），联动夹具自建
+            # 三个知识点并挂两条章节桥表行，不再从种子里挑现成行。
             cls.textbook_id = int(conn.execute(
-                "SELECT textbook_id FROM dim_textbook_chapters WHERE id = ?",
-                (cls.chapter_id,),
+                "SELECT id FROM dim_textbooks WHERE subject_id = 2 "
+                "ORDER BY id LIMIT 1"
             ).fetchone()[0])
-            # 2026-12-04 干净发版后考点种子为空：联动夹具自建一条考点 + 主/辅知识点，
-            # 不再从种子 knowledge_exam_map 里挑现成行。
-            point_rows = conn.execute(
-                "SELECT id FROM dim_knowledge_points ORDER BY id LIMIT 3"
+            chapter_rows = conn.execute(
+                "SELECT id FROM dim_textbook_chapters WHERE textbook_id = ? "
+                "ORDER BY id LIMIT 2",
+                (cls.textbook_id,),
             ).fetchall()
-            cls.point_id = int(point_rows[0][0])
-            cls.secondary_point_id = int(point_rows[1][0])
-            cls.other_point_id = int(point_rows[2][0])
-            cls.empty_chapter_id = int(conn.execute(
-                "SELECT id FROM dim_textbook_chapters WHERE id NOT IN "
-                "(SELECT chapter_id FROM chapter_knowledge_map) ORDER BY id LIMIT 1"
-            ).fetchone()[0])
+            cls.chapter_id = int(chapter_rows[0][0])
+            cls.empty_chapter_id = int(chapter_rows[1][0])
+            conn.executemany(
+                "INSERT INTO dim_knowledge_points "
+                "(id, code, name, sort_order, subject_id, parent_id) "
+                "VALUES (?, ?, ?, ?, 2, NULL)",
+                [
+                    (9001, "s3_point_main", "联动主知识点", 1),
+                    (9002, "s3_point_secondary", "联动辅知识点", 2),
+                    (9003, "s3_point_other", "联动备用知识点", 3),
+                ],
+            )
+            conn.executemany(
+                "INSERT INTO chapter_knowledge_map "
+                "(chapter_id, knowledge_point_id, sort_order) VALUES (?, ?, ?)",
+                [(cls.chapter_id, 9001, 0), (cls.chapter_id, 9002, 1)],
+            )
+            conn.commit()
+            cls.point_id = 9001
+            cls.secondary_point_id = 9002
+            cls.other_point_id = 9003
         cls.exam_point_id = service.linkage_add_exam_point(
             cls.point_id, "联动测试考点基座", db_path=cls.db_path
         ).id
@@ -763,7 +776,7 @@ class LinkageRedLineTest(unittest.TestCase):
             encoding="utf-8")
         # v20：知识点改挂模块，联动区拆成两张子页签——模块联动为主，章节树降级为「教材对照」
         self.assertIn(
-            '"key": "knowledge-modules", "label": "知识点与考点", "mode": "module-linkage"', catalog)
+            '"key": "knowledge-modules", "label": "知识点", "mode": "module-linkage"', catalog)
         self.assertIn(
             '"key": "knowledge-linkage", "label": "教材对照", "mode": "linkage"', catalog)
         self.assertEqual(catalog.count('"sub": "knowledge-modules"'), 2)

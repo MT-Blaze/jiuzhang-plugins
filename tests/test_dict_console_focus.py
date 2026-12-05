@@ -52,12 +52,13 @@ class FocusSchemaTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def test_fresh_build_is_v18_with_focus_table(self) -> None:
+    def test_fresh_build_carries_focus_table(self) -> None:
         conn = sqlite3.connect(self.db_path)
         try:
+            # 结构版单单源在 paths.SCHEMA_VERSION，不在测试里写死
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 18)
-            self.assertEqual(paths.SCHEMA_VERSION, 18)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                paths.SCHEMA_VERSION)
             names = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
             self.assertIn("exam_focus_nodes", names)
@@ -74,7 +75,8 @@ class FocusSchemaTest(unittest.TestCase):
         try:
             self.assertFalse(migrate_v17.upgrade(conn))
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 18)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                paths.SCHEMA_VERSION)
         finally:
             conn.close()
 
@@ -227,173 +229,39 @@ class FocusXlsxTest(unittest.TestCase):
 
 
 class FocusConsoleWiringTest(unittest.TestCase):
-    def test_catalog_appends_three_focus_tabs(self) -> None:
+    def test_catalog_has_no_focus_tabs(self) -> None:
+        """教研属性字典的二级标签只剩五个：三棵考点树已整层下架。"""
         teaching = next(
             category for category in console_catalog.CATEGORIES
             if category["key"] == "teaching"
         )
         self.assertEqual(
-            [(sub["key"], sub["label"], sub["tree"]) for sub in teaching["subs"][-3:]],
-            [
-                ("focus-sync", "同步考点", "sync"),
-                ("focus-round1", "一轮考点", "round1"),
-                ("focus-round2", "二轮考点", "round2"),
-            ],
+            [sub["label"] for sub in teaching["subs"]],
+            ["知识点", "教材对照", "学科思想", "解题方法", "核心素养"],
         )
-        self.assertTrue(all(
-            sub["mode"] == "focus-tree" for sub in teaching["subs"][-3:]
+        keys = [sub["key"] for sub in teaching["subs"]]
+        for key in ("focus-sync", "focus-round1", "focus-round2"):
+            self.assertNotIn(key, keys)
+        self.assertFalse(any(
+            sub.get("mode") == "focus-tree" for sub in teaching["subs"]
         ))
 
-    def test_assets_under_550_lines_and_no_innerhtml(self) -> None:
-        js = (CONSOLE_DIR / "focus_tree.js").read_text(encoding="utf-8")
-        draft_js = (CONSOLE_DIR / "focus_draft.js").read_text(encoding="utf-8")
-        fold_js = (CONSOLE_DIR / "focus_fold.js").read_text(encoding="utf-8")
-        columns_js = (CONSOLE_DIR / "focus_columns.js").read_text(encoding="utf-8")
-        order_js = (CONSOLE_DIR / "focus_order.js").read_text(encoding="utf-8")
-        menu_js = (CONSOLE_DIR / "focus_menu.js").read_text(encoding="utf-8")
-        css = (CONSOLE_DIR / "dict_console_focus.css").read_text(encoding="utf-8")
-        for text in (js, draft_js, fold_js, columns_js, order_js, menu_js):
-            self.assertLessEqual(len(text.splitlines()), 550)
-            self.assertNotRegex(text, r"\.innerHTML\s*=")
-            self.assertNotRegex(text, r"\beval\s*\(")
-            self.assertNotIn("localStorage", text)
-        self.assertLessEqual(len(css.splitlines()), 550)
-        # 顶部整行已删除：无页内标题 / 计数 / 顶部新增按钮
-        self.assertNotIn("dc-focus-head", js)
-        self.assertNotIn("dc-focus-add-root", js)
-        self.assertNotIn("dc-focus-count", js)
-        self.assertNotIn("dc-focus-head", css)
-        self.assertNotIn("dc-focus-add-root", css)
-        # 六列树表：章号 / 章名 / 讲序号 / 讲 / 考点N / 考点，章格 rowspan，双击行内改名，折叠按会话记忆
-        self.assertIn('"dc-focus-table"', js)
-        self.assertIn("rowSpan", js)
-        self.assertIn("dc-focus-chapter-cell", js)
-        self.assertIn("dc-focus-talk-cell", js)
-        self.assertIn("dc-focus-point-cell", js)
-        self.assertIn("dc-col-chapter-order", js)
-        self.assertIn("dc-col-chapter", js)
-        self.assertIn("dc-col-talk-order", js)
-        self.assertIn("dc-col-talk", js)
-        self.assertIn("dc-col-label", js)
-        self.assertIn("dc-col-point", js)
-        # 末尾独立排序列已删除，排序并入考点N 标签格
-        self.assertNotIn("dc-col-order", js)
-        self.assertNotIn("dc-focus-order-cell", js)
-        self.assertIn("DcFocusOrder.cell", js)
-        self.assertIn("dc-focus-chapter-order-cell", order_js)
-        self.assertIn("dc-focus-label-cell", order_js)
-        self.assertIn("labelCell", js)
-        # 章号列：本章第一列，显示「第一章」，双击就地改章序
-        self.assertIn("chapterOrderCell", js)
-        self.assertIn("章序号", order_js)
-        # 章名展示剥掉「第1章 」编号前缀，库中名称不改
-        self.assertIn("CHAP_PREFIX", js)
-        self.assertIn("chapterLabel", js)
-        # 讲序号列：按章内顺序显示「第一讲」，复用同一个单框排序入口
-        self.assertIn("talkOrderCell", js)
-        self.assertIn("讲序号", js)
-        # 讲名展示剥掉「1.1 」编号前缀，库中名称不改
-        self.assertIn("TALK_PREFIX", js)
-        self.assertIn("talkLabel", js)
-        # 折叠章 / 无讲章 colspan 5，折叠讲 colspan 3
-        self.assertIn('cell("dc-focus-chapter-cell", 5)', js)
-        self.assertIn("colSpan = 3", js)
-        # 整行折叠 + 展开记忆 + 列宽拖动 + 序号排序，各模块各守一段
-        self.assertIn("data-chapter-id", js)
-        self.assertIn("data-talk-id", js)
-        self.assertIn("DcFocusFold", js)
-        self.assertIn("DcFocusColumns", js)
-        self.assertIn("DcFocusOrder", js)
-        self.assertIn("DcFocusMenu", js)
-        self.assertIn("/order", js)
-        self.assertIn("DcFocusFold", fold_js)
-        self.assertIn("dict.focus.fold", fold_js)
-        self.assertIn("JzoLocalPrefs", fold_js)
-        self.assertIn("DcFocusColumns", columns_js)
-        self.assertIn("JzoLocalPrefs", columns_js)
-        self.assertIn("dc-focus-col-resizer", columns_js)
-        self.assertIn("TALK_ORDER_PX", columns_js)
-        self.assertIn("dc-focus-order-input", order_js)
-        self.assertIn("DIGITS", order_js)
-        self.assertIn("zh: zh", order_js)
-        self.assertIn("cell: cell", order_js)
-        self.assertIn("dc-focus-chapter-order-cell", order_js)
-        self.assertIn("dc-focus-talk-order-cell", order_js)
-        # 三种序号统一格式：第一章 / 第一讲 / 考点一
-        self.assertIn('"第" + zh(n) + "章"', order_js)
-        self.assertIn('"第" + zh(n) + "讲"', order_js)
-        self.assertIn('"考点" + zh(n)', order_js)
-        self.assertIn("dc-focus-label-editable", order_js)
-        self.assertIn("整行折叠", js)
-        self.assertIn("dc-focus-caret", js)
-        self.assertIn("dc-focus-add", js)
-        self.assertIn("dc-focus-del", js)
-        self.assertIn("dc-focus-actions", js)
-        # 点＋不再弹命名框：草稿行就地编辑，Enter / 失焦提交，Esc 撤掉不写库
-        self.assertIn("DcFocusDraft.create", js)
-        self.assertIn("draftCtl.begin", js)
-        self.assertIn("draftCtl.current", js)
-        self.assertIn("draftCtl.pointRow", js)
-        self.assertNotIn("createSibling", js)
-        self.assertIn("begin: begin", draft_js)
-        self.assertIn("position: current.index + 2", draft_js)
-        self.assertIn("opts.afterWrite(created, current.kind)", draft_js)
-        self.assertIn("expandTalk", js)
-        self.assertIn("expandTalk: expandTalk", fold_js)
-        self.assertIn("dc-focus-draft-input", draft_js)
-        self.assertIn("chapterRow", draft_js)
-        self.assertIn("talkRow", draft_js)
-        self.assertIn("pointRow", draft_js)
-        self.assertIn("event.isComposing", draft_js)
-        self.assertIn('"dblclick"', js)
-        self.assertIn("dc-focus-inline-input", js)
-        self.assertIn("inlineRename", js)
-        self.assertIn("descendants", js)
-        self.assertNotIn("dc-focus-more", js)
-        self.assertNotIn("重命名节点", js)
-        self.assertIn(".dc-focus-table", css)
-        self.assertIn(".dc-focus-actions", css)
-        self.assertIn(".dc-focus-add", css)
-        self.assertIn(".dc-focus-del", css)
-        self.assertIn(".dc-focus-draft-row", css)
-        self.assertIn(".dc-focus-draft-input", css)
-        self.assertNotIn(".dc-focus-more", css)
-        self.assertIn(".dc-focus-inline-input", css)
-        self.assertIn(".dc-focus-order-input", css)
-        self.assertIn(".dc-focus-label-cell", css)
-        self.assertIn(".dc-focus-label-editable", css)
-        self.assertIn(".dc-focus-chapter-order-cell", css)
-        # 序号列与右侧名称同基线：三种序号格统一补 12px 上内边距
-        self.assertIn("padding-top: 12px", css)
-        self.assertIn(".dc-col-chapter-order", css)
-        self.assertIn(".dc-col-label", css)
-        self.assertIn(".dc-col-talk-order", css)
-        self.assertNotIn(".dc-col-order", css)
-        self.assertIn(".dc-focus-col-resizer", css)
-        self.assertIn("white-space: normal", css)
-        # 根章入口改为树空白处右键；节点名称 / 操作按钮右键不被拦截
-        self.assertIn('"contextmenu"', js)
-        self.assertIn("dc-focus-menu-item", menu_js)
-        self.assertIn(".dc-focus-name", js)
-        self.assertIn(".dc-focus-menu", css)
-        self.assertIn("在空白处右键可新增根章", js)
-        self.assertIn("新增根章", js)
-        # 旧版纵排列表样式与结构不再出现
-        self.assertNotIn("dc-focus-group", js)
-        self.assertNotIn("dc-focus-row", js)
+    def test_focus_assets_are_gone(self) -> None:
+        """三棵考点树整层下架：七个前端资产已从磁盘删除，页面与面板不再引用。"""
+        assets = ("focus_tree.js", "focus_fold.js", "focus_columns.js",
+                  "focus_order.js", "focus_menu.js", "focus_draft.js",
+                  "dict_console_focus.css")
+        for name in assets:
+            self.assertFalse((CONSOLE_DIR / name).exists(), name)
         panels = (CONSOLE_DIR / "panels.js").read_text(encoding="utf-8")
-        self.assertIn("DcFocusTree.mount", panels)
+        self.assertNotIn("DcFocusTree", panels)
+        self.assertNotIn("focus-tree", panels)
         html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
-        self.assertIn("/bank-console/assets/focus_tree.js", html)
-        self.assertIn("/bank-console/assets/focus_fold.js", html)
-        self.assertIn("/bank-console/assets/focus_columns.js", html)
-        self.assertIn("/bank-console/assets/focus_order.js", html)
-        self.assertIn("/bank-console/assets/focus_menu.js", html)
-        self.assertIn("/bank-console/assets/focus_draft.js", html)
-        self.assertIn("dict_console_focus.css", html)
+        for name in assets:
+            self.assertNotIn(name, html)
         catalog_text = (PLUGIN_ROOT / "backend" / "bank_engine"
                         / "console_catalog.py").read_text(encoding="utf-8")
-        self.assertEqual(catalog_text.count('"mode": "focus-tree"'), 3)
+        self.assertEqual(catalog_text.count('"mode": "focus-tree"'), 0)
 
     def test_routes_guard_writes_with_token(self) -> None:
         text = (PLUGIN_ROOT / "backend" / "focus_routes.py").read_text(encoding="utf-8")

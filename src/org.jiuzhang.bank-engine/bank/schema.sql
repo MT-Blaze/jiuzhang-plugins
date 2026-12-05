@@ -1,6 +1,7 @@
--- 九章题库结构（schema version 20）
+-- 九章题库结构（schema version 21）
 -- 46 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
 -- v20：知识点改挂模块（knowledge_module_map），章节与模块的关系由知识点派生，不建第三张映射表。
+-- v21：模块字典按高考题型板块重做成 10 条；教材抓来的知识点种子整体作废（表保留、口径空表）。
 -- 所有嵌套结构拆为关系行，文本字段只存 Markdown/LaTeX 原文。
 -- SQLite 外键开关按连接生效，读写前必须先执行 PRAGMA foreign_keys = ON。
 -- 外键动作全部收敛为 RESTRICT（保护被引用数据）或 CASCADE（随父行清理从表）。
@@ -224,8 +225,8 @@ CREATE TABLE dim_exam_points (
     description TEXT,
     UNIQUE (subject_id, name)
 );
--- [功能注释] 模块字典：v18 新增的学科维度（集合与常用逻辑 / 函数与导数 …），
--- 一个模块下挂多条题干；模块是平级字典，不建树
+-- [功能注释] 模块字典：v18 引入、v21 按高考题型板块定稿（集合与常用逻辑用语 /
+-- 函数与导数 / 三角函数与解三角形 … 共 10 条）；一个模块下挂多条题干，平级字典，不建树
 CREATE TABLE dim_modules (
     id         INTEGER PRIMARY KEY,
     -- [字段注释] 模块名称，同一学科内唯一
@@ -811,6 +812,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 20;
+PRAGMA user_version = 21;
 
 COMMIT;

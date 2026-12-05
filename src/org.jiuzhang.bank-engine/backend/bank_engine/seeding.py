@@ -28,17 +28,13 @@ from .seeds.exam_seed import (
     EXAM_TYPE_ROWS,
 )
 from .seeds.exam_point_seed import EXAM_POINT_ROWS
-from .seeds.knowledge_seed import KNOWLEDGE_POINT_ROWS
 from .seeds.math import (
-    MATH_CHAPTER_KNOWLEDGE_ROWS,
     MATH_EXAM_POINT_ROWS,
     MATH_KNOWLEDGE_EXAM_ROWS,
-    MATH_KNOWLEDGE_ROWS,
 )
 from .seeds.migrated_textbook_seed import MIGRATED_CHAPTER_ROWS
 from .seeds.module_seed import MODULE_ROWS
 from .seeds.physics import (
-    PHYSICS_CHAPTER_KNOWLEDGE_ROWS,
     PHYSICS_EXAM_POINT_ROWS,
     PHYSICS_KNOWLEDGE_EXAM_ROWS,
 )
@@ -69,14 +65,15 @@ EXPECTED_COUNTS: dict[str, int] = {
     "dim_textbook_versions": len(ALL_VERSION_ROWS),
     "dim_textbooks": len(ALL_BOOK_ROWS),
     "dim_textbook_chapters": 3519,
-    "dim_knowledge_points": len(KNOWLEDGE_POINT_ROWS) + len(MATH_KNOWLEDGE_ROWS),
+    # 2026-12-05 v21：教材抓来的知识点种子整体作废，出厂库与重建库的
+    # 知识点字典及其桥表恒为 0 行；表结构保留，知识点改由老师在库里自建。
+    "dim_knowledge_points": 0,
     # 2026-12-04 干净发版：考点数据整体下线（导出到本地 data/exports/），
     # 出厂库与重建库这三张表恒为 0 行；表结构与运行时 API 保留。
     "dim_exam_points": 0,
     "knowledge_exam_map": 0,
     "exam_focus_nodes": 0,
-    "chapter_knowledge_map": len(MATH_CHAPTER_KNOWLEDGE_ROWS)
-    + len(PHYSICS_CHAPTER_KNOWLEDGE_ROWS),
+    "chapter_knowledge_map": 0,
     "dim_regions": len(REGION_ROWS),
     "dim_schools": 347,
     "dim_modules": len(MODULE_ROWS),
@@ -96,7 +93,6 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
     qualities = tuple((row[0], row[1], row[2], row[0]) for row in QUALITY_SEED_ROWS)
     textbooks = ALL_BOOK_ROWS
     chapters = tuple(CHAPTER_ROWS) + tuple(MIGRATED_CHAPTER_ROWS)
-    knowledge = tuple(KNOWLEDGE_POINT_ROWS) + tuple(MATH_KNOWLEDGE_ROWS)
     schools = tuple((*row, regions.match_region_id(row[4])) for row in SCHOOL_ROWS)
     exam_points = (
         tuple(EXAM_POINT_ROWS)
@@ -187,12 +183,6 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
                 chapters,
             ),
             (
-                "INSERT INTO dim_knowledge_points "
-                "(id, code, name, sort_order, subject_id, parent_id) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                knowledge,
-            ),
-            (
                 "INSERT INTO dim_exam_points "
                 "(id, name, code, sort_order, subject_id, chapter_id, description) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -203,13 +193,6 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
                 "(knowledge_point_id, exam_point_id, sort_order) "
                 "VALUES (?, ?, ?)",
                 tuple(MATH_KNOWLEDGE_EXAM_ROWS) + tuple(PHYSICS_KNOWLEDGE_EXAM_ROWS),
-            ),
-            (
-                "INSERT INTO chapter_knowledge_map "
-                "(chapter_id, knowledge_point_id, sort_order) "
-                "VALUES (?, ?, ?)",
-                tuple(MATH_CHAPTER_KNOWLEDGE_ROWS)
-                + tuple(PHYSICS_CHAPTER_KNOWLEDGE_ROWS),
             ),
             (
                 "INSERT INTO dim_schools "

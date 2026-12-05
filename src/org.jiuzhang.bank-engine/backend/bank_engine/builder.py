@@ -27,6 +27,7 @@ from . import (
     migrate_v18,
     migrate_v19,
     migrate_v20,
+    migrate_v21,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -147,7 +148,7 @@ def _backup_invalid(path: Path) -> Path | None:
 def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
-    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19):
+    if version not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
         migrate_legacy.run(conn, version)
@@ -181,6 +182,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v19.upgrade(conn)
     if version < 20:
         migrate_v20.upgrade(conn)
+    if version < 21:
+        migrate_v21.upgrade(conn)
     return True
 
 
@@ -235,6 +238,11 @@ def build_engine(
         except (sqlite3.Error, EngineBuildError):
             conn.close()
             _backup_invalid(target)
+        except BaseException:
+            # 迁移自己回滚后抛出的中止信号（v21 删数据迁移）：关连接原样上报，
+            # 绝不落到下面的「备份后重建」——那等于把老师的题库清空。
+            conn.close()
+            raise
         else:
             conn.close()
             return BuildReport(str(target), False, counts)

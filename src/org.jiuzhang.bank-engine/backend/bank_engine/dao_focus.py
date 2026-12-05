@@ -12,10 +12,11 @@ import sqlite3
 from dataclasses import dataclass
 
 TREES: tuple[str, ...] = ("sync", "round1", "round2")
+# 中性显示名：字典控制台的三棵考点树页签已下架，接口仍按 tree 键回 label（契约不变）
 TREE_LABELS: dict[str, str] = {
-    "sync": "同步考点",
-    "round1": "一轮考点",
-    "round2": "二轮考点",
+    "sync": "同步树",
+    "round1": "一轮树",
+    "round2": "二轮树",
 }
 MAX_NAME_LENGTH = 120
 DEFAULT_POINT_NAME = "考点一"

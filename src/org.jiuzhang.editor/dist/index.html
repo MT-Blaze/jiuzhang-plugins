@@ -433,8 +433,9 @@
                       placeholder="默认是原文件名，可改"></textarea>
           </div>
 
-          <!-- 第一行：学科、年级、学期（学期按类型出现；月份能推出学期时自动预填，可改）。 -->
-          <div class="ep-row">
+          <!-- 第一行：学科 | 年级 | 学期（学期按类型出现；月份能推出学期时自动预填，可改）。
+               三等分并排：窄面板（207px 内容宽）里也不许折行，三格永远同一行。 -->
+          <div class="ep-row ep-row-thirds">
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">学科</span>
               <input id="epMetaSubject" class="ep-input" type="text" maxlength="40"
@@ -452,20 +453,20 @@
               <span class="ep-hint" id="epSemesterHint" hidden>按月份推算，可改</span>
             </label>
           </div>
-          <!-- 第二行：年份 + 学年（同一行各占一半）、月份（按类型出现）。
-               2026-12-05 用户拍板：学年由年份 + 学期推导（上学期 Y-(Y+1)、下学期 (Y-1)-Y），
-               跟着年份联动；改学年会反推年份，两格永远自洽。 -->
-          <div class="ep-row ep-row-year">
-            <label class="ep-field ep-field-narrow">
-              <span class="ep-label">年份</span>
-              <input id="epMetaYear" class="ep-input" type="text" inputmode="numeric" maxlength="4"
-                     placeholder="2024">
-            </label>
+          <!-- 第二行：学年 | 年份 | 月份（2026-12-05 用户拍板：三格等分并排，学年在最前）。
+               学年由年份 + 学期推导（上学期 Y-(Y+1)、下学期 (Y-1)-Y），跟着年份联动；
+               改学年会反推年份，两格永远自洽。月份仍按类型出现（显隐矩阵在 ui_meta_hist）。 -->
+          <div class="ep-row ep-row-thirds">
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">学年</span>
               <input id="epMetaAcademicYear" class="ep-input" type="text" maxlength="9"
                      inputmode="numeric" autocomplete="off" placeholder="2024-2025"
                      aria-label="学年（由年份与学期推导，可改）">
+            </label>
+            <label class="ep-field ep-field-narrow">
+              <span class="ep-label">年份</span>
+              <input id="epMetaYear" class="ep-input" type="text" inputmode="numeric" maxlength="4"
+                     placeholder="2024">
             </label>
             <label class="ep-field ep-field-narrow" id="epMonthField" hidden>
               <span class="ep-label">月份</span>
@@ -475,7 +476,7 @@
           </div>
           <!-- 第三行：考试层级（字典）、考试类型（搜索选）、轮次（只在模拟考出现）。
                层级选「全国统考」时，第四行的参考地区与考试主体自动收起。 -->
-          <div class="ep-row">
+          <div class="ep-row ep-row-thirds">
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">考试层级<i class="ep-req" aria-hidden="true">*</i></span>
               <input id="epMetaExamLevel" class="ep-input" type="text" maxlength="32"
@@ -507,28 +508,14 @@
               </div>
             </div>
           </div>
-          <!-- 第五行：考试主体（2026-12-05 用户拍板：不再是小分段按钮）。
-               两个等宽大块并排：点哪块即以哪个来源为准，选中态主色描边 + 浅底。
-               选学校：简称（搜字典）/ 全称（自动带出，可改）/ 所在地区（只读回显）三行；
-               选机构：机构名一行（dict_exam_orgs 与历史值，可手打）。
+          <!-- 第五行：考试主体（2026-12-05 用户拍板：机构整个下线，只留学校一所）。
+               没有二选一：这一格就是「一所学校」，搜不到就换一所，绝不并排两套来源。
+               简称（搜字典）/ 全称（选中后自动带出、只读）/ 所在地区（只读回显）三行；
                每个输入框都吃满可用宽度，窄面板（360px）不许挤压。 -->
           <div class="ep-row ep-row-body">
             <div class="ep-field ep-field-body" id="epBodyField">
               <span class="ep-label">考试主体</span>
-              <div class="ep-body-seg" id="epBodySeg" role="radiogroup"
-                   aria-label="考试主体的来源">
-                <button type="button" class="ep-body-opt is-on" id="epBodySegSchool"
-                        role="radio" aria-checked="true">
-                  <span class="ep-body-opt-name">学校</span>
-                  <span class="ep-body-opt-hint">按学校建档，连带所在地区</span>
-                </button>
-                <button type="button" class="ep-body-opt" id="epBodySegOrg"
-                        role="radio" aria-checked="false">
-                  <span class="ep-body-opt-name">机构</span>
-                  <span class="ep-body-opt-hint">联盟 / 教育局 / 教研室</span>
-                </button>
-              </div>
-              <div class="ep-body-pane" id="epBodySchoolPane">
+              <div class="ep-body-pane">
                 <label class="ep-body-line">
                   <span class="ep-body-line-label">学校简称</span>
                   <input id="epMetaBody" class="ep-input" type="text" maxlength="64"
@@ -549,41 +536,12 @@
                           hidden>换一所学校</button>
                 </div>
               </div>
-              <label class="ep-body-line" id="epBodyOrgLine" hidden>
-                <span class="ep-body-line-label">机构名</span>
-                <input id="epMetaBodyOrg" class="ep-input" type="text" maxlength="64"
-                       autocomplete="off" placeholder="T8联盟 / 教育局 / 教研室">
-              </label>
             </div>
           </div>
-          <!-- 第五行：明细学校（军令 #28）：题目里只存 school_id，校名一律回字典查。
-               输入时搜字典；搜不到就先让 AI 补全全称，老师确认后才建档。
-               简称撞车时输入框爆红并原话拦截，一个字都不许敷衍。 -->
-          <div class="ep-schools" id="epMetaSchools" hidden>
-            <div class="ep-school-list" id="epSchoolList" role="list" aria-label="明细学校"></div>
-            <div class="ep-combo">
-              <input id="epSchoolInput" class="ep-input" type="text" maxlength="64"
-                     autocomplete="off" role="combobox" aria-expanded="false"
-                     aria-controls="epSchoolMenu" aria-autocomplete="list"
-                     placeholder="搜简称或全称，回车加入" aria-label="加一所明细学校">
-              <div class="ep-menu" id="epSchoolMenu" role="listbox" aria-label="学校候选" hidden></div>
-            </div>
-            <div class="ep-school-confirm" id="epSchoolConfirm" hidden>
-              <p class="ep-school-confirm-text" id="epSchoolConfirmText"></p>
-              <label class="ep-school-confirm-field">
-                <span>全称</span>
-                <input id="epSchoolFullName" class="ep-input" type="text" maxlength="120"
-                       placeholder="学校规范全称">
-              </label>
-              <div class="ep-school-confirm-actions">
-                <button type="button" class="ep-btn ep-btn-primary" id="epSchoolConfirmOk">确认建档</button>
-                <button type="button" class="ep-btn" id="epSchoolConfirmCancel">取消</button>
-              </div>
-            </div>
-            <p class="ep-error" id="epSchoolError" role="alert" hidden></p>
-          </div>
-            <p class="ep-error" id="epMetaError" role="alert" hidden></p>
-            <p class="ep-hint" id="epMetaNote">改这几个字段，这一批的题立刻同步；学校只存字典 ID，按简称能搜到。</p>
+          <p class="ep-error" id="epMetaError" role="alert" hidden></p>
+          <!-- 明细学校（多选）整块删除（2026-12-05 用户拍板）：考试主体只许一所学校，
+               界面上没有「再加一所」的入口，题目里也只带一个 school_id。 -->
+          <p class="ep-hint" id="epMetaNote">改这几个字段，这一批的题立刻同步；考试主体只存一所学校的字典 ID，按简称或全称都能搜到。</p>
           <!-- 确定：把当前面板所有字段立刻封存到后台，并收起公共层；
                切题保持折叠，不再自动弹开。 -->
           <div class="ep-meta-confirm">

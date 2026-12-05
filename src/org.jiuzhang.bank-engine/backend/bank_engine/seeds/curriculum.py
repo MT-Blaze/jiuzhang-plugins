@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 from .curriculum_standards import CORE_COMPETENCY_ROWS, SUBJECT_THOUGHT_ROWS
-from .knowledge_seed import KNOWLEDGE_POINT_ROWS
 
 # id / code / name
 SUBJECT_ROWS: tuple[tuple[int, str, str], ...] = (
@@ -249,7 +248,8 @@ CURRICULUM_COUNTS: dict[str, int] = {
     "dict_subject_thoughts": len(SUBJECT_THOUGHT_ROWS),
     "dict_solution_methods": len(SOLUTION_METHOD_ROWS),
     "dict_core_competencies": len(CORE_COMPETENCY_ROWS),
-    "dim_knowledge_points": len(KNOWLEDGE_POINT_ROWS),
+    # v21：教材抓来的知识点种子整体作废，这个出口恒为 0（表结构保留）。
+    "dim_knowledge_points": 0,
 }
 
 
@@ -278,15 +278,6 @@ def curriculum_statements() -> list[tuple[str, tuple]]:
             row,
         )
         for row in QUESTION_TYPE_ROWS
-    )
-    statements.extend(
-        (
-            "INSERT INTO dim_knowledge_points "
-            "(id, code, name, sort_order, subject_id, parent_id) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            row,
-        )
-        for row in KNOWLEDGE_POINT_ROWS
     )
     statements.extend(
         (

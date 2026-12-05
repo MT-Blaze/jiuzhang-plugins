@@ -4,17 +4,53 @@
  * 只认宿主给的一份候选：打字才弹悬浮 ul，点中才填值并记住字典 ID；
  * 字典里没有的词，离开输入框时要么清空、要么爆红报错，绝不留一个说不清来路的词。
  * 组件不碰业务，回调都在 create(options) 里交给 ui_std_name。
+ *
+ * 2026-12-05 用户拍板：候选本来就短（层级 7 条、类型 11 条）时，**点一下输入框就把
+ * 全部候选列出来**，不必先打一个字；打字只做过滤。开关是 options.openOnClick，
+ * 只有层级与类型打开——长字典（地区 31 条）仍然靠打字收窄，一次摊满反而难挑。
  */
 (function (global) {
   "use strict";
 
   var SEQ = 0;
   var MAX_MATCHES = 12;
+  // 全列（还没打字）时的上限：层级 7 / 类型 11 都要一条不漏地摊开；
+  // 过滤态仍守 12 条，避免窄栏里滚成一条长龙。
+  var MAX_ALL = 40;
 
   function text(value) { return String(value == null ? "" : value); }
 
   function norm(value) {
     return text(value).toLowerCase().replace(/\s+/g, "");
+  }
+
+  // 纯字母输入才去比拼音：中文 / 数字混着的查询照旧只比名字。
+  // 拼音由后端字典载荷算好（initials / pinyin，学校再多简称两份），前端一个音节都不许现算。
+  var LETTERS = /^[a-z]+$/;
+  var SPELL_KEYS = ["initials", "pinyin", "short_initials", "short_pinyin"];
+
+  /** 候选项上的拼音串：首字母与全拼、全称与简称，四份都收进来一起比。 */
+  function initialsOf(item) {
+    if (!item) return [];
+    var out = [];
+    SPELL_KEYS.forEach(function (key) {
+      var value = String(item[key] == null ? "" : item[key]).toLowerCase();
+      if (value && out.indexOf(value) < 0) out.push(value);
+    });
+    return out;
+  }
+
+  /** 拼音命中分：前缀（含完全相等）3 分、子串 2 分，不命中 0 分。 */
+  function initialsScore(item, needle) {
+    if (!LETTERS.test(needle)) return 0;
+    var variants = initialsOf(item);
+    var best = 0;
+    for (var i = 0; i < variants.length; i += 1) {
+      var value = variants[i];
+      if (value.indexOf(needle) === 0) return 3;
+      if (value.indexOf(needle) >= 0) best = Math.max(best, 2);
+    }
+    return best;
   }
 
   function create(options) {
@@ -24,6 +60,10 @@
     var allowFree = Boolean(options.allowFreeText);
     // 考试主体同时吃历史值与学校远程结果：两边同名的，学校那条优先（才认得出学校）。
     var preferRemote = Boolean(options.preferRemote);
+    // 点一下就全列（层级 / 类型这种短字典）；没打字的过滤态交给它。
+    var openOnClick = Boolean(options.openOnClick);
+    // 列表底部那一行「新建「XXX」」：只有允许手填新值的字段（考试类型）才要它。
+    var allowCreate = Boolean(options.allowCreate);
     var seq = ++SEQ;
     // 锁住的输入框（例如还没选省时的「市」）：不接受输入、不弹候选，值一律清空。
     var locked = Boolean(options.locked);
@@ -63,16 +103,22 @@
 
     function position() {
       var rect = input.getBoundingClientRect();
-      var height = Math.min(224, window.innerHeight - 16);
-      var below = window.innerHeight - rect.bottom;
-      var top = below >= 160 ? rect.bottom + 4 : Math.max(8, rect.top - Math.min(height, 220) - 4);
+      var margin = 8;
+      var spaceBelow = Math.max(0, window.innerHeight - rect.bottom - margin);
+      var spaceAbove = Math.max(0, rect.top - margin);
+      var below = spaceBelow >= spaceAbove;
+      // 菜单高度上限跟着可用空间走：7 条层级 / 11 条类型要能**整块**看见，
+      // 而不是被写死的 224px 拦腰截断（「点开只看见六条」就是这么来的）。
+      var room = Math.max(160, below ? spaceBelow : spaceAbove);
+      var height = Math.min(room, 420);
+      menu.style.maxHeight = Math.round(height) + "px";
+      var top = below ? rect.bottom + 4 : Math.max(margin, rect.top - height - 4);
       menu.style.left = Math.round(rect.left) + "px";
       menu.style.top = Math.round(top) + "px";
       menu.style.width = Math.round(Math.max(rect.width, 168)) + "px";
     }
 
     function show() {
-      if (!query) { close(); return; }
       open = true;
       menu.hidden = false;
       input.setAttribute("aria-expanded", "true");
@@ -97,9 +143,12 @@
     function scoreOf(item, needle) {
       var name = norm(item.name);
       if (!name) return 0;
+      // 中文子串是老师最肯定的输法：名字档永远压过拼音档。
       if (name === needle) return 4;
       if (name.indexOf(needle) === 0) return 3;
       if (name.indexOf(needle) >= 0) return 2;
+      var letters = initialsScore(item, needle);
+      if (letters) return letters;
       var aliases = Array.isArray(item.aliases) ? item.aliases : [];
       for (var i = 0; i < aliases.length; i += 1) {
         var alias = norm(aliases[i]);
@@ -122,6 +171,13 @@
       return null;
     }
 
+    /** 打了字但字典里没有这一项时，列表底部留一条「新建「XXX」」供老师拍板。 */
+    function createItem(needle) {
+      if (!allowCreate || !needle || !query) return null;
+      if (findExact(query)) return null;
+      return { id: "", name: query, hint: "新建", create: true };
+    }
+
     function mergeInto(target, source) {
       if (!Array.isArray(source)) return;
       source.forEach(function (item) {
@@ -131,9 +187,11 @@
 
     function render() {
       var needle = norm(query);
-      if (!needle) { close(); return; }
+      // 没打字又不许全列的字段：一个候选都不摊开（长字典靠打字收窄）。
+      if (!needle && !openOnClick) { close(); return; }
       var scored = [];
       allItems().forEach(function (item) {
+        if (!needle) { scored.push({ item: item, score: 0 }); return; }
         var score = scoreOf(item, needle);
         if (score > 0) scored.push({ item: item, score: score });
       });
@@ -144,8 +202,18 @@
         }
         return a.item.name.localeCompare(b.item.name, "zh");
       });
-      matches = scored.slice(0, MAX_MATCHES).map(function (row) { return row.item; });
+      // 全列时不截断（层级 7 / 类型 11 一条不漏），过滤态仍守 12 条。
+      matches = scored.slice(0, needle ? MAX_MATCHES : MAX_ALL)
+        .map(function (row) { return row.item; });
+      var create = createItem(needle);
+      if (create) matches.push(create);
+      // 打开时把「当前值」那一行顶成高亮：老师一眼看得出现在挂在哪一档。
       active = matches.length ? 0 : -1;
+      var current = findExact(input.value);
+      if (current) {
+        var at = matches.indexOf(current);
+        if (at >= 0) active = at;
+      }
       menu.textContent = "";
       if (!matches.length) {
         var empty = document.createElement("li");
@@ -222,10 +290,12 @@
 
     function pick(item) {
       input.value = text(item.name);
-      bound = item;
+      // 「新建」那一行只把老师打的字定下来：字典里没有主键，bound 留空走手填那条路。
+      bound = item.create ? null : item;
       clearInvalid();
-      close();
+      // 先还焦点再收菜单：反过来的话 focus 监听会当场把列表又摊开一次。
       input.focus();
+      close();
       if (typeof options.onPick === "function") options.onPick(item);
       if (typeof options.onAccept === "function") options.onAccept(item, text(item.name));
       notify();
@@ -313,6 +383,17 @@
       }
     });
 
+    /** 点一下（或聚焦）就把候选全摊开，当前值那行高亮；不拿框里的旧值当过滤词。 */
+    function openWholeList() {
+      if (locked || !openOnClick) return;
+      if (open) { position(); return; }
+      query = "";
+      render();
+    }
+
+    input.addEventListener("focus", openWholeList);
+    input.addEventListener("click", openWholeList);
+
     input.addEventListener("blur", function () {
       window.setTimeout(function () {
         close();
@@ -383,12 +464,19 @@
         return { id: textOf(row), name: textOf(row), hint: hint || "" };
       }
       if (!row || !textOf(row.name)) return null;
-      return {
+      var item = {
         id: row.id == null ? textOf(row.name) : row.id,
         name: textOf(row.name),
         hint: hint || "",
         kind: kind || ""
       };
+      // 字典行自带的拼音原样带进候选项：有了它，「xxtk」与「xuexiaotongkao」
+      // 才都搜得到「学校统考」。
+      SPELL_KEYS.forEach(function (key) {
+        var value = textOf(row[key]).toLowerCase();
+        if (value) item[key] = value;
+      });
+      return item;
     }).filter(Boolean);
   }
 
@@ -412,6 +500,7 @@
   }
 
   global.JzoEditorMetaCombo = { create: create };
+  global.JzoEditorMetaCombo.initialsOf = initialsOf;
   global.JzoEditorMetaCombo.rowsToItems = rowsToItems;
   global.JzoEditorMetaCombo.namesOf = namesOf;
   global.JzoEditorMetaCombo.uniqueNames = uniqueNames;

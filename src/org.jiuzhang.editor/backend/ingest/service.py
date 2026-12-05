@@ -121,7 +121,7 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
     picked_recognize = recognize_router.normalize_engine(recognize_engine)
 
     ignored: list[str] = []
-    loaded: list[tuple[str, bytes, Any]] = []
+    loaded: list[tuple[str, bytes, Any, Any]] = []
 
     # 先把整包验一遍再落批次：后面的文件不合格时，前面的批次不该已经建出来。
     for entry in files:
@@ -137,7 +137,7 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
             raise IngestError(f"{name}：文件太大（上限 32 MiB）")
         if not data:
             raise IngestError(f"{name}：文件是空的")
-        loaded.append((name, data, entry.get("meta")))
+        loaded.append((name, data, entry.get("meta"), _file_time_of(entry)))
 
     if not loaded:
         return {"batch_id": "", "batch_ids": [], "batches": [], "saved_ids": [],
@@ -148,8 +148,8 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
     kinds: list[str] = []
     saved_ids: list[str] = []
     job_groups: list[dict[str, Any]] = []
-    for name, data, meta in loaded:
-        one = _stage_one_batch(name, data, meta)
+    for name, data, meta, file_time in loaded:
+        one = _stage_one_batch(name, data, meta, file_time)
         one_jobs = one.pop("jobs", [])
         if one_jobs:
             job_groups.append({"batch_id": one["batch_id"], "jobs": one_jobs,
@@ -176,12 +176,27 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
     }
 
 
+def _file_time_of(entry: Any) -> Any:
+    """宿主上传时带的源文件时间（``file_mtime``，毫秒时间戳）：认得出就原样往上传。
+
+    认不出 / 没带 / 不是正数一律回 ``None`——预填那边拿不到就留空，
+    绝不用「当前时间」瞎填一个月份。
+    """
+    if not isinstance(entry, dict):
+        return None
+    value = entry.get("file_mtime")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if value > 0 else None
+
+
 def _is_scan_source(name: str) -> bool:
     """这份文件是不是按「原卷大图」走：PDF 一律是（坐标由 page_render 附上）。"""
     return classify(name) == "pdf"
 
 
-def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]:
+def _stage_one_batch(name: str, data: bytes, meta: Any = None,
+                     file_time: Any = None) -> dict[str, Any]:
     """一份文件立一个批次。
 
     Word / 文本类先放一条「正在解析」的占位题，识别完就地替换；
@@ -193,7 +208,8 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]
     backup = wire.dumps([service.store_source_backup(name, data)], ensure_ascii=False, separators=(",", ":"))
     scan_only = _is_scan_source(name)
     if scan_only:
-        result = service.create_batch(source_backup=backup, source_name=name, scan=True)
+        result = service.create_batch(source_backup=backup, source_name=name, scan=True,
+                                     file_time=file_time)
         warnings = [f"{name}：已按原卷大图导入。页面图渲染完成后，"
                     "识别出的每道题会自动裁好并排进待审池，左侧绿框可拖拽微调。"]
     else:
@@ -202,6 +218,7 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]
             source_backup=backup,
             source_name=name,
             origin="ingest",
+            file_time=file_time,
         )
         warnings = []
     if isinstance(meta, dict) and meta:  # 打回重入（卡§2）：元数据原样落批，后切的题经 save_draft 继承
@@ -211,7 +228,8 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]
     from ..pending.meta import autofill_store
 
     try:
-        prefill = autofill_store.prefill_batch(result.get("batch_id"), name)
+        prefill = autofill_store.prefill_batch(result.get("batch_id"), name,
+                                              file_time=file_time)
     except Exception:  # noqa: BLE001 - 预填失败不许拦住解析
         prefill = {"applied": False, "reason": "error"}
     result["meta_autofill"] = prefill

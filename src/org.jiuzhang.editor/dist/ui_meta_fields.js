@@ -4,8 +4,9 @@
  * 军令：候选框一律不带原生下拉箭头；打字才弹悬浮列表，点中才绑定字典 ID。
  * 卷名与批次同步在 ui_std_name.js；地区级联在 ui_meta_region.js；这里只管「字段值怎么来、怎么填」。
  *
- * 2026-12-04 用户拍板：参考地区改成省 → 市两级；考试主体改成「学校 / 机构」二段
- * （选学校时把学校 ID 与学校全称一并交给上层）；考试层级只认 7 条字典行，不许自由填。
+ * 2026-12-04 用户拍板：参考地区改成省 → 市两级；考试层级只认 7 条字典行，不许自由填。
+ * 2026-12-05 用户拍板：**机构整个下线**——考试主体只有「一所学校」，没有二选一，
+ * 也不再有 dict_exam_orgs 那一套；状态只此一份，回执重绘不会把来源改回去。
  */
 (function (global) {
   "use strict";
@@ -32,30 +33,20 @@
     var uniqueNames = MetaCombo ? MetaCombo.uniqueNames : function () { return []; };
     var combos = {};
     var cascade = null;
-    var bodyMode = "school";  // school = 学校字典 / org = dict_exam_orgs 与历史值
+    // 考试主体只有一个来源：一所学校。机构（dict_exam_orgs）2026-12-05 整块下线，
+    // 这里**不再有 bodyMode 这类两处维护的状态**——那正是「点机构闪一下又跳回学校」的根：
+    // 一次点击改了 state，下一次回执重绘 syncBodyFromMeta 又把来源重置回 school。
     var bodySchool = null;
     // 新节点就地取：ui_dom 的依赖表不在本次可写范围，别的模块一行都不用动。
     var cityInput = document.getElementById("epMetaRegionCity");
-    var orgInput = document.getElementById("epMetaBodyOrg");
-    var segSchoolEl = document.getElementById("epBodySegSchool");
-    var segOrgEl = document.getElementById("epBodySegOrg");
     var errorEl = document.getElementById("epMetaError");
-    // 2026-12-05：考试主体改成两个大格，学校那一侧多出「全称」与「所在地区」两行；
-    // 年份那一行多出「学年」（由年份 + 学期推导，可改）。节点也都就地取。
-    var bodyFullInput = document.getElementById("epMetaBodyFull");
-    var bodySchoolPane = document.getElementById("epBodySchoolPane");
-    var bodyOrgLine = document.getElementById("epBodyOrgLine");
-    var bodyRegionEl = document.getElementById("epMetaBodyRegion");
-    var bodyRegionTextEl = document.getElementById("epMetaBodyRegionText");
+    // 学年那一格（由年份 + 学期推导，可改）就地取。
     var academicYearInput = document.getElementById("epMetaAcademicYear");
 
     function text(value) { return String(value == null ? "" : value).trim(); }
 
     function valueOf(name) {
-      if (name === "body") {
-        var active = bodyMode === "org" ? combos.body_org : combos.body;
-        return active ? active.getValue() : "";
-      }
+      if (name === "body") return combos.body ? combos.body.getValue() : "";
       // 参考地区对外只有一个值：选了市就是市（更细），只选到省就是省。
       if (name === "region") {
         var city = combos.region_city ? combos.region_city.getValue() : "";
@@ -93,23 +84,25 @@
     }
 
     function examItems() {
+      // 拼音只在字典行上有（历史值没有字典行，也就没有拼音）：按当前字典现建
+      // 「名字 → 拼音」对照，绝不在前端写死一份拼音表。
+      var spells = {};
+      dictRows("exam_types").forEach(function (row) {
+        var name = text(row && row.name);
+        if (!name) return;
+        spells[name] = {
+          initials: text(row && row.initials).toLowerCase(),
+          pinyin: text(row && row.pinyin).toLowerCase()
+        };
+      });
       return uniqueNames([namesOf(panel.engineMeta && panel.engineMeta.exam_types),
         panel.history && panel.history.exam_type]).map(function (name) {
-        return { id: name, name: name, aliases: EXAM_ALIASES[name] || [] };
+        var item = { id: name, name: name, aliases: EXAM_ALIASES[name] || [] };
+        var spell = spells[name];
+        if (spell && spell.initials) item.initials = spell.initials;
+        if (spell && spell.pinyin) item.pinyin = spell.pinyin;
+        return item;
       });
-    }
-
-    /** 机构候选：字典行带整数 ID，历史值只作名字联想（没有 ID 就不带 ID）。 */
-    function orgItems() {
-      var items = itemsFromRows(dictRows("exam_orgs"), "机构");
-      var seen = {};
-      items.forEach(function (item) { seen[item.name] = true; });
-      namesOf(panel.history && panel.history.body).forEach(function (name) {
-        if (seen[name]) return;
-        seen[name] = true;
-        items.push({ id: name, name: name, hint: "用过的机构" });
-      });
-      return items;
     }
 
     /** 字典是活的：引擎、历史、本批学校任何一处变了，所有候选框跟着换。 */
@@ -131,7 +124,6 @@
       }
       if (combos.exam_type) combos.exam_type.setItems(examItems());
       if (combos.body) combos.body.setItems(schoolItems());
-      if (combos.body_org) combos.body_org.setItems(orgItems());
       if (cascade) {
         if (combos.region) combos.region.setItems(cascade.provinceItems());
         cascade.sync();
@@ -168,18 +160,16 @@
     }
 
 
-    // ---------- 考试主体：学校 / 机构 二段 ----------
+    // ---------- 考试主体：只有一所学校 ----------
 
-    // 学校那一侧（全称 / 地区回显 / 按名字认学校）在 ui_meta_school.js：
-    // 这里只把「怎么读值、怎么写值、什么时候算源换了」交给它。
+    // 学校那一格（全称 / 地区回显 / 按名字认学校）在 ui_meta_school.js：
+    // 这里只把「怎么读值、怎么写值」交给它；来源没有第二档，也就没有模式可切。
     var school = window.JzoEditorMetaSchool ? window.JzoEditorMetaSchool.create({
       dom: dom,
       hostCall: hostCall,
       panel: panel,
       valueOf: valueOf,
       setValue: setValue,
-      setMode: setBodyMode,
-      getMode: function () { return bodyMode; },
       setSchool: function (record) { bodySchool = record || null; },
       // 选中学校后地区级联往上填：市级 → 自动带出父省，与文件名预填同一条路。
       setRegion: function (name) { if (cascade) cascade.setByName(name); },
@@ -244,35 +234,12 @@
     function onExamTypeAccept(item, typed) {
       if (parseFields) parseFields.onExamTypeAccept(item, typed);
     }
-    // 模块缺席（文件没引到）时一律退化成空动作：面板别因为一个可选模块白屏。
-    function setBodyMode(mode, options) {
-      bodyMode = mode === "org" ? "org" : "school";
-      var settings = options || {};
-      if (segSchoolEl) {
-        segSchoolEl.classList.toggle("is-on", bodyMode === "school");
-        segSchoolEl.setAttribute("aria-checked", bodyMode === "school" ? "true" : "false");
-      }
-      if (segOrgEl) {
-        segOrgEl.classList.toggle("is-on", bodyMode === "org");
-        segOrgEl.setAttribute("aria-checked", bodyMode === "org" ? "true" : "false");
-      }
-      // 两块大格各带一块面板：学校那侧三行（简称 / 全称 / 地区），机构那侧一行。
-      if (bodySchoolPane) bodySchoolPane.hidden = bodyMode !== "school";
-      if (bodyOrgLine) bodyOrgLine.hidden = bodyMode !== "org";
-      if (dom.panelMetaBodyEl) dom.panelMetaBodyEl.hidden = bodyMode !== "school";
-      if (orgInput) orgInput.hidden = bodyMode !== "org";
-      if (!settings.silent) {
-        // 换来源就清掉另一边：留着会拼出两截主体。
-        if (bodyMode === "org") {
-          if (combos.body) combos.body.clear();
-          bodySchool = null;
-        } else if (combos.body_org) {
-          combos.body_org.clear();
-        }
-        if (school) school.renderRegion();
-        if (typeof deps.onChange === "function") deps.onChange();
-      }
-    }
+    /**
+     * 换来源这件事已经不存在了（机构下线）：保留这个名字只为兼容 ui_meta_parse.js
+     * 里那两处历史调用（文件名解析把 data.body 当机构填）。现在它是**空动作**——
+     * 没有模式可切，也就没有「刚点完又被回执改回去」的余地。
+     */
+    function setBodyMode() {}
 
     function syncFromMeta(meta) {
       setValue("subject", text(meta.subject) || dictName("subjects", meta.subject_id),
@@ -286,47 +253,33 @@
       syncBodyFromMeta(meta);
     }
     function syncBodyFromMeta(meta) {
-      var body = text(meta.body);
-      var orgName = text(meta.exam_org_name);
-      // 名称不落库：只有 school_ids 时，用回执的学校明细把主体摆回去。
+      // 回执只带 ID：名字一律回 school_details 现查。考试主体只认一所学校，
+      // 这里也不再读 exam_org_id / exam_org_name——机构下线后这两个键根本不存在。
       var primary = text(meta.school_id) || text((meta.school_ids || [])[0]);
-      (Array.isArray(meta.school_details) ? meta.school_details : []).forEach(function (row) {
-        if (!body && primary && text(row && row.id) === primary) {
-          body = text(row.short_name || row.full_name);
-          orgName = orgName || text(row.full_name || body);
-        }
+      var details = Array.isArray(meta.school_details) ? meta.school_details : [];
+      var row = null;
+      details.forEach(function (item) {
+        if (!row && primary && text(item && item.id) === primary) row = item;
       });
-      var known = null;
-      (panel.schools || []).forEach(function (school) {
-        if (!body) return;
-        if (text(school.short_name) === body || text(school.full_name) === body) known = school;
-      });
-      if (known) {
-        bodySchool = {
-          id: text(known.id),
-          full_name: text(known.full_name || known.short_name),
-          short_name: text(known.short_name || known.full_name)
-        };
-        setBodyMode("school", { silent: true });
-        if (school) school.setFromMeta(bodySchool);
-        if (school) school.renderRegion();
-        return;
+      if (!row) {
+        var body = text(meta.body);
+        (panel.schools || []).forEach(function (item) {
+          if (row || !body) return;
+          if (text(item.short_name) === body || text(item.full_name) === body) row = item;
+        });
       }
-      if (!body) {
+      if (!row) {
         bodySchool = null;
-        setBodyMode(text(meta.exam_org_id) ? "org" : "school", { silent: true });
-        setValue("body", "");
-        if (combos.body_org) setValue("body_org", "");
         if (school) school.clear();
         if (school) school.renderRegion();
         return;
       }
-      // 不是学校就是机构（联盟 / 教育局）：老草稿的「三省六校」也走这里。
-      bodySchool = null;
-      setBodyMode("org", { silent: true });
-      setValue("body", "");
-      setValue("body_org", orgName || body);
-      if (school) school.clear();
+      bodySchool = {
+        id: text(row.id),
+        full_name: text(row.full_name || row.short_name),
+        short_name: text(row.short_name || row.full_name)
+      };
+      if (school) school.setFromMeta(bodySchool);
       if (school) school.renderRegion();
     }
 
@@ -339,6 +292,9 @@
         strict: settings.strict !== false,
         allowFreeText: Boolean(settings.allowFreeText),
         preferRemote: Boolean(settings.preferRemote),
+        // 短字典点一下就全列；只有允许手填新值的字段才多一行「新建」。
+        openOnClick: Boolean(settings.openOnClick),
+        allowCreate: Boolean(settings.allowCreate),
         emptyText: settings.emptyText,
         // 只有「主体·学校」连学校字典：否则市候选里会混进同名的学校行。
         remote: settings.remote || (settings.preferRemote
@@ -351,33 +307,25 @@
       return instance;
     }
 
-    function bindBodySegment() {
-      if (segSchoolEl) {
-        segSchoolEl.addEventListener("click", function () {
-          setBodyMode("school");
-        });
-      }
-      if (segOrgEl) {
-        segOrgEl.addEventListener("click", function () {
-          setBodyMode("org");
-        });
-      }
-    }
-
     function bindFields() {
       makeCombo("subject", dom.panelMetaSubjectEl, {});
       makeCombo("grade", dom.panelMetaGradeEl, {});
       makeCombo("semester", dom.panelMetaSemesterEl, {});
       // 层级必填且只认 7 条字典行：strict + 不许手填。
+      // 2026-12-05 用户拍板：点一下就把 7 条全摊开（openOnClick），打字只做过滤。
       makeCombo("exam_level", dom.panelMetaExamLevelEl, {
         strict: true,
         allowFreeText: false,
+        openOnClick: true,
         emptyText: "层级只能从字典里选"
       });
       // 类型允许手填：后端会归一去重建档，前端不许在失焦时把字清掉。
+      // 点击即全列 11 条，列表底部留一行「新建「XXX」」给新题型。
       makeCombo("exam_type", dom.panelMetaExamTypeEl, {
         strict: false,
         allowFreeText: true,
+        openOnClick: true,
+        allowCreate: true,
         onAccept: onExamTypeAccept
       });
       // 参考地区：省允许手填（老草稿的「黑吉辽」要留得住），市严格走 level2。
@@ -402,7 +350,7 @@
       }
       // 主体·学校：两个输入框（全称 / 简称）都能搜，候选、键盘与只读回显都在
       // ui_meta_school.js；这里只把这一格注册进 combos，字段读写的口径一条不变。
-      // 主体·机构：dict_exam_orgs 与历史值，允许手打新机构。
+      // 机构那一格（dict_exam_orgs + 手打新机构）已整块删除：主体只许一所学校。
       if (school) {
         combos.body = school.combo();
       } else {
@@ -413,12 +361,6 @@
           emptyText: "学校字典里没有这一所"
         });
       }
-      makeCombo("body_org", orgInput, {
-        strict: false,
-        allowFreeText: true,
-        emptyText: "没有这个机构，确认后按手填主体记住"
-      });
-      bindBodySegment();
       // 全称的输入监听整段撤掉：选中后它是只读展示，打字只用于搜学校（由
       // ui_meta_school 接管）。从前每敲一个字就 onChange → 整批 set_meta → 回执重绘，
       // 就是「打一个字闪一下」的根因。
@@ -465,23 +407,12 @@
         exam_type_id: idOf("exam_type") || "",
         subject_id: idOf("subject") || "",
         grade_id: idOf("grade") || "",
-        school_id: bodyMode === "school" && bodySchool ? text(bodySchool.id) : "",
-        exam_org_id: bodyMode === "org" ? (idOf("body_org") || "") : ""
+        // 考试主体只有一个：选中那一所学校的字典号。没选中就是空串。
+        // exam_org_id 不再出现——机构下线，后端也不再收这一格。
+        school_id: bodySchool ? text(bodySchool.id) : ""
       };
     }
 
-    /** 题库落 dict_exam_orgs 的规范名：选了学校就是学校全称，机构就是机构名。 */
-    function orgName() {
-      if (bodyMode === "org") return combos.body_org ? combos.body_org.getValue() : "";
-      // 全称那一行是老师可改的：改了就以它为准（它就是考试主体的规范名）。
-      var full = bodyFullInput ? text(bodyFullInput.value) : "";
-      if (full) return full;
-      if (bodySchool) {
-        // 手打命中字典时 bodySchool 可能只有简称：全称优先，没有就用界面上的字。
-        return text(bodySchool.full_name || bodySchool.short_name || valueOf("body"));
-      }
-      return valueOf("body");
-    }
 
     // ---------- 保存前拦截 ----------
 
@@ -515,12 +446,10 @@
       getIds: metaIds,
       getValue: valueOf,
       normalizeExamType: normalizeExamType,
-      orgName: orgName,
       parseSourceName: function (raw) { return parseFields ? parseFields.parseSourceName(raw) : {}; },
       refresh: refresh,
       renderBodyRegion: function () { if (school) school.renderRegion(); },
       syncAcademicYear: function () { if (year) year.sync(); },
-      setBodyMode: setBodyMode,
       setValue: setValue,
       syncFromMeta: syncFromMeta,
     };

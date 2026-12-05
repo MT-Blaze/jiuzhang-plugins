@@ -26,7 +26,6 @@ from ..db import (
     GROUP_ITEM_SEP,
     GROUP_SEP,
     META_NAME_LIMIT,
-    META_SCHOOL_LIMIT,
     PendingError,
     connect,
 )
@@ -89,23 +88,27 @@ def clean_text(value: Any, limit: int) -> str:
 
 
 def _school_ids_from_payload(payload: dict[str, Any]) -> list[str]:
-    """明细学校一律落字典 ID；老客户端送校名时按名字找档（找不到就建档）。
+    """考试主体只许**一所**学校：最多收一个字典 ID。
 
-    录题端把「考试主体」选成学校时会带 ``school_id``（字典 ID）：主体学校同时是这一批的
-    明细学校，这里一并收进名单——题库写库时它要落 ``exam_school_map``。
+    2026-12-05 用户拍板：多校明细下线（界面上没有「再加一所」的入口），所以这里
+    只认 ``school_id``（老师选中的那一所）——没带才退回 ``school_ids`` 的第一条；
+    老客户端送校名时按名字找档（找不到就建档），同样只取第一个。
+    题库写库时它落 ``exam_school_map``，一个主体对应一行。
     """
     from . import dictionary
 
     ids: list[str] = []
-    raw_ids = payload.get("school_ids")
-    if isinstance(raw_ids, list):
-        for item in raw_ids:
-            school_id = clean_text(item, 40)
-            if school_id and school_id not in ids:
-                ids.append(school_id)
     primary = clean_text(payload.get("school_id"), 40)
-    if primary and dictionary.SCHOOL_ID_RE.match(primary) and primary not in ids:
+    if primary and dictionary.SCHOOL_ID_RE.match(primary):
         ids.append(primary)
+    if not ids:
+        raw_ids = payload.get("school_ids")
+        if isinstance(raw_ids, list):
+            for item in raw_ids:
+                school_id = clean_text(item, 40)
+                if school_id and school_id not in ids:
+                    ids.append(school_id)
+                    break  # 单校约束：后面的一律不收
     if not ids:
         raw_names = payload.get("schools")
         if isinstance(raw_names, list):
@@ -119,14 +122,34 @@ def _school_ids_from_payload(payload: dict[str, Any]) -> list[str]:
                     raise PendingError(str(exc)) from exc
                 if record["id"] not in ids:
                     ids.append(record["id"])
-    if len(ids) > META_SCHOOL_LIMIT:
-        raise PendingError(f"明细学校最多 {META_SCHOOL_LIMIT} 所")
+                break  # 单校约束：只认第一所
     if ids:
         try:
             dictionary.get_schools(ids)
         except dictionary.MetaDictError as exc:
             raise PendingError(str(exc)) from exc
     return ids
+
+
+def _school_full_name(school_ids: list[str]) -> str:
+    """按字典 ID 现查学校全称：题库落 ``dict_exam_orgs`` 时认这一个规范名。
+
+    2026-12-05 起 ``exam_org_name`` **不再由客户端送**（机构下线，那一格没有手填的来源）；
+    规范名一律由后端按 ``school_id`` 反查，客户端说什么都不作数。
+    """
+    if not school_ids:
+        return ""
+    from . import dictionary
+
+    try:
+        rows = dictionary.get_schools(school_ids, strict=False)
+    except dictionary.MetaDictError:
+        return ""
+    for row in rows:
+        name = clean_text(row.get("full_name"), 120)
+        if name:
+            return name
+    return ""
 
 
 def normalize_batch_meta(payload: Any, previous: Any = None) -> dict[str, Any]:
@@ -185,7 +208,11 @@ def normalize_batch_meta(payload: Any, previous: Any = None) -> dict[str, Any]:
     if semester and semester not in ("上学期", "下学期"):
         raise PendingError("学期只能是上学期或下学期")
 
-    school_id = clean_text(merged.get("school_id"), 40)
+    # 机构下线（2026-12-05）：这两个键一律不从客户端收——旧客户端送来也当场丢掉。
+    merged.pop("exam_org_id", None)
+    merged.pop("exam_org_name", None)
+    school_ids = _school_ids_from_payload(merged)
+    school_id = school_ids[0] if school_ids else clean_text(merged.get("school_id"), 40)
     if school_id and not dictionary.SCHOOL_ID_RE.match(school_id):
         raise PendingError("学校编号不合法：请从学校候选里选")
     meta = {
@@ -205,13 +232,18 @@ def normalize_batch_meta(payload: Any, previous: Any = None) -> dict[str, Any]:
         "academic_year": academic_year_of(
             year, semester if semester_applies(merged.get("exam_type")) else ""),
         "subject": clean_text(merged.get("subject"), 64),
-        "school_ids": _school_ids_from_payload(merged),
+        "school_ids": school_ids,
         # 字典主键：带了就存下来，写库时优先按它落外键；没带（老草稿）留 None。
         "school_id": school_id,
-        # 考试主体的银行侧规范名：选了学校时是学校全称，选机构时就是机构名。
-        "exam_org_name": clean_text(merged.get("exam_org_name"), 120),
+        # 考试主体的题库侧规范名：**只由后端按 school_id 现查全称**，客户端说什么都不作数。
+        "exam_org_name": _school_full_name(school_ids),
     }
     for field in META_ID_FIELDS:
+        if field == "exam_org_id":
+            # 机构下线：这一格恒为空，客户端送来的值在上面已经丢掉。
+            # 键名保留只为与宿主中继的 META_ID_KEYS 逐枚对齐（tests/test_relay_meta_whitelist）。
+            meta[field] = None
+            continue
         meta[field] = meta_id(merged.get(field), META_ID_LABELS[field])
 
     # 卷名：display_name 是正式名；source_name 是原文件名底档。

@@ -1,79 +1,19 @@
-/* 考试主体：两个等宽大格（2026-12-05 用户拍板，替代小分段按钮）。
+/* 考试主体：只有一所学校（2026-12-05 用户拍板，机构整个下线）。
  *
  * 从 panel_meta.css 拆出来的同目录兄弟样式（550 行红线）：那一份管「卷名 / 字段 / 候选」，
  * 这一份只管「考试主体怎么选、学校那三行怎么排」。
  *
- * 一格一件事：点哪块即以哪个来源为准；选中态主色描边 + 浅底 + 字加粗三条一起上，
- * 颜色不是唯一信号（aria-checked 与 .is-on 同步，键盘与读屏都跟得上）。
+ * 这里**没有**「学校 / 机构」二段控件：来源只有一档，也就不需要选中态与 aria-checked。
+ * 2026-12-05 之前那份二段控件的样式（.ep-body-seg / .ep-body-opt*）整块删除。
  */
-/* ---------- 考试主体：两个等宽大格（2026-12-05 用户拍板，替代小分段按钮） ----------
-   一格一件事：点哪块即以哪个来源为准；选中态主色描边 + 浅底，不靠颜色单独表意
-   （aria-checked 与 .is-on 同步，屏幕阅读器读得出来）。 */
 .ep-row-body {
   margin-top: 2px;
 }
 
-/* 主体那一格独占一行：两个大格要的是横向空间，挤在窄列里就退回小按钮的样子了。 */
+/* 主体那一格独占一行：三行（简称 / 全称 / 地区）要的是横向空间。 */
 .ep-row .ep-field.ep-field-body {
   flex: 1 1 100%;
   min-width: 0;
-}
-
-.ep-body-seg {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-  margin: 2px 0 4px;
-}
-
-.ep-body-opt {
-  flex: 1 1 50%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  min-height: 44px;
-  padding: 8px 10px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--ink-soft);
-  text-align: left;
-  background: var(--card, #fff);
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.ep-body-opt:hover {
-  border-color: var(--accent);
-}
-
-/* 选中态：主色描边 + 浅底 + 字加粗；三条一起上，颜色不是唯一信号。 */
-.ep-body-opt.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--ink);
-}
-
-.ep-body-opt.is-on .ep-body-opt-name {
-  font-weight: 700;
-}
-
-.ep-body-opt-name {
-  font-size: 13px;
-  color: var(--ink);
-}
-
-/* 说明词只在够宽时才显示：360px 下面板只有三百来像素，两行小字会把大格撑破。 */
-.ep-body-opt-hint {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: 10.5px;
-  line-height: 1.3;
-  color: var(--ink-soft);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ep-body-pane {
@@ -211,15 +151,9 @@
   justify-content: flex-end;
 }
 
-/* 窄面板（360px 上下）：两块照旧并排，说明词收起，只留「学校 / 机构」两字。 */
+/* 窄面板（360px 上下）：标签小一号，输入框照旧吃满整行宽度。 */
 @media (max-width: 400px) {
-  .ep-body-opt-hint {
-    display: none;
-  }
-
-  .ep-body-opt {
-    min-height: 40px;
-    padding: 6px 8px;
-    align-items: center;
+  .ep-body-line-label {
+    font-size: 11px;
   }
 }

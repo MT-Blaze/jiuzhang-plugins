@@ -67,18 +67,15 @@ CATEGORIES: list[dict[str, Any]] = [
     {
         "key": "teaching",
         "title": "教研属性字典",
-        "desc": "教研核心：模块—知识点—考点是主线，教材章节只在「教材对照」里看；思想方法与核心素养平铺维护。",
+        "desc": "教研核心：模块—知识点是主线，教材章节只在「教材对照」里看；思想方法与核心素养平铺维护。",
         "stage": 3,
         "items": _TEACHING,
         "subs": [
-            {"key": "knowledge-modules", "label": "知识点与考点", "mode": "module-linkage"},
+            {"key": "knowledge-modules", "label": "知识点", "mode": "module-linkage"},
             {"key": "knowledge-linkage", "label": "教材对照", "mode": "linkage"},
             {"key": "dict_subject_thoughts", "label": "学科思想", "table": "dict_subject_thoughts"},
             {"key": "dict_solution_methods", "label": "解题方法", "table": "dict_solution_methods"},
             {"key": "dict_core_competencies", "label": "核心素养", "table": "dict_core_competencies"},
-            {"key": "focus-sync", "label": "同步考点", "mode": "focus-tree", "tree": "sync"},
-            {"key": "focus-round1", "label": "一轮考点", "mode": "focus-tree", "tree": "round1"},
-            {"key": "focus-round2", "label": "二轮考点", "mode": "focus-tree", "tree": "round2"},
         ],
     },
 ]

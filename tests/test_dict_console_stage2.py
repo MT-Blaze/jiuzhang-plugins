@@ -494,7 +494,8 @@ class ConsoleServiceTest(unittest.TestCase):
             service.console_delete("dict_subjects", 2, db_path=self.db_path)
         labels = {hit.table for hit in ctx.exception.hits}
         self.assertIn("dim_textbooks", labels)
-        self.assertIn("dim_knowledge_points", labels)
+        # v21 起知识点种子作废（空表），数学学科的外部引用改由 10 条模块字典体现。
+        self.assertIn("dim_modules", labels)
         self.assertTrue(all(hit.count > 0 for hit in ctx.exception.hits))
         # 拦截后行还在
         self.assertEqual(service.console_row("dict_subjects", 2, db_path=self.db_path).name, "数学")

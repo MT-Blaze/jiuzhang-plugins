@@ -12,16 +12,12 @@
     var coreState = deps.coreState;
     var panel = coreState.panel;
     var dom = deps.dom;
-    var addSchoolRecord = deps.addSchoolRecord;
-    var cancelSchoolConfirm = deps.cancelSchoolConfirm;
     var dockWarn = deps.dockWarn;
     var errorDetail = deps.errorDetail;
     var hostCall = deps.hostCall;
     var panelSay = deps.panelSay;
     var refreshBatches = deps.refreshBatches;
     var renderFoldSummary = deps.renderFoldSummary;
-    var renderSchools = deps.renderSchools;
-    var uiSchoolDict = deps.uiSchoolDict;
 
     var panelSrcNameEl = dom.panelSrcNameEl;
     var panelMetaYearEl = dom.panelMetaYearEl;
@@ -112,31 +108,43 @@
 
     function toggleExamFields() { fieldRules().toggle(); }
 
-    // ---------- 主体是学校：第五行自动收起 ----------
-
-    function releaseAutoSchool(body) {
-      var id = text(panel.bodyAutoSchoolId);
-      if (!id) return;
-      var record = panel.schools.filter(function (item) {
-        return text(item.id) === id;
-      })[0];
-      if (record && (body === text(record.short_name) || body === text(record.full_name))) return;
-      panel.schools = panel.schools.filter(function (item) { return text(item.id) !== id; });
-      panel.schoolDropped[id] = true;
-      delete panel.schoolAdded[id];
-      panel.bodyAutoSchoolId = "";
+    /**
+     * 收起即清空：月份 / 轮次被类型收走时，框里的旧值一个都不许留着。
+     * 光靠回执抹（meta.month 回空）会留下「已经收起、字还在」的一瞬，
+     * 老师若这时按【确定】，看到的是一个月份但保存的是空——这里当场清掉。
+     */
+    function dropHiddenValues() {
+      if (dom.panelMonthFieldEl && dom.panelMonthFieldEl.hidden && panelMetaMonthEl) {
+        panelMetaMonthEl.value = "";
+      }
+      if (dom.panelMockRoundFieldEl && dom.panelMockRoundFieldEl.hidden && panelMetaMockRoundEl) {
+        panelMetaMockRoundEl.value = "";
+      }
     }
 
+    // ---------- 考试主体：只有一所学校（机构下线） ----------
+
+    /**
+     * 选中一所学校：本批的学校名单**整条换成这一所**（单校约束），
+     * 再排一次整批同步。以前的 addSchoolRecord 是往名单里追加，现在没有第二格。
+     */
     function bindBodySchool(record) {
       if (!record || !record.id) return;
-      addSchoolRecord(record);
-      panel.bodyAutoSchoolId = text(record.id);
-      delete panel.schoolDropped[text(record.id)];
-      renderSchools();
+      var id = text(record.id);
+      panel.schools = [{
+        id: id,
+        full_name: text(record.full_name || record.short_name),
+        short_name: text(record.short_name || record.full_name)
+      }];
+      // 本地先记一笔：这所还没进回执快照，晚到的旧回执不许把它抹掉。
+      panel.schoolAdded[id] = true;
+      delete panel.schoolDropped[id];
+      panel.bodyAutoSchoolId = id;
       fields.refresh();
+      queueMetaSync();
     }
 
-    /** 简称写回字典以后：明细那一行换字再排同步（不走 addSchoolRecord，免得再报一次重复）。 */
+    /** 简称写回字典以后：名单里那一条换字，再排一次同步。 */
     function renameBodySchool(record) {
       if (!record || !record.id) return;
       (panel.schools || []).forEach(function (item) {
@@ -145,9 +153,9 @@
         item.short_name = text(record.short_name || item.short_name);
       });
       panel.bodyAutoSchoolId = text(record.id);
-      renderSchools();
       queueMetaSync();
     }
+
     function rememberBodySchool(meta) {
       panel.bodyAutoSchoolId = "";
       var body = text(meta && meta.body);
@@ -174,19 +182,14 @@
           panelSay("考试层级补上了，点【确定】就能存。", "info", "idle");
         }
       }
-      var body = valueOf("body");
-      if (body !== panel.lastBody) {
-        panel.lastBody = body;
-        releaseAutoSchool(body);
-        var known = panel.groups ? panel.groups[body] : null;
-        if (known && known.length) hydrateGroupSchools(known);
-      }
+      // 主体换了一所：名单跟着选中那一所走（单校），不再按历史「主体 → 多校名单」回灌。
+      panel.lastBody = valueOf("body");
       toggleExamFields();
+      dropHiddenValues();
       fieldRules().syncFromMonth();
       // 年份 / 学期 / 地区一变：学年跟着重算，主体那块只读的地区回显也跟着换。
       fields.syncAcademicYear();
       fields.renderBodyRegion();
-      renderSchools();
       renderTopLines();
       queueMetaSync();
     }
@@ -213,8 +216,10 @@
 
     // ---------- 批次同步 ----------
 
+    /** 考试主体只许一所学校：最多一个 ID，多出来的（老草稿）一律不收。 */
     function schoolIds() {
-      return panel.schools.map(function (item) { return text(item.id); }).filter(Boolean);
+      return panel.schools.map(function (item) { return text(item.id); })
+        .filter(Boolean).slice(0, 1);
     }
 
     /** 保存前的必填闸：层级是 7 条字典行之一，空着或填了字典外的字都不许提交。 */
@@ -258,8 +263,6 @@
         region: national ? "" : valueOf("region"),
         grade: valueOf("grade"),
         body: national ? "" : valueOf("body"),
-        // 题库侧认这个名字建／认 dict_exam_orgs：选学校时是学校全称，选机构时是机构名。
-        exam_org_name: national ? "" : text(fields.orgName()),
         exam_level: examLevel,
         exam_type: examType,
         month: window.JzoEditorMetaHist.monthApplies(examType) ? valueOf("month") : "",
@@ -267,12 +270,15 @@
         // 学期只送给有学期的类型：竞赛/自招/强基/模拟考/高考一律强制清空。
         semester: window.JzoEditorMetaHist.semesterApplies(examType) ? valueOf("semester") : "",
         subject: valueOf("subject"),
+        // 考试主体只许一所学校：长度恒 ≤ 1。
         school_ids: schoolIds()
       };
-      // 字典主键：地区 / 层级 / 类型 / 学科 / 年级 / 学校 / 主体各一枚，后端优先按它们落外键。
+      // 字典主键：地区 / 层级 / 类型 / 学科 / 年级 / 学校各一枚，后端优先按它们落外键。
+      // 机构下线（2026-12-05）：exam_org_id / exam_org_name 一个都不发，
+      // 题库侧要的规范名由后端按 school_id 现查学校全称。
       Object.keys(ids).forEach(function (key) {
-        payload[key] = national && (key === "region_id" || key === "school_id"
-          || key === "exam_org_id") ? "" : ids[key];
+        payload[key] = national && (key === "region_id" || key === "school_id")
+          ? "" : ids[key];
       });
       return payload;
     }
@@ -355,8 +361,9 @@
     // ---------- 回执合并与视图刷新 ----------
 
     /**
-     * 回执只当加法：老师刚建档的学校还没进快照，晚到的旧回执不许把它抹掉；
-     * 老师亲手摘掉的也不许被旧回执请回来。
+     * 回执里的学校明细 → 本批的「那一所」学校（单校约束：只留第一条）。
+     * 回执只当加法：老师刚选中的学校还没进快照，晚到的旧回执不许把它抹掉；
+     * 老师亲手换掉的那所也不许被旧回执请回来。
      */
     function mergeSchools(details) {
       var rows = [];
@@ -381,7 +388,7 @@
           short_name: text(item.short_name || item.full_name)
         });
       });
-      return rows;
+      return rows.slice(0, 1);
     }
 
     function renderMetaView() {
@@ -390,7 +397,6 @@
         panel.schools = mergeSchools(meta.school_details);
       }
       fields.refresh();
-      renderSchools();
       renderTopLines();
     }
 
@@ -459,9 +465,6 @@
         panel.bodyAutoSchoolId = "";
         panel.srcParsedName = "";
         panel.srcNameEdited = false;
-        uiSchoolDict.resetConflictCheck();
-        cancelSchoolConfirm();
-        if (dom.panelSchoolInputEl) dom.panelSchoolInputEl.value = "";
       }
       if (panelMetaYearEl) panelMetaYearEl.value = meta.year == null ? "" : text(meta.year);
       if (panelMetaMonthEl) panelMetaMonthEl.value = meta.month == null ? "" : text(meta.month);
@@ -476,40 +479,13 @@
       fields.applyExamLevelCascade();
       panel.lastBody = valueOf("body");
       toggleExamFields();
+      dropHiddenValues();
       fieldRules().reset();
       fields.syncAcademicYear();
       fields.renderBodyRegion();
-      renderSchools();
       renderTopLines();
       // 全局设置兜底（学段收年级候选、学科补空）：只在空着时动手，填完照常落库。
       fields.applyGlobalsFallback();
-    }
-
-    /** 主体换了一个：历史里记过同一主体的，按字典把学校 ID 自动带出来。 */
-    function hydrateGroupSchools(names) {
-      var wanted = namesOf(names);
-      if (!wanted.length) return Promise.resolve(null);
-      return wanted.reduce(function (chain, name) {
-        return chain.then(function () {
-          return hostCall("meta.schools", { q: name, limit: 5 }).then(function (result) {
-            var rows = (result && Array.isArray(result.schools)) ? result.schools : [];
-            var hit = rows.filter(function (record) {
-              return text(record.short_name) === name || text(record.full_name) === name;
-            })[0];
-            if (hit) addSchoolRecord(hit);
-            return null;
-          }, function () { return null; });
-        });
-      }, Promise.resolve(null)).then(function () {
-        renderSchools();
-        return null;
-      });
-    }
-
-    function namesOf(rows) {
-      return (rows || []).map(function (row) {
-        return text(typeof row === "string" ? row : (row && row.name));
-      }).filter(Boolean);
     }
 
     // ---------- 批次切换 ----------
@@ -558,24 +534,14 @@
 
     return {
       applyMetaSync: applyMetaSync,
-      applyNameSync: applyNameSync,
-      archiveNameOf: archiveNameOf,
       bindFields: bindFields,
       displayNameOf: displayNameOf,
-      hydrateGroupSchools: hydrateGroupSchools,
       loadBatchMeta: loadBatchMeta,
-      mergeSchools: mergeSchools,
-      metaSyncTimer: metaSyncTimer,
       onMetaFieldChange: onMetaFieldChange,
-      onSceneChange: onSceneChange,
-      parseSourceName: function (raw) { return fields.parseSourceName(raw); },
       queueMetaSync: queueMetaSync,
       refreshDicts: function () { fields.refresh(); },
       renderBatchMeta: renderBatchMeta,
-      renderMetaView: renderMetaView,
-      renderTopLines: renderTopLines,
       syncBatchContext: syncBatchContext,
-      toggleExamFields: toggleExamFields,
     };
   }
 

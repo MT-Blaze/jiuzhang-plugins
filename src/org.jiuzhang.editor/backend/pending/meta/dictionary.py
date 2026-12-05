@@ -113,6 +113,10 @@ def list_schools(query: str = "", limit: int = SCHOOL_LIMIT) -> dict[str, Any]:
         if item.get("source") == "workspace":
             hit = by_code.get(item["id"])
             item["region_id"] = hit.get("region_id") if hit else None
+            # 工作区表的行只存全称 / 简称：拼音仍按同一份引擎字典补，别让两条来源
+            # 出现「引擎来的搜得到、工作区来的搜不到」这种一半对一半不对的检索。
+            for key in ("initials", "pinyin", "short_initials", "short_pinyin"):
+                item[key] = (hit or {}).get(key) or ""
         item["source"] = item.get("source") or "dim_schools"
     pool = school_catalog.enrich(pool)
     return {"schools": school_catalog.rank(pool, text, size), "query": text}

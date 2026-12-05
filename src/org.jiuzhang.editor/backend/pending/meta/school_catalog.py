@@ -10,7 +10,11 @@
 - **写**：简称回写走 bank.provider.upsert_school（code 与工作区 ID 同一个），
   真去动 dim_schools 的只有这一条既有写路径；
 - **匹配**：包含即命中，前缀优先；空格与「市 / 省 / 区 / 县」、序数「第」在比较时
-  一律抹平——「哈尔滨三中」要认得出「哈尔滨市第三中学校」。
+  一律抹平——「哈尔滨三中」要认得出「哈尔滨市第三中学校」；
+- **拼音**：查询是纯字母时，再比一遍引擎给的四个串——`initials` / `pinyin`（全称）
+  与 `short_initials` / `short_pinyin`（简称）。「hsz」「hasanzhong」「ha」都要认得出
+  「哈三中」，「daqingshiyan」要认得出「大庆实验中学」。拼音由题库引擎在字典载荷里算好
+  （跟着那份 60 秒缓存走），这里只做匹配，绝不在录题端重算一遍。
 """
 
 from __future__ import annotations
@@ -32,6 +36,8 @@ PROVIDER = "bank.provider"
 CACHE_TTL_SECONDS = 30.0
 # 比较时抹平的字：空白 + 行政后缀 + 序数「第」。
 _IGNORED = re.compile(r"[\s第省市县区]+")
+# 只有纯字母查询才去比拼音首字母：中文 / 数字混着的查询照旧只比名字。
+_LETTERS = re.compile(r"^[a-z]+$")
 
 _lock = threading.Lock()
 _catalog: dict[str, Any] | None = None
@@ -41,6 +47,11 @@ _loaded_at = 0.0
 def _norm(value: Any) -> str:
     """比较用的规范形：小写、去空白、去行政后缀与「第」。"""
     return _IGNORED.sub("", str(value or "")).lower()
+
+
+def _letters(value: Any) -> str:
+    """引擎给的拼音串（首字母或全拼）：已经是小写，这里只做清洗，缺了就回空串。"""
+    return str(value or "").strip().lower()
 
 
 def _as_int(value: Any) -> int | None:
@@ -81,6 +92,11 @@ def _fetch() -> dict[str, Any] | None:
             "short_name": str(row.get("short_name") or "").strip(),
             "region_id": _as_int(row.get("region_id")),
             "engine_id": _as_int(row.get("id")),
+            # 拼音由引擎算（pinyin 只住在题库引擎里）：这里原样带过来，缺了就是空串。
+            "initials": _letters(row.get("initials")),
+            "pinyin": _letters(row.get("pinyin")),
+            "short_initials": _letters(row.get("short_initials")),
+            "short_pinyin": _letters(row.get("short_pinyin")),
         })
     regions: dict[int, dict[str, Any]] = {}
     for row in found.get("regions") or []:
@@ -140,7 +156,11 @@ def has_short(row: dict[str, Any]) -> bool:
 
 
 def _score(row: dict[str, Any], needle: str) -> int:
-    """命中分：简称档压过全称档；相等 > 前缀 > 包含。"""
+    """命中分：简称档压过全称档；相等 > 前缀 > 包含；纯字母再比一遍拼音。
+
+    首字母档压在名字档之下：中文子串是老师最肯定的输法，不能被一个碰巧对上的
+    字母串抢到前面。简称的首字母（`hsz`）仍压过全称的（`hebsdszxx`）。
+    """
     best = 0
     for column, weight in (("short_name", 200), ("full_name", 100)):
         value = _norm(row.get(column))
@@ -155,6 +175,22 @@ def _score(row: dict[str, Any], needle: str) -> int:
             best = max(best, weight + 30)
         else:
             best = max(best, weight)
+    if _LETTERS.match(needle):
+        # 简称的两种写法都压过全称的：老师搜的是「哈三中」，不是「哈尔滨市第三中学校」。
+        for column, weight in (("short_initials", 160), ("short_pinyin", 140),
+                               ("initials", 80), ("pinyin", 60)):
+            value = _letters(row.get(column))
+            if not value:
+                continue
+            position = value.find(needle)
+            if position < 0:
+                continue
+            if value == needle:
+                best = max(best, weight + 60)
+            elif position == 0:
+                best = max(best, weight + 30)
+            else:
+                best = max(best, weight)
     return best
 
 
@@ -170,9 +206,13 @@ def rank(rows: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, A
         if not score:
             continue
         # 同一档里短名优先：命中字段越短，覆盖度越高（「哈三中」压过「哈三十二中」）。
-        scored.append((score, len(_norm(row.get("full_name"))), str(row.get("id") or ""), row))
-    scored.sort(key=lambda item: (-item[0], item[1], item[2]))
-    return [item[3] for item in scored[:size]]
+        # 再按简称的**全拼**定先后：「哈三中」与「哈四中」的首字母都是 hsz（撞车是
+        # 数据本身的常态），hasanzhong < hasizhong 让三中排在四中前面——这不是猜，
+        # 只是给同分候选一个稳定、可解释的先手，绝不用它筛掉任何一条命中。
+        scored.append((score, len(_norm(row.get("full_name"))),
+                       _letters(row.get("short_pinyin")), str(row.get("id") or ""), row))
+    scored.sort(key=lambda item: (-item[0], item[1], item[2], item[3]))
+    return [item[4] for item in scored[:size]]
 
 
 def enrich(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

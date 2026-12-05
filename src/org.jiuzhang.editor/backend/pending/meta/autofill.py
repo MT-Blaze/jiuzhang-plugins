@@ -6,11 +6,11 @@
 - ``prefill_batch``：把建议并进 ``batches.meta_json``——幂等、绝不覆盖手填。
 
 口径与前端 ``dist/core_meta_parse.js`` 同一套（年级 / 学科 / 地区只认字典里真有的词，
-学校按后缀认），另外补齐前端没有的三件事：
+学校按后缀认），另外补齐前端没有的几件事：
 ① 学年区间 → **考试实际发生的自然年**（下学期跨年取结束年）；
 ② 月份 / 学期 / 年份三者必须自洽，冲突时以月份为准、学期降级成「猜」；
-③ 每个字段留 ``source``：``filename`` / ``filename-guess`` / ``file-time`` /
-``unmatched`` / ``manual``，猜出来的值一眼能看出来。
+③ 文件名没写的年份与月份按源文件时间兜底（标 ``file-time``），拿不到就留空；
+④ 每个字段留 ``source``：``filename`` / ``filename-guess`` / ``file-time`` / ``unmatched`` / ``manual``。
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ from datetime import date, datetime
 from typing import Any
 
 from .autofill_school import (
-    SCHOOL_LEVEL_TYPES,
     academic_year_of,
     canonical_region,
+    exam_level_of,
+    exam_type_of,
     level_row,
     org_of,
     region_display_of as _region_display_of,
@@ -36,41 +37,9 @@ from .autofill_school import (
 CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
              "七": 7, "八": 8, "九": 9, "十": 10}
 
-# 考试类型关键词表：与前端 core_meta_parse.js 的 EXAM_RULES 同序同义，
-# 末尾补两条前端没有的口径（竞赛 / 联考），都只在文件名字面上认。
-EXAM_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("模拟考", re.compile(r"模拟考|模拟考试|[一二三四五六七八九十\d]+模")),
-    ("高考", re.compile(r"高考|全国卷|新高考")),
-    ("学业水平", re.compile(r"学业水平|合格性考试|合格考|会考|学考")),
-    ("期中", re.compile(r"期中")),
-    ("期末", re.compile(r"期末")),
-    ("月考", re.compile(r"月考|月测|月度考")),
-    ("周测", re.compile(r"周测|周考")),
-    ("开学考", re.compile(r"开学考|开学考试|摸底考")),
-    ("竞赛", re.compile(r"竞赛|联赛")),
-)
-
-# 考试层级关键词表：与 dict_exam_levels 的 7 个名字一一对应（2026-12-05 改名后），
-# 只在文件名字面上认，先命中先算；名字改了这张表必须跟着改，否则层级认不出来。
-EXAM_LEVEL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("市级联考", re.compile(r"市级联考|市联考|地市联考")),
-    ("市级统考", re.compile(r"市级统考|市统考")),
-    ("省级联考", re.compile(r"省级联考|省联考")),
-    ("省内统考", re.compile(r"省内|省级")),
-    ("区县统考", re.compile(r"区县|学区")),
-    # 「高考」不在这张表里：省高考要保住地区（见下面 _exam_level_of 的高考分支）。
-    ("全国统考", re.compile(r"全国统考|全国卷|全国[甲乙丙]卷|新课标卷")),
-    ("学校统考", re.compile(r"学校统考|校级考试|学校")),
-)
-
-# 「高考」两个字的卷：先看有没有具体省/市的线索，决定省内统考还是全国统考。
-_GAOKAO_RE = re.compile(r"高考")
-# 地区线索只认行政通名：「黑龙江省」「哈尔滨市」「内蒙古自治区」都算，
-# 「省」出现在「省实验中学」这类校名里也算——那是省会的卷，仍属地缘卷。
-_REGION_CLUE_RE = re.compile(r"省|市|自治区|自治州|盟")
-
-# 不带「市级」二字的市域卷：「XX市2024…」「XX市…届」按市域统考算。
-_CITY_LEVEL_RE = re.compile(r"[\u4e00-\u9fa5A-Za-z]{1,6}市(?=\s*(?:19|20)\d{2}|届)")
+# 考试层级与考试类型怎么判、关键词表与配套正则，都在同目录兄弟文件 autofill_school.py
+# （exam_level_of / exam_type_of）：判据只留一处，550 行红线也靠这次搬迁守住
+# （本文件原本就在 550 行顶格；类型顺序 2026-12-05 又调过一次）。
 
 SCHOOL_RE = re.compile(
     r"([\u4e00-\u9fa5]{2,12}?(?:高级中学|实验中学|第[一二三四五六七八九十\d]+中学"
@@ -187,7 +156,12 @@ def _as_datetime(value: Any) -> datetime | None:
         return datetime(value.year, value.month, value.day)
     if isinstance(value, (int, float)):
         try:
-            return datetime.fromtimestamp(float(value))
+            # 浏览器 File.lastModified 是**毫秒**时间戳：量级超过 1e11 的一律当毫秒收，
+            # 否则 datetime.fromtimestamp 会拿「1970 年往后 5 万年」的秒数去换算。
+            seconds = float(value)
+            if abs(seconds) > 1e11:
+                seconds /= 1000.0
+            return datetime.fromtimestamp(seconds)
         except (OverflowError, OSError, ValueError):
             return None
     text = str(value).strip()
@@ -238,40 +212,7 @@ def _mock_round_of(flat: str) -> int | None:
     return value if 1 <= value <= 10 else None
 
 
-def _exam_type_of(flat: str) -> str:
-    for name, pattern in EXAM_RULES:
-        if pattern.search(flat):
-            return name
-    return ""
 
-
-def _exam_level_of(flat: str, school: str, exam_type: str = "") -> str:
-    """文件名 → 考试层级名字；认不出回空串，绝不瞎填。
-
-    四段口径（先命中先算）：
-    ① 文件名字面上写了层级关键词（省内 / 省级 / 市级联考 / 市级统考 / 区县 / 全国卷 …）；
-    ①b 只写「高考」的：带省/市线索 → 省内统考（保住地区），无线索 → 全国统考；
-    ② 认出了具体学校（「哈三中」「大庆实验中学」这种）**且**类型是校内考试
-       （月考 / 期中 / 期末 / 开学考 / 周测）→ 学校统考；
-    ③ 「XX市2024…」「XX市…届」这种不带「市级」二字的市域卷 → 市级统考。
-    学校排在市域之前：同一份文件既写了学校又只写了「X市」，那就是这所学校的卷；
-    但「某校 + 一模/高考」这种区域性联考不算学校统考——卷子不是学校自己出的，
-    照旧由①③去认。
-    """
-    for name, pattern in EXAM_LEVEL_RULES:
-        if pattern.search(flat):
-            return name
-    # 高考：省高考必须保住地区（判成全国统考会被 sync 层把地区与主体清空），
-    # 只有「全网都一样的全国卷」才是全国统考；地区线索一个字都没写的也按全国算。
-    if _GAOKAO_RE.search(flat):
-        return "省内统考" if _REGION_CLUE_RE.search(flat) else "全国统考"
-    # 挂点（meta-fill2 专用）：学校分支就这一处——识别出具体学校（全称或简称）
-    # 并且类型属于校内考试，才是学校统考；否则这一支交给下层继续判市域。
-    if school and str(exam_type or "") in SCHOOL_LEVEL_TYPES:
-        return "学校统考"
-    if _CITY_LEVEL_RE.search(flat):
-        return "市级统考"
-    return ""
 
 
 def _round_from_grad(grad_year: int, grade: str) -> tuple[int, int]:
@@ -354,17 +295,21 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
     month = _month_of(flat)
     semester_text = _semester_of(flat)
     round_no = _mock_round_of(flat)
-    exam_type = _exam_type_of(flat)
     grade = _longest_hit(flat, names.get("grades"))
     subject = _longest_hit(flat, names.get("subjects"))
     region = _region_display_of(flat, names.get("regions"))
+    moment = _as_datetime(file_time)
     # 学校要在定层级之前认出来：认出了具体学校就是「学校统考」。
     school = school_of(flat)
     org = org_of(flat)
-    exam_level = _exam_level_of(flat, school, exam_type)
+    exam_level = exam_level_of(flat, school)
+    # 类型排在层级之后：层级是学校统考、名字里又没有期中/期末字样时，类型按月考算
+    # （「阶段考试」「阶段性考试」「质量检测」这类含糊说法基本都是月考）。
+    exam_type = exam_type_of(flat, exam_level)
+    # 年份 / 学期只按文件名字面推：源文件时间只兜底「没写」的那一格，
+    # 绝不拿「文件落到电脑上的月份」反过来推学年（那是文件时间，不是考试时间）。
     year, year_source, semester, semester_source, conflicts = _derive_year(
         clean_name(source_name), flat, grade, month, semester_text)
-    moment = _as_datetime(file_time)
     year_conflict = ""
     if year is None and moment is not None:
         year, year_source = moment.year, "file-time"
@@ -380,6 +325,12 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
                                 note="考试实际发生的自然年")
     if month is not None:
         fields["month"] = _field(month, "filename")
+    elif moment is not None:
+        # 文件名没写月份：按源文件时间的月份兜底（source=file-time，与字面认出的区分开）。
+        # 拿不到文件时间就留空——绝不拿「当前时间」瞎填一个月份。
+        fields["month"] = _field(
+            moment.month, "file-time",
+            note=f"文件名没写月份，按源文件时间 {moment:%Y-%m-%d} 的月份兜底")
     if round_no is not None:
         fields["mock_round"] = _field(round_no, "filename")
     if semester:
@@ -528,14 +479,22 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
             region_record["id"] = int(row["id"])
             region_record["id_source"] = "dictionary"
             region_record["note"] = "区划等级 " + str(int(row.get("level") or 0))
-    # 学校 + 校内考试类型补齐层级：文件名字面没写层级时才补，认出来的一个字都不动。
-    if school_row is not None and not isinstance(fields.get("exam_level"), dict):
-        exam_type_value = str((fields.get("exam_type") or {}).get("value") or "")
+    # 学校一出，层级就是学校统考（2026-12-05 定稿）：判据只有「文件名字面有校名」，
+    # 不再看考试类型，也不再让层级关键词（市级 / 省内 / 全国…）先说话。
+    # 这里补的是解析阶段没认出来的那一路：校名只有引擎字典认得（简称写法特殊 / 带不带
+    # 「市 / 省」后缀），解析侧的 school_of 没命中，但字典认出了学校——照样学校统考。
+    if school_row is not None:
         level = level_row(found.get("exam_levels"), "school")
-        if exam_type_value in SCHOOL_LEVEL_TYPES and level is not None:
-            fields["exam_level"] = _field(str(level.get("name") or "学校统考"), "filename",
-                                          ident=int(level["id"]))
-            fields["exam_level"]["id_source"] = "dictionary"
+        if level is not None:
+            name = str(level.get("name") or "学校统考")
+            current = fields.get("exam_level")
+            if not isinstance(current, dict) or str(current.get("value") or "") != name:
+                note = "文件名字面认出学校「" + school_form + "」，层级按学校统考算"
+                if isinstance(current, dict) and current.get("value"):
+                    note += "（优先于层级关键词认出的「" + str(current.get("value")) + "」）"
+                fields["exam_level"] = _field(name, "filename", ident=int(level["id"]),
+                                              note=note)
+                fields["exam_level"]["id_source"] = "dictionary"
 
 
 __all__ = [

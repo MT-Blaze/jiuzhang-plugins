@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from jzo_plugin_sdk import EntryRejected, require_write_token
 from jzo_plugin_sdk.media import resolve_image
 
-from .bank_engine import console_catalog, dao_console, service
+from .bank_engine import console_catalog, dao_console, dict_pinyin, service
 from .compat_routes import router as compat_router
 from .console_routes import router as console_router
 from .focus_routes import router as focus_router
@@ -80,12 +80,17 @@ def engine_meta() -> dict[str, Any]:
         "question_types": [asdict(item) for item in dictionaries.question_types],
         "difficulties": [asdict(item) for item in dictionaries.difficulties],
         "qualities": [asdict(item) for item in dictionaries.qualities],
-        "exam_types": [asdict(item) for item in dictionaries.exam_types],
-        "exam_levels": [asdict(item) for item in dictionaries.exam_levels],
+        # 类型 / 层级 / 地区多带 initials（首字母）与 pinyin（全拼，服务端一次算好）：
+        # 录题端的选择器据此支持「xxtk / xuexiaotongkao → 学校统考」这类纯字母检索。
+        "exam_types": dict_pinyin.with_pinyin(
+            [asdict(item) for item in dictionaries.exam_types]),
+        "exam_levels": dict_pinyin.with_pinyin(
+            [asdict(item) for item in dictionaries.exam_levels]),
         "exam_orgs": [asdict(item) for item in dictionaries.exam_orgs],
         # v18 模块字典：录题端按 module_code 挂题干，缺了会退回本地兜底清单。
         "modules": [asdict(item) for item in service.modules()],
-        "regions": [asdict(item) for item in service.regions()],
+        "regions": dict_pinyin.with_pinyin(
+            [asdict(item) for item in service.regions()]),
     }
 
 
@@ -360,7 +365,7 @@ def engine_linkage_chapter_points(chapter_id: int) -> dict[str, Any]:
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/linkage/modules", summary="模块清单：按学科列出 18 个模块与已挂知识点数")
+@router.get("/api/bank/engine/linkage/modules", summary="模块清单：按学科列出 10 个高考题型板块与已挂知识点数")
 def engine_linkage_modules(
     subject_id: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:

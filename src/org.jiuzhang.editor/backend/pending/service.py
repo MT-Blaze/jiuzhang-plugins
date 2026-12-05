@@ -119,18 +119,21 @@ from .meta.rules import (
 
 
 def create_batch(*, source_backup: Any = "", source_name: Any = "",
-                 scan: bool = False) -> dict[str, Any]:
+                 scan: bool = False, file_time: Any = None) -> dict[str, Any]:
     """立批次后立刻按原文件名预填公共元数据（值 + 字典 ID + 每个字段的来源）。
 
     预填是**加法**：失败一个字都不写，绝不把已经立好的批次带崩；
     幂等与「不覆盖手填」的规矩全在 ``meta/autofill_store.prefill_batch`` 里。
+    ``file_time`` 是源文件时间（宿主上传时带的 ``file_mtime``）：只给文件名里
+    没写的年份与月份兜底，拿不到就留空，绝不用「当前时间」瞎填。
     """
     result = _create_batch_impl(source_backup=source_backup,
                                 source_name=source_name, scan=scan)
     from .meta import autofill_store
 
     try:
-        autofill_store.prefill_batch(result.get("batch_id"), source_name)
+        autofill_store.prefill_batch(result.get("batch_id"), source_name,
+                                     file_time=file_time)
     except Exception:  # noqa: BLE001 - 预填失败不许拦住立批
         pass
     return result
@@ -150,13 +153,15 @@ def _page_no(item: Any) -> int | None:
 
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
                source_name: Any = "", origin: Any = "",
-               page_images: Any = None, position: Any = "") -> dict[str, Any]:
+               page_images: Any = None, position: Any = "",
+               file_time: Any = None) -> dict[str, Any]:
     """把一道题或一批题存进中转站（**存为待审**）。
 
     - ``batch_id`` 给了就并进那一批；没给就新开一批（``B-001`` 起）。
     - ``source_backup`` 是原文件只读副本在工作区 ``data/`` 里的相对路径；
       批次未审数归零时底座会**物理删掉**它，磁盘不留废纸。
     - ``source_name`` 是原文件名（老师拖进来的那份），只作展示，不参与解析。
+    - ``file_time`` 是源文件时间：只给文件名里没写的年份与月份兜底，拿不到就留空。
     - ``page_images`` 是这一批的原卷页面图（批次层，不挂题身）；``None`` 表示
       这次暂存不动页面图，数组表示用这一份替换（重导 / 解析完成时给）。
     - ``position="top"`` 把新题排在批次最前（老师刚框选切出来的题要立刻看见）；
@@ -294,7 +299,7 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
         # 新批次第一次落题：按原文件名把公共元数据预填好（值与字典 ID 一起），
         # 老师点进这一批时面板直接读现成的值。失败一个字都不写，不许拦住落池。
         try:
-            autofill_store.prefill_batch(target_batch, name_text)
+            autofill_store.prefill_batch(target_batch, name_text, file_time=file_time)
         except Exception:  # noqa: BLE001 - 预填失败不许拦住落池
             pass
     # 落池即扫（军令 #31 · 3.1a）：事务已提交、连接已关，才起后台线程——导入的

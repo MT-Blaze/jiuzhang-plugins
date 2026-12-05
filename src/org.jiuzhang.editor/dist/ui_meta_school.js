@@ -2,16 +2,13 @@
  * ui_meta_school.js —— 考试主体「学校」那一侧：两个搜索框、候选、只读回显与简称写回。
  *
  * 从 ui_meta_fields.js 拆出来的同目录兄弟文件（550 行红线）：那一份管「字段值怎么来、
- * 候选框怎么建」，这一份只管「学校这一格怎么填」。回调全由 ui_meta_fields 交进来，
- * 模块自己不认全局、也不碰别的字段。
+ * 候选框怎么建」，这一份只管「学校这一格怎么填」；回调全由 ui_meta_fields 交进来，
+ * 模块自己不认全局、也不碰别的字段。考试主体只有这一所学校（机构已下线）。
  *
- * 三条硬口径（2026-12-05 用户拍板）：
- * - **全称与简称都能搜**：命中全称或简称任意一个都算，候选一行画全
- *   「全称 · 简称 · 地区」，已选中的打勾；上下键、回车、Esc 都能用。
- * - **选中后全称只读**：要换学校就点「换一所学校」重新搜，绝不让人把全称改成错字。
- * - **输入时不重绘**：打字只做 240ms 防抖检索，只换候选列表；输入框的 value / 焦点 /
- *   光标一个字节都不动。上一次「打一个字整块重渲染」的根因是每次 input 都触发
- *   整批 set_meta，底座回执又把公共元数据整段重画；这一份把这条路彻底切断。
+ * 三条硬口径（2026-12-05 用户拍板）：全称与简称都能搜（候选一行画全「全称 · 简称 ·
+ * 地区」，上下键 / 回车 / Esc 都能用）；选中后全称只读，换学校只能点「换一所学校」；
+ * 输入时不重绘——打字只做 240ms 防抖检索，输入框的 value / 焦点 / 光标一个字节都不动
+ * （从前每次 input 都触发整批 set_meta、回执又把公共元数据整段重画，就是「打一个字闪一下」）。
  */
 (function (global) {
   "use strict";
@@ -48,8 +45,8 @@
     var panel = deps.panel || {};
     var valueOf = deps.valueOf || function () { return ""; };
     var setValue = deps.setValue || function () {};
-    var setMode = deps.setMode || function () {};
-    var getMode = deps.getMode || function () { return "school"; };
+    // 只有「一所学校」这一个来源（机构下线）：没有模式可切，也就不存在
+    // 「点完机构又被回执 reset 回学校」那条回跳路径。
     var setSchool = deps.setSchool || function () {};
     var onChange = deps.onChange || function () {};
     var onRenamed = deps.onRenamed || null;
@@ -126,9 +123,8 @@
     /** 所在地区只读回显：市 / 省两级一起给（只认到省时就只显示省）。 */
     function renderRegion() {
       if (!regionEl) return;
-      var active = getMode() === "school";
-      var value = active ? text(getRegion()) : "";
-      var province = active ? text(getProvince()) : "";
+      var value = text(getRegion());
+      var province = text(getProvince());
       var label = value && province && province !== value
         ? value + " / " + province
         : (value || province);
@@ -298,10 +294,6 @@
 
     function closeAll() { pickers.forEach(closePicker); }
 
-    function anyMenuOpen() {
-      return pickers.some(function (picker) { return !picker.menu.hidden; });
-    }
-
     function renderPicker(picker, rows) {
       picker.rows = rows.filter(function (row) { return Boolean(row && row.id); });
       picker.active = picker.rows.length ? 0 : -1;
@@ -309,7 +301,8 @@
       if (!picker.rows.length) {
         var empty = document.createElement("li");
         empty.className = "ep-pick-empty";
-        empty.textContent = "学校字典里没有「" + picker.query + "」，点【换一所学校】重搜或去明细学校新建";
+        empty.textContent = "学校字典里没有「" + picker.query
+          + "」：换个简称再搜，或先去题库的「字典 · 学校」里建档";
         picker.menu.appendChild(empty);
         openPicker(picker);
         return;
@@ -509,15 +502,10 @@
         });
         if (!hit) return null;
         var record = normalize(hit);
-        setMode("school", { silent: true });
         applyRecord(record);
         onChange(record);
         return hit;
       }, function () { return null; });
-    }
-
-    function isSchoolItem(item) {
-      return Boolean(item) && (item.kind === "school" || /^school:/.test(text(item.id)));
     }
 
     function attach() {
@@ -536,11 +524,9 @@
     attach();
 
     return {
-      accept: function (item) { if (item) pick(item); },
       applyRecord: applyRecord,
       clear: clear,
       combo: combo,
-      isSchoolItem: isSchoolItem,
       remote: function (query, done) {
         hostCall("meta.schools", { q: query, limit: SEARCH_LIMIT }).then(function (result) {
           var rows = (result && Array.isArray(result.schools)) ? result.schools : [];
@@ -550,10 +536,6 @@
       },
       renderRegion: renderRegion,
       resolveParsed: resolveParsed,
-      setFullName: function (value) {
-        if (!value) { clear(); return; }
-        if (fullInput) fullInput.value = text(value);
-      },
       setFromMeta: function (record) {
         // 回执里带来的学校：老师正在搜学校时先不摆，别抢他手里的输入。
         if (typingNow()) return;

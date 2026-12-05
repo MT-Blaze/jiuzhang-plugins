@@ -33,6 +33,16 @@ SAMPLE_EXAM_POINT = 1
 SAMPLE_POINT = 9001
 
 
+def _insert_knowledge_point(conn: sqlite3.Connection) -> None:
+    """v21 起知识点种子作废（空表），读路径用例自带一个知识点夹具。"""
+    conn.execute(
+        "INSERT OR IGNORE INTO dim_knowledge_points "
+        "(id, code, name, sort_order, subject_id, parent_id) "
+        "VALUES (?, 'math_function', '函数', 1, 2, NULL)",
+        (SAMPLE_POINT,),
+    )
+
+
 def _insert_sample(conn: sqlite3.Connection) -> None:
     # v18 两层模型：题干/选项挂 stems，问法级属性挂 questions；卷关系走 stem_exams。
     conn.execute(
@@ -97,6 +107,7 @@ def _insert_sample(conn: sqlite3.Connection) -> None:
         "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
         (SAMPLE_QUESTION, SAMPLE_EXAM_POINT),
     )
+    _insert_knowledge_point(conn)
     conn.execute(
         "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
         (SAMPLE_QUESTION, SAMPLE_POINT),
@@ -118,7 +129,8 @@ class EngineBuildTest(unittest.TestCase):
     def test_build_reports_all_expected_counts(self) -> None:
         self.assertTrue(self.report.created)
         self.assertEqual(self.report.counts, EXPECTED_COUNTS)
-        self.assertEqual(self.report.counts["dim_knowledge_points"], 11577)
+        # v21：教材抓来的知识点种子整体作废，知识点与章节映射桥表恒为 0 行。
+        self.assertEqual(self.report.counts["dim_knowledge_points"], 0)
         self.assertEqual(self.report.counts["dim_textbook_chapters"], 3519)
         self.assertEqual(self.report.counts["dim_schools"], 347)
         self.assertEqual(self.report.counts["dim_regions"], 370)
@@ -126,11 +138,11 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dim_exam_points"], 0)
         self.assertEqual(self.report.counts["knowledge_exam_map"], 0)
         self.assertEqual(self.report.counts["exam_focus_nodes"], 0)
-        self.assertEqual(self.report.counts["chapter_knowledge_map"], 607)
+        self.assertEqual(self.report.counts["chapter_knowledge_map"], 0)
         self.assertEqual(self.report.counts["dict_exam_levels"], 7)
         self.assertEqual(self.report.counts["dict_exam_types"], 11)
         self.assertEqual(self.report.counts["dict_exam_orgs"], 1)
-        self.assertEqual(self.report.counts["dim_modules"], 18)
+        self.assertEqual(self.report.counts["dim_modules"], 10)
         self.assertEqual(self.report.counts["exams"], 1)
 
     def test_difficulty_dictionary_is_five_levels(self) -> None:
@@ -217,7 +229,7 @@ class EngineBuildTest(unittest.TestCase):
         report = service.status(fresh)
         self.assertTrue(fresh.is_file())
         self.assertEqual(report.schema_version, engine_paths.SCHEMA_VERSION)
-        self.assertEqual(report.counts["dim_knowledge_points"], 11577)
+        self.assertEqual(report.counts["dim_knowledge_points"], 0)
 
     def test_concurrent_first_connect_builds_once_without_lock_error(self) -> None:
         # 空库首启并发读（看板/编辑器同开）：懒建库须串行，不得 database is locked。
@@ -323,24 +335,21 @@ class EngineDaoTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             service.questions_of_point(SAMPLE_POINT, offset=-1, db_path=self.db_path)
 
-    def test_knowledge_tree_keeps_hierarchy(self) -> None:
+    def test_knowledge_tree_reads_whatever_the_teacher_created(self) -> None:
+        # v21 起知识点种子作废：树里只有老师自建的行（本库是夹具那一条）。
         roots = service.knowledge_tree(2, db_path=self.db_path)
-        self.assertEqual(len(roots), 268)
-        self.assertEqual(roots[0].point.name, "函数")
-        self.assertGreater(len(roots[0].children), 0)
+        self.assertEqual(len(roots), 1)
+        self.assertEqual(roots[0].point.code, "math_function")
+        self.assertEqual(roots[0].children, ())
 
-    def test_required1_knowledge_names_carry_no_chapter_titles(self) -> None:
+    def test_textbook_scraped_knowledge_seeds_are_gone(self) -> None:
         with sqlite3.connect(self.db_path) as conn:
             names = [
                 str(row[0]) for row in conn.execute(
                     "SELECT name FROM dim_knowledge_points WHERE code LIKE 'KP_MATH_H_%'"
                 )
             ]
-        self.assertEqual(len(names), 70)
-        self.assertEqual(
-            [name for name in names if re.match(r"^(第[一二三四五六七八九十]+[章节]|\d)", name)],
-            [],
-        )
+        self.assertEqual(names, [], "v21 起教材抓来的知识点种子不再入库")
 
     def test_textbooks_and_chapters(self) -> None:
         books = service.textbooks(subject_id=2, grade_id=10, db_path=self.db_path)
@@ -358,6 +367,13 @@ class EngineEntryWriteTest(unittest.TestCase):
         cls.tmp = Path(tempfile.mkdtemp(prefix="engine-entry-"))
         cls.db_path = cls.tmp / "engine.v2.db"
         builder.build_engine(db_path=cls.db_path, schema=SCHEMA)
+        conn = sqlite3.connect(cls.db_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            _insert_knowledge_point(conn)
+            conn.commit()
+        finally:
+            conn.close()
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -549,7 +565,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
         self.assertEqual(len(builder.BASE_TABLES), 46)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 20)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 21)
         for table in (
             "stems",
             "stem_options",
