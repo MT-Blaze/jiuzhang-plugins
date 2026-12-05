@@ -132,6 +132,85 @@
   white-space: nowrap;
 }
 
+/* 学校候选：一行画全「全称 · 简称 · 地区」，已选中的打勾。
+   菜单壳沿用 panel_meta.css 的 .ep-pick-menu，这里只补这一种行的分栏。 */
+.ep-school-menu {
+  max-height: 244px;
+}
+
+.ep-school-opt {
+  /* 面板是窄栏：候选按两行排——第一行全称 + 简称，第二行地区；不挤成一条。 */
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 2px 8px;
+}
+
+.ep-school-opt-main {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ep-school-opt-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ep-school-opt-alias {
+  flex: 0 0 auto;
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.ep-school-opt-region {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+
+.ep-school-opt-check {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* 学校那一格的说明与「换一所学校」：不抢输入框的宽度，窄面板下也不横向溢出。 */
+.ep-body-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ink-soft);
+}
+
+.ep-body-hint[hidden] {
+  display: none;
+}
+
+.ep-body-hint[data-tone="error"] {
+  color: var(--danger);
+}
+
+.ep-body-hint[data-tone="ok"] {
+  color: #1f7a4d;
+}
+
+.ep-body-swap {
+  display: flex;
+  justify-content: flex-end;
+}
+
 /* 窄面板（360px 上下）：两块照旧并排，说明词收起，只留「学校 / 机构」两字。 */
 @media (max-width: 400px) {
   .ep-body-opt-hint {

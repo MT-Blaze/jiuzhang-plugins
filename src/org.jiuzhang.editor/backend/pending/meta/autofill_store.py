@@ -83,6 +83,14 @@ def dict_snapshot(*, force: bool = False) -> tuple[dict[str, Any] | None, float]
         return None, spent
 
 
+def invalidate_dict_snapshot() -> None:
+    """字典写完立刻作废旧快照：下一批预填必须按新简称认学校，不能等 60 秒。"""
+    global _DICT_DATA, _DICT_AT
+    with _DICT_LOCK:
+        _DICT_DATA = None
+        _DICT_AT = 0.0
+
+
 def _school_row_of(name: str) -> dict[str, Any] | None:
     """学校字典（pending.db 的 schools 表）里按全称 / 简称精确找。"""
     text = str(name or "").strip()

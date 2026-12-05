@@ -1,5 +1,6 @@
--- 九章题库结构（schema version 18）
--- 45 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
+-- 九章题库结构（schema version 20）
+-- 46 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
+-- v20：知识点改挂模块（knowledge_module_map），章节与模块的关系由知识点派生，不建第三张映射表。
 -- 所有嵌套结构拆为关系行，文本字段只存 Markdown/LaTeX 原文。
 -- SQLite 外键开关按连接生效，读写前必须先执行 PRAGMA foreign_keys = ON。
 -- 外键动作全部收敛为 RESTRICT（保护被引用数据）或 CASCADE（随父行清理从表）。
@@ -256,6 +257,18 @@ CREATE TABLE chapter_knowledge_map (
     -- [字段注释] 章节内知识点的展示顺序，同一章节内 0..n-1，数值越小越靠前
     sort_order         INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (chapter_id, knowledge_point_id)
+) WITHOUT ROWID;
+-- [功能注释] 知识点与模块关联表：v20 起知识点挂学科模块，二者多对多；
+-- 一个知识点可挂多个模块，也可一个都不挂（非数学学科暂时没有模块）。
+-- 章节与模块不直接映射：章节 → 知识点 → 模块，关系由本桥表派生。
+CREATE TABLE knowledge_module_map (
+    module_id          INTEGER NOT NULL
+                       REFERENCES dim_modules(id) ON DELETE RESTRICT,
+    knowledge_point_id INTEGER NOT NULL
+                       REFERENCES dim_knowledge_points(id) ON DELETE RESTRICT,
+    -- [字段注释] 模块内知识点的展示顺序，同一模块内 0..n-1，数值越小越靠前
+    sort_order         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (module_id, knowledge_point_id)
 ) WITHOUT ROWID;
 -- ===== 主表区：业务实体与事实表，不是维度字典 =====
 -- [功能注释] 试卷主表（业务事实表）：只存考试属性；卷名落 name 实体列，不再只靠动态拼装
@@ -689,6 +702,8 @@ CREATE INDEX ix_knowledge_exam_map_exam_point
     ON knowledge_exam_map (exam_point_id);
 CREATE INDEX ix_chapter_knowledge_map_knowledge_point
     ON chapter_knowledge_map (knowledge_point_id);
+CREATE INDEX ix_knowledge_module_map_knowledge_point
+    ON knowledge_module_map (knowledge_point_id);
 CREATE INDEX ix_question_exam_map_exam_point
     ON question_exam_map (exam_point_id);
 CREATE INDEX ix_question_knowledge_map_knowledge_point
@@ -796,6 +811,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 19;
+PRAGMA user_version = 20;
 
 COMMIT;

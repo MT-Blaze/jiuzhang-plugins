@@ -219,6 +219,7 @@ TABLE_LABELS: dict[str, str] = {
     "dim_textbook_chapters": "教材章节", "dim_knowledge_points": "知识点",
     "dim_exam_points": "考点", "exams": "试卷", "questions": "题目",
     "exam_school_map": "试卷—学校关联", "chapter_knowledge_map": "章节—知识点关联",
+    "knowledge_module_map": "知识点—模块关联",
     "knowledge_exam_map": "知识点—考点关联", "question_exam_map": "题目—考点关联",
     "question_knowledge_map": "题目—知识点关联", "dim_modules": "模块",
     "stems": "题干", "stem_options": "题干选项", "stem_exams": "题干—试卷关联",
@@ -231,8 +232,12 @@ TABLE_LABELS: dict[str, str] = {
 CASCADE_GUARDS: dict[str, tuple[str, str]] = {"dim_textbooks": ("dim_textbook_chapters", "textbook_id")}
 
 # 本体自有的从属桥表：不算外部引用，删除时先级联清理（题目关联仍照常拦截）。
+# v20：知识点既挂章节（教材对照）也挂模块（讲义抓手），两张桥表都算知识点自己的从属关系。
 OWNED_LINKS: dict[str, tuple[tuple[str, str], ...]] = {
-    "dim_knowledge_points": (("chapter_knowledge_map", "knowledge_point_id"),),
+    "dim_knowledge_points": (
+        ("chapter_knowledge_map", "knowledge_point_id"),
+        ("knowledge_module_map", "knowledge_point_id"),
+    ),
 }
 
 

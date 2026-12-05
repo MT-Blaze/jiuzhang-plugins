@@ -11,6 +11,10 @@
  *
  * 数据只有一条链：metaFor（读宿主代持的元数据草稿）→ 写回 panel.meta → draft.save；
  * 不新造存储、不跨帧同步——画布与辅助栏是两个沙箱帧，谁也看不见谁的 DOM。
+ *
+ * 模块来源（v20）：选中知识点后由引擎的「知识点 → 模块」桥表自动带出——
+ * 只有全部知识点唯一指向同一个模块才带，跨模块或没有模块一律留空让老师选；
+ * 老师手改一次就记 manual，之后不再被知识点覆盖（界面上标「自动带出 / 手动指定」）。
  */
 (function (global) {
   "use strict";
@@ -36,6 +40,12 @@
     var publish = deps.publish;
     var pluginId = deps.pluginId || "";
     var toast = deps.toast || function () {};
+
+    // 模块来源只认两个值：auto（知识点自动带出）/ manual（老师手改）。
+    var MODULE_SOURCE_LABELS = { auto: "自动带出", manual: "手动指定" };
+    // 知识点 code → 已挂模块 code 数组：引擎搜索一次记住，之后本页不再问。
+    var moduleCache = {};
+    var modulePending = {};
 
     // 五个字段（定稿）：题号 / 题型 / 难度 / 模块 / 知识点。
     // kind 决定点开时造哪种控件（text 文本框 / pick 下拉 / knowledge 胶囊串）。
@@ -77,6 +87,94 @@
       return out;
     }
 
+    // ---------- 模块来源：知识点自动带出 / 老师手动指定（v20） ----------
+
+    /** 引擎的搜索结果里带了 module_codes：顺手记住，本页不再为同一个点回查。 */
+    function rememberModules(rows) {
+      (Array.isArray(rows) ? rows : []).forEach(function (row) {
+        var code = text(row && row.id);
+        if (!code) return;
+        var codes = Array.isArray(row.module_codes) ? row.module_codes : [];
+        moduleCache[code] = codes.map(text).filter(Boolean);
+      });
+    }
+
+    /** 单点查模块：先吃候选里带回来的，没赶上再按名称回查一次引擎字典。 */
+    function lookupModules(code, name) {
+      if (moduleCache[code]) return Promise.resolve(moduleCache[code]);
+      if (modulePending[code]) return modulePending[code];
+      modulePending[code] = hostCall("bank.engine_knowledge", {
+        q: text(name || code).slice(0, 100), limit: 20
+      }).then(function (result) {
+        rememberModules(result && result.items);
+        delete modulePending[code];
+        return moduleCache[code] || [];
+      }, function () {
+        delete modulePending[code];
+        return [];
+      });
+      return modulePending[code];
+    }
+
+    /** 全部知识点唯一指向同一个模块才返回它；跨模块 / 有点没模块一律返回空串。 */
+    function commonModuleCode(ids, names) {
+      if (!ids.length) return Promise.resolve("");
+      return Promise.all(ids.map(function (id) {
+        return lookupModules(id, names[id]);
+      })).then(function (lists) {
+        if (lists.some(function (list) { return !list.length; })) return "";
+        var common = lists[0].slice();
+        lists.slice(1).forEach(function (list) {
+          common = common.filter(function (code) { return list.indexOf(code) >= 0; });
+        });
+        return common.length === 1 ? common[0] : "";
+      });
+    }
+
+    /** 只重画模块那一格：自动带出发生在异步回话之后，胶囊得当场换成新值。 */
+    function repaintModuleCell(index, item) {
+      var cell = document.querySelector(
+        '.ed-q-meta[data-index="' + index + '"] .ed-q-meta-cell[data-field="module_code"]');
+      // 老师正在手改这一格时不回灌，别把下拉拆掉。
+      if (!cell || cell.getAttribute("data-editing") === "true") return;
+      var button = cell.querySelector(".ed-q-meta-v");
+      if (!button) return;
+      var field = null;
+      FIELDS.forEach(function (each) {
+        if (each.key === "module_code") field = each;
+      });
+      if (field) paintButton(button, field, metaFor ? metaFor(item, {}) : {}, item);
+    }
+
+    /**
+     * 按当前知识点重算模块并写回草稿。
+     * 只在「没手改过」且「现在没有模块」或「来源本来就是 auto」时动手：
+     * 老草稿里已有模块却没有来源标记的，一律当老师手动设的，绝不覆盖。
+     */
+    function applyAutoModule(item, index) {
+      var meta = metaFor ? metaFor(item, {}) : {};
+      var source = text(meta.module_source);
+      if (source === "manual") return;
+      var current = text(meta.module_code);
+      if (current && source !== "auto") return;
+      var ids = pointIdsOf(meta);
+      if (!ids.length) return;
+      commonModuleCode(ids, pointNamesOf(meta)).then(function (code) {
+        var latest = metaFor ? metaFor(item, {}) : {};
+        if (text(latest.module_source) === "manual") return;
+        if (text(latest.module_code) !== current) return;
+        if (code === current) return;
+        if (!writeMeta) return;
+        writeMeta(item, {
+          module_code: code,
+          module_source: code ? "auto" : ""
+        }).then(function () {
+          repaintModuleCell(index, item);
+          if (onEdited) onEdited(index);
+        }, function () { /* 写不进草稿就算了：保存时后端还会按同一规则再派生一次 */ });
+      });
+    }
+
     /** 胶囊上显示什么：有值就是值本身，没值返回空串（由字段名当占位）。 */
     function displayOf(field, meta, item) {
       var data = meta || {};
@@ -87,7 +185,9 @@
       }
       if (field.key === "module_code") {
         var moduleCode = text(data.module_code);
-        return moduleCode ? moduleName(moduleCode) : "";
+        if (!moduleCode) return "";
+        var source = MODULE_SOURCE_LABELS[text(data.module_source)];
+        return moduleName(moduleCode) + (source ? " · " + source : "");
       }
       var value = text(data[field.key]).trim();
       if (!value) return "";
@@ -107,6 +207,12 @@
       button.setAttribute("aria-label", empty
         ? field.label + "未填，点击填写"
         : field.label + "：" + shown + "，点击修改");
+      // 模块这颗胶囊额外标出来源：自动带出 / 手动指定（v20），样式与文案都靠它。
+      if (field.key === "module_code") {
+        var moduleSource = text((meta || {}).module_source);
+        if (moduleSource) button.setAttribute("data-module-source", moduleSource);
+        else button.removeAttribute("data-module-source");
+      }
     }
 
     // ---------- 知识点：一题一组胶囊，尾巴永远跟一颗空胶囊 ----------
@@ -149,6 +255,8 @@
       if (chip && chip.parentNode) chip.parentNode.removeChild(chip);
       // 空胶囊必须留在最后一位：删掉一个，尾巴那颗还在。
       savePoints(chips, cell, index, item, ids, names, null);
+      // 知识点变了，模块要跟着重算：少一个点可能就从「跨模块」变成「唯一」。
+      applyAutoModule(item, index);
     }
 
     function addPoint(chips, cell, index, item, input, id, name) {
@@ -165,6 +273,8 @@
       buildChip(chips, cell, index, item, id, name || id);
       if (input) { input.value = ""; try { input.focus(); } catch (error) { /* 抢不到焦点就算了 */ } }
       savePoints(chips, cell, index, item, ids, names, null);
+      // 录题面板的「自动带出」就在这里发生：选完知识点立刻按模块桥表算一次。
+      applyAutoModule(item, index);
     }
 
     function closeKnowledge(chips, cell, index, item) {
@@ -209,6 +319,8 @@
             hostCall("bank.engine_knowledge", { q: query, limit: KNOWLEDGE_SEARCH_LIMIT })
               .then(function (result) {
                 var rows = (result && Array.isArray(result.items)) ? result.items : [];
+                // 候选里带回了 module_codes：先记下来，选中的那一刻就能算出模块。
+                rememberModules(rows);
                 done(rows.map(function (row) {
                   return {
                     id: text(row && row.id), name: text(row && row.name),
@@ -245,6 +357,10 @@
       ids.forEach(function (id) { buildChip(chips, cell, index, item, id, names[id] || id); });
       appendGhost(chips, cell, index, item);
       cell.setAttribute("data-points", String(ids.length));
+      // 老草稿 / 已入库题回显时模块可能还是空的：延后一拍补算，别在渲染里发请求。
+      if (ids.length) {
+        window.setTimeout(function () { applyAutoModule(item, index); }, 300);
+      }
     }
 
     // ---------- 单值字段：点胶囊 → 就地变控件 ----------
@@ -287,7 +403,9 @@
           }
           patch.difficulty = known ? value : "";
         } else {
+          // 老师亲手选的模块记 manual：之后知识点再怎么变也不许覆盖它。
           patch.module_code = value.slice(0, 64);
+          patch.module_source = value ? "manual" : "";
         }
       } else {
         patch[field.key] = value.slice(0, field.max || 64);

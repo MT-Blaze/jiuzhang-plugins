@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
@@ -39,6 +40,16 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+@contextmanager
+def session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """一次读写一个短连接：进 with 拿连接，退出即关，不把句柄漏给调用方。"""
+    conn = connect(db_path)
+    try:
+        yield conn
+    finally:
+        conn.close()
 
 
 def chunks(values: list[Any] | tuple[Any, ...], size: int = ASSEMBLE_CHUNK) -> Iterator[list[Any]]:

@@ -55,12 +55,18 @@ def meta_schools_create(
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
     try:
-        result = dictionary.create_school(payload.get("full_name"), payload.get("short_name"))
+        result = dictionary.create_school(
+            payload.get("full_name"), payload.get("short_name"), payload.get("region"))
     except dictionary.SchoolShortNameConflict as exc:
         raise _error(exc) from exc
     except (dictionary.MetaDictError, service.PendingError) as exc:
         raise _error(exc) from exc
     response.status_code = 201 if result.get("created") else 200
+    # 字典写入的审计行随响应回传：宿主 replyHost 收到 ai_log 就落【运行日志】，
+    # 老师与排障的人都能看到「谁改了什么」——这是本插件唯一能写运行日志的回执口。
+    audit = [str(line) for line in (result.pop("audit", None) or []) if str(line)]
+    if audit:
+        result["ai_log"] = audit
     return result
 
 

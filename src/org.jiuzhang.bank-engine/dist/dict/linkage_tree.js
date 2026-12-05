@@ -1,5 +1,8 @@
 /**
- * 知识点与考点 · 六级折叠树（2026-11-13）：版本 → 册次 → 章 → 节 → 知识点 → 考点。
+ * 教材对照 · 六级折叠树（2026-11-13，v20 起降级为「教材对照」标签页）：
+ * 版本 → 册次 → 章 → 节 → 知识点 → 考点。
+ * v20 起知识点的主线是模块（见 linkage_modules.js）；本页只做教材目录对照，
+ * 所以六级默认全部折叠，点哪一级才展开哪一级。
  * 行尾不再挂「+」：子节点列表最下方统一一行低饱和幽灵行，点它就地长出输入框；
  * 空状态旁保留「＋ 添加」；右侧只留排序芯片与删除。
  * 版本加册次、册次加章、章加节、节加知识点、知识点加考点；考点是最底层，没有下一级。
@@ -66,7 +69,9 @@
     wrap.appendChild(live);
     panel.appendChild(wrap);
 
-    var expanded = { v: true, b: {}, c: {}, p: {} };
+    // 教材对照默认全折叠：老师来看的是「教材某一章挂了哪些点」，不是整本书，
+    // 一进来就铺满六级树既慢又难找，所以版本与册次也一律收起来。
+    var expanded = { v: false, b: {}, c: {}, p: {} };
     var pointsCache = {};
     var versions = [];
     var rootList = null;
@@ -338,7 +343,7 @@
           }
         });
       }
-      if (expanded.b[book.id] === false) fold.close(); else fold.open();
+      if (expanded.b[book.id] === true) fold.open(); else fold.close();
       return li;
     }
 
@@ -469,7 +474,7 @@
         document.removeEventListener(window.DcGlobals.EVENT_NAME, onGlobals);
         return;
       }
-      expanded = { v: true, b: {}, c: {}, p: {} };
+      expanded = { v: false, b: {}, c: {}, p: {} };
       load();
     }
     document.addEventListener(window.DcGlobals.EVENT_NAME, onGlobals);

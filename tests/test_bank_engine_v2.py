@@ -209,8 +209,8 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(report.schema_version, engine_paths.SCHEMA_VERSION)
         self.assertEqual(report.integrity, "ok")
         self.assertEqual(report.foreign_key_violations, 0)
-        # 45 张业务表 + stems_fts 虚表与 4 张影子表。
-        self.assertEqual(report.table_count, 50)
+        # 46 张业务表 + stems_fts 虚表与 4 张影子表。
+        self.assertEqual(report.table_count, 51)
 
     def test_missing_database_is_built_on_demand(self) -> None:
         fresh = self.tmp / "on-demand.v2.db"
@@ -546,10 +546,10 @@ class EngineSourceHygieneTest(unittest.TestCase):
             assert block is not None
             return block.group(1)
 
-        # CREATE VIRTUAL TABLE stems_fts 不在 45 张业务表里。
-        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 45)
-        self.assertEqual(len(builder.BASE_TABLES), 45)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 19)
+        # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
+        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
+        self.assertEqual(len(builder.BASE_TABLES), 46)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 20)
         for table in (
             "stems",
             "stem_options",

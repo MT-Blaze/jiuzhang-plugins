@@ -68,6 +68,17 @@
   color: #a3a09a;
 }
 
+/* 模块来源（v20）：同一条胶囊上把「谁定的」标出来——
+   自动带出用灰绿底边，手动指定用金色描边；不靠颜色单独传达，文案里也写了。 */
+.ed-q-meta-v[data-module-source="auto"] {
+  border-color: #b9cbb9;
+  background: #f3f7f2;
+}
+
+.ed-q-meta-v[data-module-source="manual"] {
+  border-color: #c9a227;
+}
+
 .ed-q-meta-v:hover,
 .ed-q-meta-v:focus-visible {
   border-color: var(--accent);

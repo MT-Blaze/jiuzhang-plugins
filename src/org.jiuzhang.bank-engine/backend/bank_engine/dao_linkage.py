@@ -1,4 +1,4 @@
-"""四栏联动 DAO（阶段三）：章节树 → 章节知识点 → 考点 → 辅助知识点标签。
+"""四栏联动 DAO（阶段三）：章节树 / 模块树 → 知识点 → 考点 → 辅助知识点标签。
 
 铁律对照：
 - 每条 SQL 只碰一张表；桥表查关联、维度表查本体，跨表拼装在 Python 层完成；
@@ -8,6 +8,7 @@
 
 sort_order 口径（v9 起）：
 - chapter_knowledge_map.sort_order：章节内知识点顺序，按 chapter_id 分组，0..n-1；
+- knowledge_module_map.sort_order：模块内知识点顺序，按 module_id 分组，0..n-1（v20 起）；
 - knowledge_exam_map.sort_order：0 = 考点归属该知识点（主关联），>=1 = 辅助标签顺序，
   按 exam_point_id 分组；辅助标签只读 >0 且排除当前主知识点，绝不把自己挂回自己；
 - 拖拽排序提交完整成员清单，集合不一致即拒绝，防止误丢关联。
@@ -36,6 +37,7 @@ PRIMARY_ORDER = 0
 # 联动键 → (桥表, 分组列, 成员列)：白名单常量，排序 API 只认这两个键。
 LINK_MAPS: dict[str, tuple[str, str, str]] = {
     "chapter_points": ("chapter_knowledge_map", "chapter_id", "knowledge_point_id"),
+    "module_points": ("knowledge_module_map", "module_id", "knowledge_point_id"),
     "exam_point_tags": ("knowledge_exam_map", "exam_point_id", "knowledge_point_id"),
 }
 
@@ -221,18 +223,27 @@ def _clean_sort_order(value: Any) -> int:
     return value
 
 
-def add_point(
-    conn: sqlite3.Connection,
-    chapter_id: int,
-    name: str,
-    code: str | None = None,
-    sort_order: int | None = None,
-) -> LinkedKnowledgePoint:
-    """在指定章节下新建知识点并挂桥表：学科从章节所属册次继承，编码可自动签发。"""
-    _require(conn, "dim_textbook_chapters", chapter_id)
-    clean = str(name or "").strip()
-    if not clean:
-        raise ValueError("知识点名称不能为空")
+def _next_point_order(conn: sqlite3.Connection, subject_id: int) -> int:
+    """同科顶层知识点的下一个序号：平铺建点一律取同级最大值 + 1。"""
+    return int(conn.execute(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM dim_knowledge_points "
+        "WHERE subject_id = ? AND parent_id IS NULL",
+        (subject_id,),
+    ).fetchone()[0])
+
+
+def _next_bridge_order(
+    conn: sqlite3.Connection, table: str, group_col: str, group_id: int
+) -> int:
+    """桥表分组内的下一个展示序号：表名 / 列名只来自内部白名单调用方。"""
+    return int(conn.execute(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM " + table
+        + " WHERE " + group_col + " = ?",
+        (group_id,),
+    ).fetchone()[0])
+
+
+def _subject_of_chapter(conn: sqlite3.Connection, chapter_id: int) -> int:
     chapter = conn.execute(
         "SELECT textbook_id FROM dim_textbook_chapters WHERE id = ?", (chapter_id,)
     ).fetchone()
@@ -241,35 +252,68 @@ def add_point(
     ).fetchone()
     if book is None:
         raise ConsoleLookupError("章节所属册次不存在：" + str(chapter[0]))
-    subject_id = int(book[0])
-    clean_code = str(code or "").strip()
-    if not clean_code:
-        clean_code = "kp_u" + uuid.uuid4().hex[:12]
+    return int(book[0])
+
+
+def _new_point_code(code: str | None) -> str:
+    clean = str(code or "").strip()
+    return clean or ("kp_u" + uuid.uuid4().hex[:12])
+
+
+def _insert_point(
+    conn: sqlite3.Connection, name: str, code: str, subject_id: int, sort_order: int
+) -> int:
+    """知识点本体落库：编码已签发、学科已确定；v20 起 parent 一律留空（平铺建点）。"""
+    cursor = conn.execute(
+        "INSERT INTO dim_knowledge_points "
+        "(name, code, sort_order, subject_id, parent_id) VALUES (?, ?, ?, ?, NULL)",
+        (name, code, sort_order, subject_id),
+    )
+    return int(cursor.lastrowid)
+
+
+def add_point(
+    conn: sqlite3.Connection,
+    chapter_id: int | None,
+    name: str,
+    code: str | None = None,
+    sort_order: int | None = None,
+    *,
+    subject_id: int | None = None,
+) -> LinkedKnowledgePoint:
+    """新建知识点：挂章节时学科从章节所属册次继承，不挂章节时必须显式给学科。
+
+    v20 起章节降级为可选——知识点可以直接建在模块下（add_point_to_module），
+    也可以先建一条与章节无关的知识点，之后再挂模块。
+    """
+    clean = str(name or "").strip()
+    if not clean:
+        raise ValueError("知识点名称不能为空")
+    if chapter_id is None:
+        if subject_id is None:
+            raise ValueError("不指定章节时必须指定学科")
+        _require(conn, "dict_subjects", subject_id)
+        owner_subject = int(subject_id)
+    else:
+        _require(conn, "dim_textbook_chapters", chapter_id)
+        owner_subject = _subject_of_chapter(conn, chapter_id)
+    clean_code = _new_point_code(code)
     if sort_order is None:
-        point_order = int(conn.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM dim_knowledge_points "
-            "WHERE subject_id = ? AND parent_id IS NULL",
-            (subject_id,),
-        ).fetchone()[0])
-        bridge_order = int(conn.execute(
-            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM chapter_knowledge_map "
-            "WHERE chapter_id = ?",
-            (chapter_id,),
-        ).fetchone()[0])
+        point_order = _next_point_order(conn, owner_subject)
+        bridge_order = (
+            None if chapter_id is None
+            else _next_bridge_order(conn, "chapter_knowledge_map", "chapter_id", chapter_id)
+        )
     else:
         point_order = bridge_order = _clean_sort_order(sort_order)
     try:
-        cursor = conn.execute(
-            "INSERT INTO dim_knowledge_points "
-            "(name, code, sort_order, subject_id, parent_id) VALUES (?, ?, ?, ?, NULL)",
-            (clean, clean_code, point_order, subject_id),
-        )
-        point_id = int(cursor.lastrowid)
-        conn.execute(
-            "INSERT INTO chapter_knowledge_map "
-            "(chapter_id, knowledge_point_id, sort_order) VALUES (?, ?, ?)",
-            (chapter_id, point_id, bridge_order),
-        )
+        point_id = _insert_point(conn, clean, clean_code, owner_subject, point_order)
+        if chapter_id is not None:
+            conn.execute(
+                "INSERT INTO chapter_knowledge_map "
+                "(chapter_id, knowledge_point_id, sort_order) VALUES (?, ?, ?)",
+                (chapter_id, point_id, bridge_order),
+            )
         conn.commit()
     except sqlite3.IntegrityError as exc:
         conn.rollback()
@@ -278,9 +322,11 @@ def add_point(
         conn.rollback()
         raise
     return LinkedKnowledgePoint(
-        id=point_id, name=clean, code=clean_code, subject_id=subject_id,
-        parent_id=None, sort_order=bridge_order,
+        id=point_id, name=clean, code=clean_code, subject_id=owner_subject,
+        parent_id=None,
+        sort_order=point_order if chapter_id is None else int(bridge_order),
     )
+
 
 
 def add_exam_point(

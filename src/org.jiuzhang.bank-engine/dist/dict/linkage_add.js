@@ -137,6 +137,25 @@
     });
   }
 
+  /** 知识点直接挂在模块下（v20）：学科继承模块，不再要求先选章节。 */
+  function pointToModule(spec) {
+    return T().inlineAdd({
+      host: spec.host,
+      before: spec.before,
+      anchor: spec.anchor,
+      lines: lines(spec.prefix),
+      guide: guide(spec.prefix),
+      rowClass: rowClass("dkl-row-point"),
+      placeholder: "新知识点名，如 正弦定理",
+      defaultValue: "新知识点",
+      label: "知识点名称",
+      url: "/api/bank/engine/linkage/modules/" + spec.module.id + "/points",
+      payload: function (name) { return { name: name }; },
+      onSaved: spec.onDone,
+      failTitle: "新增知识点失败"
+    });
+  }
+
   /** 考点挂在知识点下：编码与排序同样由后端签发 / 续排。 */
   function examPoint(spec) {
     return T().inlineAdd({
@@ -157,6 +176,7 @@
   }
 
   window.DcLinkageAdd = {
-    version: version, book: book, chapter: chapter, point: point, examPoint: examPoint
+    version: version, book: book, chapter: chapter, point: point,
+    pointToModule: pointToModule, examPoint: examPoint
   };
 })();

@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from typing import Any
@@ -23,6 +24,18 @@ from ...questions import store as questions
 from ...ai.platform import center as ai_center
 from ...ai.platform import client as ai_client
 from ...ai.platform.client import OpenAICompatibleProvider
+from . import school_catalog
+
+
+logger = logging.getLogger("jzo.plugin.org.jiuzhang.editor")
+
+
+def _audit(action: str, full_name: str, note: str = "") -> str:
+    """记一条字典写入的运行日志：谁改了什么，回溯时不用猜（宿主会落进【运行日志】）。"""
+    detail = "（" + note + "）" if note else ""
+    line = "[字典] " + action + "：" + full_name + detail + "；操作者=本机老师（录题工作台）"
+    logger.info(line)
+    return line
 
 
 class MetaDictError(Exception):
@@ -47,15 +60,6 @@ def _clean(value: Any, limit: int) -> str:
     return text[:limit]
 
 
-def _like(term: str) -> str:
-    """把用户输入包成 LIKE 模式：``\\``、``%``、``_`` 先转义。
-
-    老师手打的通配符不该悄悄变成「什么都匹配」——声明了 ESCAPE 就得照规矩转义。
-    """
-    escaped = str(term).replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
-
-
 def _school(row: Any) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
@@ -68,32 +72,58 @@ def _school(row: Any) -> dict[str, Any]:
 
 
 def list_schools(query: str = "", limit: int = SCHOOL_LIMIT) -> dict[str, Any]:
-    """按全称/简称模糊查学校；最近改过的排前面。"""
+    """按全称 / 简称模糊查学校：工作区字典 + 引擎 dim_schools（出厂 347 行）一起搜。
+
+    只查工作区表时，没被这一批用过的学校一律搜不到；这里按 code 把两边合成
+    一个池子，命中后再由 get_schools(strict=True) 按需登记进工作区表。
+    每一行都带地区三件套（市 / 省 / 省 ID）与 has_short，界面一行画全。
+    """
     text = _clean(query, 60)
     size = max(1, min(int(limit or SCHOOL_LIMIT), 100))
     con = db.connect()
     try:
-        if text:
-            pattern = _like(text)
-            rows = con.execute(
-                "SELECT id, full_name, short_name FROM schools"
-                " WHERE full_name LIKE ? ESCAPE '\\' OR short_name LIKE ? ESCAPE '\\'"
-                " ORDER BY updated_at DESC, full_name ASC LIMIT ?",
-                (pattern, pattern, size),
-            ).fetchall()
-        else:
-            rows = con.execute(
-                "SELECT id, full_name, short_name FROM schools"
-                " ORDER BY updated_at DESC, full_name ASC LIMIT ?",
-                (size,),
-            ).fetchall()
+        rows = con.execute(
+            "SELECT id, full_name, short_name FROM schools"
+            " ORDER BY updated_at DESC, full_name ASC"
+        ).fetchall()
     finally:
         con.close()
-    return {"schools": [_school(row) for row in rows], "query": text}
+    engine = school_catalog.snapshot()
+    pool: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        ident = str(row["id"])
+        seen.add(ident)
+        pool.append({
+            "id": ident,
+            "full_name": str(row["full_name"]),
+            "short_name": str(row["short_name"]),
+            "source": "workspace",
+        })
+    for row in engine["schools"]:
+        if row["id"] in seen:
+            continue
+        seen.add(row["id"])
+        item = dict(row)
+        # engine_id 是题库库内主键，界面用不上，别把它漏进回执。
+        item.pop("engine_id", None)
+        pool.append(item)
+    by_code = {row["id"]: row for row in engine["schools"]}
+    for item in pool:
+        if item.get("source") == "workspace":
+            hit = by_code.get(item["id"])
+            item["region_id"] = hit.get("region_id") if hit else None
+        item["source"] = item.get("source") or "dim_schools"
+    pool = school_catalog.enrich(pool)
+    return {"schools": school_catalog.rank(pool, text, size), "query": text}
 
 
 def get_schools(school_ids: list[str], *, strict: bool = True) -> list[dict[str, Any]]:
-    """按 ID 批量取学校；顺序照入参。``strict`` 时未知 ID 直接报错。"""
+    """按 ID 批量取学校；顺序照入参。
+
+    strict 时未知 ID 先回引擎字典认一眼：认到了就按 code 登记进工作区表
+    （题目文档只存 sch_ 号，字典表才是名字的真源），仍认不到才报错。
+    """
     wanted = [str(item).strip() for item in school_ids if str(item).strip()]
     if not wanted:
         return []
@@ -111,6 +141,20 @@ def get_schools(school_ids: list[str], *, strict: bool = True) -> list[dict[str,
     finally:
         con.close()
     found = {str(row["id"]): _school(row) for row in rows}
+    missing = [school_id for school_id in unique if school_id not in found]
+    if missing:
+        for row in school_catalog.by_codes(missing):
+            if strict:
+                record = ensure_school(row["id"], row["full_name"], row["short_name"])
+                if record is not None:
+                    found[row["id"]] = record
+                    logger.info("[字典] 登记学校：%s（%s）", record["full_name"], record["id"])
+            else:
+                found[row["id"]] = {
+                    "id": row["id"],
+                    "full_name": row["full_name"],
+                    "short_name": row["short_name"],
+                }
     if strict:
         missing = [school_id for school_id in unique if school_id not in found]
         if missing:
@@ -139,10 +183,15 @@ def _insert_school(con: Any, full_name: str, short_name: str,
     raise MetaDictError("签发学校编号失败，请重试")
 
 
-def create_school(full_name: Any, short_name: Any = "") -> dict[str, Any]:
-    """新建学校；同全称视为幂等命中，简称冲突按原话拦截。
+def create_school(full_name: Any, short_name: Any = "", region: Any = "") -> dict[str, Any]:
+    """新建学校 / 写回简称；同全称视为同一所，简称冲突按原话拦截。
 
-    全称必填：老师只写了一个简称时，先走 AI 补全、确认后再落到这里。
+    三种情况分开走：
+    - 工作区已有这所、且已经有真简称：**绝不改写**（那是老师定下来的名字）；
+    - 工作区已有这所、简称还是占位（空或等于全称）：把这次输入的简称写回工作区表
+      与 dim_schools，先查同一个 region 下有没有别的学校占了它；
+    - 工作区还没有这所：字典里已有同全称的就沿用它的 code（一个学校一个身份），
+      否则新签发一个，并把地区（全称里认得出时）一并写进 dim_schools。
     """
     full = _clean(full_name, 120)
     short = _clean(short_name, 60)
@@ -152,6 +201,8 @@ def create_school(full_name: Any, short_name: Any = "") -> dict[str, Any]:
         short = full[:60]
     if len(full) < 2 or len(short) < 1:
         raise MetaDictError("学校名称太短，请写全")
+    outcome: dict[str, Any]
+    engine_job: tuple[dict[str, Any], str, str] | None = None
     con = db.connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -159,21 +210,77 @@ def create_school(full_name: Any, short_name: Any = "") -> dict[str, Any]:
             "SELECT id, full_name, short_name FROM schools WHERE full_name = ?", (full,)
         ).fetchone()
         if existing is not None:
+            current = _school(existing)
+            if short == current["short_name"]:
+                con.commit()
+                return {"school": current, "created": False, "updated": False, "audit": []}
+            if school_catalog.has_short(current):
+                con.commit()
+                raise MetaDictError(
+                    "「" + current["full_name"] + "」已有简称「" + current["short_name"]
+                    + "」，不能直接改写")
+            engine_row = (school_catalog.by_codes([current["id"]]) or [None])[0]
+            region_id = engine_row.get("region_id") if engine_row else None
+            clash = school_catalog.conflict(region_id, short, current["id"])
+            if clash is not None:
+                raise SchoolShortNameConflict(short, str(clash["full_name"]))
+            occupant = con.execute(
+                "SELECT full_name FROM schools WHERE short_name = ? AND id <> ?",
+                (short, current["id"]),
+            ).fetchone()
+            if occupant is not None:
+                raise SchoolShortNameConflict(short, str(occupant["full_name"]))
+            con.execute(
+                "UPDATE schools SET short_name = ?, updated_at = ? WHERE id = ?",
+                (short, questions.now_iso(), current["id"]),
+            )
             con.commit()
-            return {"school": _school(existing), "created": False}
-        conflict = con.execute(
-            "SELECT full_name FROM schools WHERE short_name = ?", (short,)
-        ).fetchone()
-        if conflict is not None:
-            raise SchoolShortNameConflict(short, str(conflict["full_name"]))
-        school = _insert_school(con, full, short)
-        con.commit()
+            school = {"id": current["id"], "full_name": current["full_name"],
+                      "short_name": short}
+            engine_job = (dict(school), "",
+                          "简称写回：「" + current["short_name"] + "」→「" + short + "」")
+            outcome = {"school": school, "created": False, "updated": True}
+        else:
+            # 字典里已有同全称的行：一律沿用它的 code（一个学校一个身份），
+            # 绝不另签发一个号——换号会让已经引用旧号的老批次挂空。
+            engine_row = school_catalog.find_by_name(full)
+            ident = str((engine_row or {}).get("id") or "")
+            current_short = str((engine_row or {}).get("short_name") or "")
+            conflict = con.execute(
+                "SELECT full_name FROM schools WHERE short_name = ? AND id <> ?",
+                (short, ident),
+            ).fetchone()
+            if conflict is not None:
+                raise SchoolShortNameConflict(short, str(conflict["full_name"]))
+            if engine_row is not None and short != current_short:
+                clash = school_catalog.conflict(engine_row.get("region_id"), short, ident)
+                if clash is not None:
+                    raise SchoolShortNameConflict(short, str(clash["full_name"]))
+            area = _clean(region, 60)
+            if not area:
+                area, _region_id = school_catalog.derive_region(full)
+            school = _insert_school(con, full, short, school_id=ident)
+            con.commit()
+            note = ("登记学校：简称「" + short + "」" if ident
+                    else "新建学校：简称「" + short + "」")
+            engine_job = (dict(school), area, note)
+            outcome = {"school": school, "created": True, "updated": False}
     except BaseException:
         con.rollback()
         raise
     finally:
         con.close()
-    return {"school": school, "created": True}
+    audit: list[str] = []
+    if engine_job is not None:
+        record, area, note = engine_job
+        school_catalog.upsert(record, area)
+        audit.append(_audit("学校字典写入", record["full_name"], note))
+        # 预填快照里还留着旧简称：不清掉，下一批卷子会按旧名认错学校。
+        from . import autofill_store
+
+        autofill_store.invalidate_dict_snapshot()
+    outcome["audit"] = audit
+    return outcome
 
 
 def ensure_school(school_id: Any, full_name: Any, short_name: Any = "") -> dict[str, Any] | None:

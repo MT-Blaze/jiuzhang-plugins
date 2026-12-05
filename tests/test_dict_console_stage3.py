@@ -73,8 +73,8 @@ class MigrationTest(unittest.TestCase):
         with service.session(self.db_path) as conn:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
-    def test_fresh_build_is_v17_with_versions(self) -> None:
-        self.assertEqual(self._version(), 18)
+    def test_fresh_build_is_v20_with_versions(self) -> None:
+        self.assertEqual(self._version(), 20)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -115,7 +115,7 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("version_id", self._columns("dim_textbooks"))
         report = builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.assertFalse(report.created)
-        self.assertEqual(self._version(), 18)
+        self.assertEqual(self._version(), 20)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -723,7 +723,7 @@ class LinkageRouteTest(unittest.TestCase):
                 deps = [d.call for d in route.dependant.dependencies]
                 self.assertTrue(any(call.__name__ == "require_write_token" for call in deps),
                                 path)
-        self.assertEqual(writes, 7)
+        self.assertEqual(writes, 9)
 
 
 class LinkageRedLineTest(unittest.TestCase):
@@ -761,10 +761,12 @@ class LinkageRedLineTest(unittest.TestCase):
         self.assertIn("dict_console_linkage.css", html)
         catalog = (PLUGIN_ROOT / "backend" / "bank_engine" / "console_catalog.py").read_text(
             encoding="utf-8")
-        # 知识点与考点不再各自挂 linkage 标记，统一收进 knowledge-linkage 这张联动子页签
+        # v20：知识点改挂模块，联动区拆成两张子页签——模块联动为主，章节树降级为「教材对照」
         self.assertIn(
-            '"key": "knowledge-linkage", "label": "知识点与考点", "mode": "linkage"', catalog)
-        self.assertEqual(catalog.count('"sub": "knowledge-linkage"'), 2)
+            '"key": "knowledge-modules", "label": "知识点与考点", "mode": "module-linkage"', catalog)
+        self.assertIn(
+            '"key": "knowledge-linkage", "label": "教材对照", "mode": "linkage"', catalog)
+        self.assertEqual(catalog.count('"sub": "knowledge-modules"'), 2)
 
     def test_ghost_row_is_the_only_inline_add_entry(self) -> None:
         tree = (CONSOLE_DIR / "linkage_tree.js").read_text(encoding="utf-8")

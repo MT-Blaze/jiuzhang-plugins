@@ -62,7 +62,8 @@
       onPlainInput: function () { onPlainMetaInput(); },
       onSourceEdited: function () { panel.srcNameEdited = true; fitNameHeight(); },
       onSourceBlur: function () { onSourceNameBlur(); },
-      onBodySchool: function (record) { bindBodySchool(record); }
+      onBodySchool: function (record) { bindBodySchool(record); },
+      onBodySchoolRename: function (record) { renameBodySchool(record); }
     });
 
     function text(value) { return String(value == null ? "" : value).trim(); }
@@ -135,6 +136,18 @@
       fields.refresh();
     }
 
+    /** 简称写回字典以后：明细那一行换字再排同步（不走 addSchoolRecord，免得再报一次重复）。 */
+    function renameBodySchool(record) {
+      if (!record || !record.id) return;
+      (panel.schools || []).forEach(function (item) {
+        if (text(item.id) !== text(record.id)) return;
+        item.full_name = text(record.full_name || item.full_name);
+        item.short_name = text(record.short_name || item.short_name);
+      });
+      panel.bodyAutoSchoolId = text(record.id);
+      renderSchools();
+      queueMetaSync();
+    }
     function rememberBodySchool(meta) {
       panel.bodyAutoSchoolId = "";
       var body = text(meta && meta.body);
@@ -402,7 +415,40 @@
       node.removeAttribute("data-loading");
     }
 
+    /** 打字时绝不整块重画：记下焦点与选区，画完原样还回去（「闪」就是这么来的）。 */
+    function keepFocus(run) {
+      var node = dom.panelMetaSecEl;
+      var active = document.activeElement;
+      var tracked = (node && active && node.contains(active)) ? active : null;
+      var start = -1;
+      var end = -1;
+      if (tracked) {
+        try { start = tracked.selectionStart; end = tracked.selectionEnd; }
+        catch (error) { start = -1; }
+      }
+      run();
+      if (!tracked) return;
+      if (document.activeElement !== tracked) {
+        try { tracked.focus({ preventScroll: true }); }
+        catch (error) { try { tracked.focus(); } catch (ignored) { /* 节点已不在 DOM 里 */ } }
+      }
+      if (start != null && start >= 0 && typeof tracked.setSelectionRange === "function") {
+        try { tracked.setSelectionRange(start, end); } catch (error) { /* 非文本输入框 */ }
+      }
+    }
+
+    function focusInsideMeta() {
+      var node = dom.panelMetaSecEl;
+      var active = document.activeElement;
+      return Boolean(node && active && active !== document.body && node.contains(active));
+    }
+
     function renderBatchMeta() {
+      // 打字时只重画值，绝不换掉正在编辑的 DOM：焦点与光标由 keepFocus 兜住。
+      keepFocus(renderBatchMetaNow);
+    }
+
+    function renderBatchMetaNow() {
       // 元数据没到手就先不画：空值一笔都不许落到输入框里。
       if (panel.metaLoading && text(panel.batchId)) return;
       var meta = panel.batchMeta || {};
@@ -470,6 +516,8 @@
 
     function loadBatchMeta(batchId) {
       var id = text(batchId);
+      // 同一批回执 + 光标在这一屏里：绝不整段 hidden（焦点当场丢，就是「闪」的根）。
+      var typing = id === text(panel.schoolBatchId) && focusInsideMeta();
       panel.batchId = id;
       if (!id) {
         panel.batchCard = null;
@@ -479,7 +527,7 @@
         renderBatchMeta();
         return Promise.resolve(null);
       }
-      setMetaLoading(true);
+      if (!typing) setMetaLoading(true);
       return hostCall("pending.batch_list", {}).then(function (result) {
         var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
         var card = null;
@@ -489,12 +537,12 @@
         if (!card) return null;
         panel.batchCard = card;
         panel.batchMeta = (card.meta && typeof card.meta === "object") ? card.meta : {};
-        setMetaLoading(false);
+        if (!typing) setMetaLoading(false);
         // 一次画好：值、字典 ID、卷名全来自 meta_json，不再现场解析。
         renderBatchMeta();
         return card;
       }).catch(function () {
-        setMetaLoading(false);
+        if (!typing) setMetaLoading(false);
         renderBatchMeta();
         return null;
       });
@@ -506,9 +554,7 @@
       return loadBatchMeta(id);
     }
 
-    function bindFields() {
-      fields.bindFields();
-    }
+    function bindFields() { fields.bindFields(); }
 
     return {
       applyMetaSync: applyMetaSync,

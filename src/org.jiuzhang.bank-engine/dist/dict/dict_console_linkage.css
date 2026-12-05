@@ -329,3 +329,38 @@
   .dkl-ops,
   .dc-ghost-add { transition: none; }
 }
+
+/* ---------- v20 模块树（linkage_modules.js）：搜索区 + 模块行 ----------
+ * 教材章节已另开「教材对照」标签页，这一页的主线是模块 → 知识点 → 考点。 */
+.dkm-search {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0 4px 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.dkm-search-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.86rem;
+}
+.dkm-search-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dkm-results { max-height: 300px; overflow-y: auto; }
+.dkm-search-head {
+  list-style: none;
+  padding: 4px;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+/* 搜索结果行里标出所属模块；没模块的写「未挂模块」，只做提示不抢正文 */
+.dkm-modules-hint { flex: none; max-width: 46%; overflow-wrap: anywhere; color: var(--muted); }
+.dkm-module > .dkl-row { background: var(--paper-deep); }
+.dkm-module > .dkl-row .dkl-name { font-size: 0.95rem; font-weight: 600; }
+.dkm-point-list { min-width: 0; }

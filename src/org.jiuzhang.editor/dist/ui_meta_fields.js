@@ -181,8 +181,16 @@
       setMode: setBodyMode,
       getMode: function () { return bodyMode; },
       setSchool: function (record) { bodySchool = record || null; },
+      // 选中学校后地区级联往上填：市级 → 自动带出父省，与文件名预填同一条路。
+      setRegion: function (name) { if (cascade) cascade.setByName(name); },
+      getRegion: function () { return valueOf("region"); },
+      getProvince: function () { return combos.region ? combos.region.getValue() : ""; },
       onChange: function (record) {
         if (record && typeof deps.onBodySchool === "function") deps.onBodySchool(record);
+      },
+      // 简称写回字典：明细学校那一份记录要跟着换字，再排一次整批同步。
+      onRenamed: function (record) {
+        if (typeof deps.onBodySchoolRename === "function") deps.onBodySchoolRename(record);
       }
     }) : null;
 
@@ -258,7 +266,6 @@
         if (bodyMode === "org") {
           if (combos.body) combos.body.clear();
           bodySchool = null;
-          if (school) school.setFullName("");
         } else if (combos.body_org) {
           combos.body_org.clear();
         }
@@ -301,8 +308,7 @@
           short_name: text(known.short_name || known.full_name)
         };
         setBodyMode("school", { silent: true });
-        setValue("body", bodySchool.short_name);
-        if (school) school.setFullName(bodySchool.full_name);
+        if (school) school.setFromMeta(bodySchool);
         if (school) school.renderRegion();
         return;
       }
@@ -311,7 +317,7 @@
         setBodyMode(text(meta.exam_org_id) ? "org" : "school", { silent: true });
         setValue("body", "");
         if (combos.body_org) setValue("body_org", "");
-        if (school) school.setFullName("");
+        if (school) school.clear();
         if (school) school.renderRegion();
         return;
       }
@@ -320,7 +326,7 @@
       setBodyMode("org", { silent: true });
       setValue("body", "");
       setValue("body_org", orgName || body);
-      if (school) school.setFullName("");
+      if (school) school.clear();
       if (school) school.renderRegion();
     }
 
@@ -394,36 +400,29 @@
           onChanged: function () { deps.onChange(); }
         });
       }
-      // 主体·学校：学校字典可搜；主体·机构：dict_exam_orgs 与历史值，允许手打新机构。
-      makeCombo("body", dom.panelMetaBodyEl, {
-        strict: false,
-        allowFreeText: true,
-        preferRemote: true,
-        emptyText: "学校字典里没有这一所",
-        onAccept: function (item, typed) { if (school) school.accept(item, typed); }
-      });
+      // 主体·学校：两个输入框（全称 / 简称）都能搜，候选、键盘与只读回显都在
+      // ui_meta_school.js；这里只把这一格注册进 combos，字段读写的口径一条不变。
+      // 主体·机构：dict_exam_orgs 与历史值，允许手打新机构。
+      if (school) {
+        combos.body = school.combo();
+      } else {
+        makeCombo("body", dom.panelMetaBodyEl, {
+          strict: false,
+          allowFreeText: true,
+          preferRemote: true,
+          emptyText: "学校字典里没有这一所"
+        });
+      }
       makeCombo("body_org", orgInput, {
         strict: false,
         allowFreeText: true,
         emptyText: "没有这个机构，确认后按手填主体记住"
       });
       bindBodySegment();
-      // 全称可改：老师改完就算「考试主体的规范名」，落库时进 exam_org_name。
-      if (bodyFullInput) {
-        bodyFullInput.addEventListener("input", function () {
-          if (bodySchool) bodySchool.full_name = text(bodyFullInput.value);
-          if (typeof deps.onChange === "function") deps.onChange();
-        });
-        bodyFullInput.addEventListener("blur", function () {
-          var value = text(bodyFullInput.value);
-          if (bodySchool && !value) {
-            // 清空全称不算改：退回字典里那一行的全称。
-            bodySchool.full_name = bodySchool.short_name;
-            if (school) school.setFullName(bodySchool.full_name);
-          }
-          if (typeof deps.onChange === "function") deps.onChange();
-        });
-      }
+      // 全称的输入监听整段撤掉：选中后它是只读展示，打字只用于搜学校（由
+      // ui_meta_school 接管）。从前每敲一个字就 onChange → 整批 set_meta → 回执重绘，
+      // 就是「打一个字闪一下」的根因。
+
       // 学年在 ui_meta_year.js：年份 + 学期 ↔ 区间，改学年反推年份。
       if (year) year.bindYear();
       [dom.panelMetaYearEl, dom.panelMetaMonthEl, dom.panelMetaMockRoundEl]

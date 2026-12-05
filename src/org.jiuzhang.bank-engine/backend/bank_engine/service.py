@@ -7,10 +7,15 @@ from __future__ import annotations
 
 import sqlite3
 import tomllib
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
+from .dao_base import session
+from .service_module import (
+    linkage_add_point_to_module,
+    linkage_module_points,
+    linkage_modules,
+)
 from . import (
     builder,
     dao_base,
@@ -18,6 +23,7 @@ from . import (
     dao_dictionary,
     dao_dimensions,
     dao_linkage,
+    dao_module_map,
     dao_questions,
     entry,
     seeding,
@@ -53,15 +59,6 @@ def _bounds(limit: int, offset: int) -> tuple[int, int]:
     if offset < 0:
         raise ValueError("offset 不能为负数")
     return limit, offset
-
-
-@contextmanager
-def session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
-    conn = dao_base.connect(db_path)
-    try:
-        yield conn
-    finally:
-        conn.close()
 
 
 def ensure_ready(db_path: Path | None = None) -> EngineStatus:
@@ -172,6 +169,30 @@ def knowledge_points(
             keyword=keyword,
         )
         return items, total
+
+
+def knowledge_points_with_modules(
+    *,
+    subject_id: int | None = None,
+    keyword: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+    db_path: Path | None = None,
+) -> tuple[tuple[KnowledgePoint, ...], dict[int, tuple[Module, ...]], int]:
+    """知识点检索 + 每个点已挂的模块：录题端据此判断能不能自动带出模块。
+
+    三张表分三步读（知识点 / 桥表 / 模块），组装留在这一层，不做连级 JOIN。
+    """
+    limit, offset = _bounds(limit, offset)
+    with session(db_path) as conn:
+        items = dao_dimensions.list_knowledge_points(
+            conn, subject_id=subject_id, keyword=keyword, limit=limit, offset=offset
+        )
+        total = dao_dimensions.count_knowledge_points(
+            conn, subject_id=subject_id, keyword=keyword
+        )
+        modules = dao_module_map.point_modules_map(conn, [item.id for item in items])
+        return items, modules, total
 
 
 def knowledge_point(point_id: int, *, db_path: Path | None = None) -> KnowledgePoint | None:
@@ -406,16 +427,19 @@ def linkage_reorder(
 
 
 def linkage_add_point(
-    chapter_id: int,
+    chapter_id: int | None,
     name: str,
     code: str | None = None,
     sort_order: int | None = None,
     *,
+    subject_id: int | None = None,
     db_path: Path | None = None,
 ) -> LinkedKnowledgePoint:
+    """新建知识点：v20 起章节可选，不挂章节时必须给 subject_id。"""
     with session(db_path) as conn:
         return dao_linkage.add_point(
-            conn, chapter_id, name, code=code, sort_order=sort_order
+            conn, chapter_id, name, code=code, sort_order=sort_order,
+            subject_id=subject_id,
         )
 
 
@@ -471,13 +495,17 @@ __all__ = [
     "exam_points",
     "knowledge_point",
     "knowledge_points",
+    "knowledge_points_with_modules",
     "knowledge_tree",
     "linkage_add_exam_point",
+    "linkage_add_point_to_module",
     "linkage_add_tag",
     "linkage_chapter_points",
     "linkage_chapter_tree",
     "linkage_delete_exam_point",
     "linkage_exam_point_tags",
+    "linkage_module_points",
+    "linkage_modules",
     "linkage_point_exam_points",
     "linkage_remove_tag",
     "linkage_reorder",

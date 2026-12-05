@@ -14,7 +14,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
-from . import dao_dictionary, regions
+from . import dao_dictionary, dao_module_map, regions
 from .models import (
     NewExam,
     NewImage,
@@ -482,6 +482,12 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
     if missing_points:
         raise EntryRejected("知识点编码不在字典里：" + "、".join(missing_points))
 
+    # v20 题干模块的来源：老师显式指定优先；没指定时由选中的知识点自动带出，
+    # 只有「全部知识点唯一指向同一个模块」才带，跨模块或没有模块一律留空。
+    module_id = _module_id(conn, document, stem_doc, subject_id=subject.id)
+    if module_id is None:
+        module_id = dao_module_map.derived_module_id(conn, list(point_ids))
+
     exam, exam_name = _exam(
         conn,
         document,
@@ -509,7 +515,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         stem_key=_stem_key(document, stem_doc),
         prompt=_text(document.get("prompt"), 5000),
         ordinal=_ordinal(document),
-        module_id=_module_id(conn, document, stem_doc, subject_id=subject.id),
+        module_id=module_id,
         exam_name=exam_name,
     )
 

@@ -537,12 +537,17 @@
                 <label class="ep-body-line">
                   <span class="ep-body-line-label">学校全称</span>
                   <input id="epMetaBodyFull" class="ep-input" type="text" maxlength="120"
-                         autocomplete="off" placeholder="选到学校后自动带出，可改">
+                         autocomplete="off" placeholder="搜全称也能找到；选中后只读">
                 </label>
                 <p class="ep-body-region" id="epMetaBodyRegion" hidden>
                   <span class="ep-body-line-label">所在地区</span>
                   <span class="ep-body-region-text" id="epMetaBodyRegionText"></span>
                 </p>
+                <p class="ep-body-hint" id="epMetaBodyHint" role="status" hidden></p>
+                <div class="ep-body-swap">
+                  <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolChange"
+                          hidden>换一所学校</button>
+                </div>
               </div>
               <label class="ep-body-line" id="epBodyOrgLine" hidden>
                 <span class="ep-body-line-label">机构名</span>

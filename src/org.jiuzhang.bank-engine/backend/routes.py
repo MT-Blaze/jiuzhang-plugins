@@ -149,7 +149,7 @@ def engine_knowledge_points(
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    items, total = service.knowledge_points(
+    items, modules, total = service.knowledge_points_with_modules(
         subject_id=subject_id,
         keyword=q.strip() or None,
         limit=limit,
@@ -163,6 +163,10 @@ def engine_knowledge_points(
                 "name": item.name,
                 "code": item.code,
                 "parent_id": item.parent_id,
+                # v20：录题端拿它判断「这组知识点能不能自动带出模块」。
+                "module_ids": [module.id for module in modules.get(item.id, ())],
+                "module_codes": [module.code for module in modules.get(item.id, ())],
+                "module_names": [module.name for module in modules.get(item.id, ())],
             }
             for item in items
         ],
@@ -307,6 +311,31 @@ def _id_list(payload: dict[str, Any], key: str) -> list[int]:
     return values
 
 
+def _point_payload(payload: dict[str, Any]) -> tuple[str, str | None, int | None]:
+    """新增知识点的三件套校验：两条建点路由（章节 / 模块）共用，口径只写一遍。"""
+    name = payload.get("name")
+    if not isinstance(name, str):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "bad_request", "message": "缺少知识点名称（name 字段）"},
+        )
+    code = payload.get("code")
+    if code is not None and not isinstance(code, str):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "bad_request", "message": "code 必须是字符串"},
+        )
+    sort_order = payload.get("sort_order")
+    if sort_order is not None and (
+        not isinstance(sort_order, int) or isinstance(sort_order, bool)
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "bad_request", "message": "sort_order 必须是整数"},
+        )
+    return name, code, sort_order
+
+
 @router.get("/api/bank/engine/linkage/chapter-tree", summary="教材章节树：全局设置选定教材后整树读出")
 def engine_linkage_chapter_tree(textbook_id: int = Query(ge=1)) -> dict[str, Any]:
     nodes = _guard(lambda: service.linkage_chapter_tree(textbook_id))
@@ -329,6 +358,52 @@ def engine_linkage_version_tree(
 def engine_linkage_chapter_points(chapter_id: int) -> dict[str, Any]:
     items = _guard(lambda: service.linkage_chapter_points(chapter_id))
     return {"items": [asdict(item) for item in items], "total": len(items)}
+
+
+@router.get("/api/bank/engine/linkage/modules", summary="模块清单：按学科列出 18 个模块与已挂知识点数")
+def engine_linkage_modules(
+    subject_id: int | None = Query(default=None, ge=1),
+) -> dict[str, Any]:
+    items = _guard(lambda: service.linkage_modules(subject_id=subject_id))
+    return {"items": [asdict(item) for item in items], "total": len(items)}
+
+
+@router.get(
+    "/api/bank/engine/linkage/modules/{module_id}/points",
+    summary="模块知识点清单：按 knowledge_module_map 的 sort_order",
+)
+def engine_linkage_module_points(module_id: int) -> dict[str, Any]:
+    items = _guard(lambda: service.linkage_module_points(module_id))
+    return {"items": [asdict(item) for item in items], "total": len(items)}
+
+
+@router.put(
+    "/api/bank/engine/linkage/modules/{module_id}/points/order",
+    summary="模块内知识点拖拽排序：提交完整清单，sort_order 落 bridge 表",
+    dependencies=[Depends(require_write_token)],
+)
+def engine_linkage_module_points_order(
+    module_id: int, payload: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    ids = _guard(lambda: _id_list(payload, "point_ids"))
+    _guard(lambda: service.linkage_reorder("module_points", module_id, ids))
+    return {"saved": True, "count": len(ids)}
+
+
+@router.post(
+    "/api/bank/engine/linkage/modules/{module_id}/points",
+    summary="在模块下新建知识点：学科继承模块，不再要求先挂章节",
+    dependencies=[Depends(require_write_token)],
+)
+def engine_linkage_add_point_to_module(
+    module_id: int, payload: dict[str, Any] = Body(...)
+) -> dict[str, Any]:
+    name, code, sort_order = _point_payload(payload)
+    return asdict(_guard(
+        lambda: service.linkage_add_point_to_module(
+            module_id, name, code=code, sort_order=sort_order
+        )
+    ))
 
 
 @router.get("/api/bank/engine/linkage/points/{point_id}/exam-points", summary="知识点考点清单")
@@ -390,26 +465,7 @@ def engine_linkage_exam_point_tags_order(
 def engine_linkage_add_point(
     chapter_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    name = payload.get("name")
-    if not isinstance(name, str):
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "bad_request", "message": "缺少知识点名称（name 字段）"},
-        )
-    code = payload.get("code")
-    if code is not None and not isinstance(code, str):
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "bad_request", "message": "code 必须是字符串"},
-        )
-    sort_order = payload.get("sort_order")
-    if sort_order is not None and (
-        not isinstance(sort_order, int) or isinstance(sort_order, bool)
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "bad_request", "message": "sort_order 必须是整数"},
-        )
+    name, code, sort_order = _point_payload(payload)
     return asdict(_guard(
         lambda: service.linkage_add_point(
             chapter_id, name, code=code, sort_order=sort_order

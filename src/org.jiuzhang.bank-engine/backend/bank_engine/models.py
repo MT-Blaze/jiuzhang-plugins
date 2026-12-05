@@ -300,6 +300,18 @@ class Module:
 
 
 @dataclass(frozen=True)
+class ModuleStat:
+    """模块 + 已挂知识点数：模块树的徽标数字，跨表计数在应用层拼。"""
+
+    id: int
+    code: str
+    name: str
+    sort_order: int
+    subject_id: int
+    point_count: int = 0
+
+
+@dataclass(frozen=True)
 class School:
     id: int
     name: str
