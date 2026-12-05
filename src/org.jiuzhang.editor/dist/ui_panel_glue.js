@@ -11,7 +11,6 @@
     var coreState = deps.coreState;
     var GHOST_DELAY_MS = coreState.GHOST_DELAY_MS;
     var LAMP_DELAY_MS = coreState.LAMP_DELAY_MS;
-    var TAG_LIMIT = coreState.TAG_LIMIT;
     var applySelection = deps.applySelection;
     var applyMetaSync = deps.applyMetaSync;
     var el = deps.el;
@@ -23,8 +22,6 @@
     var panelSay = deps.panelSay;
     var parseExamSource = deps.parseExamSource;
     var publish = deps.publish;
-    var splitTags = deps.splitTags;
-    var toggleExamPoint = deps.toggleExamPoint;
     var toggleKnowledge = deps.toggleKnowledge;
     var imageBodyEl = deps.dom.imageBodyEl;
     var panelMetaBodyEl = deps.dom.panelMetaBodyEl;
@@ -39,27 +36,20 @@
     var panelMetaSubjectEl = deps.dom.panelMetaSubjectEl;
     var panelMetaYearEl = deps.dom.panelMetaYearEl;
     var panelSrcNameEl = deps.dom.panelSrcNameEl;
-    var panelStdNameEl = deps.dom.panelStdNameEl;
-    var panelGhostTagMenuEl = deps.dom.panelGhostTagMenuEl;
-    var panelGhostExamPointMenuEl = deps.dom.panelGhostExamPointMenuEl;
     var panelGhostKnowledgeMenuEl = deps.dom.panelGhostKnowledgeMenuEl;
     var panelKnowledgeListEl = deps.dom.panelKnowledgeListEl;
     var panelMetaFoldEl = deps.dom.panelMetaFoldEl;
-    var panelMetaSceneEl = deps.dom.panelMetaSceneEl;
     var panelMetaSecEl = deps.dom.panelMetaSecEl;
     var panelMetaSummaryEl = deps.dom.panelMetaSummaryEl;
-    var panelMountedEl = deps.dom.panelMountedEl;
     var panelRoot = deps.dom.panelRoot;
-    var panelTagListEl = deps.dom.panelTagListEl;
-    var panelTagsEl = deps.dom.panelTagsEl;
     var panelToolsEl = deps.dom.panelToolsEl;
     var renderBodyEl = deps.dom.renderBodyEl;
     var sourceBodyEl = deps.dom.sourceBodyEl;
 
-  // ---------- 幽灵胶囊（军令 #29 / #30）：标签与考点共用一套 ----------
+  // ---------- 幽灵胶囊（军令 #29 / #30）：知识点 ----------
   // 空壳、候选、高亮与已经挂上的胶囊都在 dist/ui_capsule.js 里；
   // 这里只把元素、宿主通道与要回写的地方交进去。
-  /** 当前学科名 → dict_subjects.id：考点/知识点候选必须按当前学科收口。 */
+  /** 当前学科名 → dict_subjects.id：知识点候选必须按当前学科收口。 */
   function currentSubjectId() {
     var name = panelMetaSubjectEl ? String(panelMetaSubjectEl.value || "").trim() : "";
     if (!name) return 0;
@@ -77,41 +67,17 @@
     el: el,
     hostCall: hostCall,
     subjectId: currentSubjectId,
-    tagList: panelTagListEl,
-    mountedList: panelMountedEl,
     knowledgeList: panelKnowledgeListEl,
-    tagMenu: panelGhostTagMenuEl,
-    examPointMenu: panelGhostExamPointMenuEl,
     knowledgeMenu: panelGhostKnowledgeMenuEl,
-    tagsValue: function () { return panelTagsEl ? panelTagsEl.value : ""; },
     entry: function () { return panel.currentEntry || {}; },
-    examPointStore: panel,
-    scene: function () { return panelMetaSceneEl ? String(panelMetaSceneEl.value || "") : ""; },
-    commitTags: function (tags) { commitTags(tags); },
-    toggleExamPoint: function (topic) { toggleExamPoint(topic); },
     toggleKnowledge: function (point) { toggleKnowledge(point); },
-    splitTags: splitTags,
     delay: GHOST_DELAY_MS
   });
 
-  function renderTags() { capsule.renderTags(); }
-
-  /** 挂载区一处重画：考点串与知识点串同属「已挂载」，分开画只会漂移。 */
-  function renderMounted() { capsule.renderMounted(); capsule.renderKnowledge(); }
+  /** 挂载区一处重画：知识点串是唯一还挂在这一块的关系。 */
+  function renderMounted() { capsule.renderKnowledge(); }
 
   function wireGhostCell(kind) { capsule.wireCell(kind); }
-
-  function commitTags(tags) {
-    if (!panelTagsEl) return;
-    var list = [];
-    (tags || []).forEach(function (tag) {
-      var one = String(tag == null ? "" : tag).trim().slice(0, 32);
-      if (one && list.indexOf(one) < 0) list.push(one);
-    });
-    panelTagsEl.value = list.slice(0, TAG_LIMIT).join(",");
-    renderTags();
-    onFormChange();
-  }
 
   /** 从宿主代持的工作清单草稿里重建辅助栏选区——两个帧同时挂载，通知不一定赶得上。 */
   function applyDraftSelection(value) {
@@ -194,8 +160,8 @@
     var value = function (node) { return node ? String(node.value || "") : ""; };
     panel.metaConfirmed = true;
     panel.confirmedMeta = {
+      display_name: value(panelSrcNameEl),
       source_name: value(panelSrcNameEl),
-      std_name: panelStdNameEl ? String(panelStdNameEl.textContent || "").trim() : "",
       year: value(panelMetaYearEl),
       region: value(panelMetaRegionEl),
       grade: value(panelMetaGradeEl),
@@ -215,12 +181,11 @@
     panelSay("批次公共元数据已确认并同步。", "ok", "idle");
   }
 
-  /** 收起来时那一行矮标题要报点什么：标准名最有用，没有就报场景。 */
+  /** 收起来时那一行矮标题要报点什么：卷名最有用。 */
   function renderFoldSummary() {
     if (!panelMetaSummaryEl) return;
-    var std = panelStdNameEl ? String(panelStdNameEl.textContent || "").trim() : "";
-    var scene = panelMetaSceneEl ? String(panelMetaSceneEl.value || "").trim() : "";
-    breath.renderFoldSummary(std || scene || "—");
+    var name = panelSrcNameEl ? String(panelSrcNameEl.value || "").trim() : "";
+    breath.renderFoldSummary(name || "—");
   }
 
     return {
@@ -228,14 +193,12 @@
       breath: breath,
       capsule: capsule,
       collapseMetaSection: collapseMetaSection,
-      commitTags: commitTags,
       confirmMetaSection: confirmMetaSection,
       expandMetaSection: expandMetaSection,
       onCanvasState: onCanvasState,
       onPanelPendingUpdated: onPanelPendingUpdated,
       renderFoldSummary: renderFoldSummary,
       renderMounted: renderMounted,
-      renderTags: renderTags,
       signalCanvasScroll: signalCanvasScroll,
       wireGhostCell: wireGhostCell,
       wireLamp: wireLamp,

@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Any, Callable
 
 from . import mineru_batching
 from ...ai.platform import center as ai_center
+from ...ai.platform import usage as ai_usage
 from . import shared as recognize_shared
 
 logger = logging.getLogger(__name__)
@@ -97,6 +99,7 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                                            "pipeline": "MinerU 逐题批送"}
             _progress(on_progress, route)
 
+        mineru_started = time.monotonic()
         outcomes = await asyncio.to_thread(
             mineru_batching.extract_in_batches,
             [("第%d题.png" % position, data) for position, _index, data in prepared],
@@ -106,6 +109,16 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             wait=MINERU_WAIT_SECONDS,
             on_progress=poll_progress,
             on_batch=poll_batch,
+        )
+        done_count = sum(1 for outcome in outcomes if outcome and outcome.get("ok"))
+        # MinerU 按页计额度，v4 接口不返回 token、更没有缓存统计：token 段如实写 —，
+        # 不拿「估算值」冒充真实用量；耗时才是一次云端解析真正值钱的数字。
+        ai_usage.record(
+            "mineru", binding.model or "mineru", None,
+            elapsed_ms=int((time.monotonic() - mineru_started) * 1000),
+            max_tokens=None, finish_reason="",
+            error="" if done_count else "整批没有一份解析成功",
+            note="%d/%d 份回填成功" % (done_count, len(outcomes)),
         )
         outcome_by_index = {index: outcome
                             for (_position, index, _data), outcome in zip(prepared, outcomes)}

@@ -1,8 +1,8 @@
 /**
- * 幽灵胶囊与标签 / 考点胶囊串（军令 #29 / #30）。
+ * ui_capsule.js —— 幽灵胶囊与知识点胶囊串（军令 #29 / #30）。
  *
  * 胶囊串的尾巴永远挂着一颗虚线空壳「+ 请添加…」；鼠标停在上面 150ms，
- * 它自己活过来变成实心胶囊并接上光标；打字弹出候选（考点带路径），
+ * 它自己活过来变成实心胶囊并接上光标；打字弹出候选（知识点带路径），
  * 回车取第一条上屏，随即长出下一颗空壳；鼠标移出，空壳只是睡回去，不消失。
  *
  * 空壳的「活没活过来」「候选是哪几条」「高亮在第几条」都记在 JzoReactive 的
@@ -13,36 +13,28 @@
 
   var GHOST_TEXT = "+ 请添加…";
   // 宿主每 10 秒最多放 80 个请求：候选条数、搜索节奏、路径解析都得有节制。
-  var GHOST_EXAM_POINT_LIMIT = 8;
+  var GHOST_POINT_LIMIT = 8;
   var GHOST_SEARCH_DELAY_MS = 180;
 
   function create(ctx) {
     var ui = global.JzoReactive.reactive({
-      tag: { state: "idle", items: [], active: -1 },
-      examPoint: { state: "idle", items: [], active: -1 },
       knowledge: { state: "idle", items: [], active: -1 }
     });
     var GHOST_DELAY_MS = ctx.delay || 150;
     // 幽灵胶囊的 DOM 与计时器（不是数据，不进响应式状态）。
-    var ghostState = { tag: null, examPoint: null, knowledge: null };
-    var KINDS = ["tag", "examPoint", "knowledge"];
+    var ghostState = { knowledge: null };
+    var KINDS = ["knowledge"];
 
     function ghostHost(kind) {
-      if (kind === "examPoint") return ctx.mountedList;
-      if (kind === "knowledge") return ctx.knowledgeList;
-      return ctx.tagList;
+      return ctx.knowledgeList;
     }
 
     function ghostMenu(kind) {
-      if (kind === "examPoint") return ctx.examPointMenu;
-      if (kind === "knowledge") return ctx.knowledgeMenu;
-      return ctx.tagMenu;
+      return ctx.knowledgeMenu;
     }
 
     function ghostLabel(kind) {
-      if (kind === "examPoint") return "搜索并挂载考点";
-      if (kind === "knowledge") return "搜索并挂载知识点";
-      return "搜索并添加标签";
+      return "搜索并挂载知识点";
     }
 
     function ensureGhost(kind) {
@@ -159,9 +151,7 @@
       // 每敲一个字就发一次请求，几十个字就能把宿主的限流闸门顶开：等手停下来再查。
       window.clearTimeout(rec.searchTimer);
       rec.searchTimer = window.setTimeout(function () {
-        if (kind === "examPoint") searchGhostExamPoints(query);
-        else if (kind === "knowledge") searchGhostKnowledge(query);
-        else searchGhostTags(query);
+        searchGhostKnowledge(query);
       }, GHOST_SEARCH_DELAY_MS);
     }
 
@@ -175,13 +165,7 @@
           pickGhostItem(kind, ui[kind].active >= 0 ? ui[kind].active : 0);
           return;
         }
-        var typed = rec.input ? String(rec.input.value || "").trim() : "";
-        if (!typed) return;
-        // 考点与知识点只能从大纲树里取：凭空造一个节点等于在题库里造假维度。
-        if (kind === "examPoint" || kind === "knowledge") return;
-        closeGhostMenu(kind);
-        resetGhost(kind);
-        ctx.commitTags(ctx.splitTags(ctx.tagsValue()).concat([typed]));
+        // 知识点只能从大纲树里取：凭空造一个节点等于在题库里造假维度。
         return;
       }
       if (key === "Escape") {
@@ -199,12 +183,6 @@
         ui[kind].active = (ui[kind].active + step + count) % count;
         return;
       }
-      if (key === "Backspace" && rec.input && !rec.input.value && kind === "tag") {
-        var list = ctx.splitTags(ctx.tagsValue());
-        if (!list.length) return;
-        list.pop();
-        ctx.commitTags(list);
-      }
     }
 
     /** 落定一颗，下一颗空壳立刻接上：老师可以连着挂好几个，中间不必再点一次。 */
@@ -221,17 +199,8 @@
       if (!item) return;
       closeGhostMenu(kind);
       resetGhost(kind);
-      if (kind === "examPoint") {
-        var node = item.value;
-        ctx.toggleExamPoint({ id: node.id, name: node.name });
-        return;
-      }
-      if (kind === "knowledge") {
-        var point = item.value;
-        ctx.toggleKnowledge({ id: point.id, name: point.name });
-        return;
-      }
-      ctx.commitTags(ctx.splitTags(ctx.tagsValue()).concat([item.name]));
+      var point = item.value;
+      ctx.toggleKnowledge({ id: point.id, name: point.name });
     }
 
     function showGhostMenu(kind, items) {
@@ -240,7 +209,7 @@
     }
 
     /** 候选菜单的签名：内容没变就不重建按钮，免得老师鼠标停在候选上时被换掉。 */
-    var menuSign = { tag: "", examPoint: "" };
+    var menuSign = { knowledge: "" };
 
     function renderGhostMenu(kind) {
       var menu = ghostMenu(kind);
@@ -289,99 +258,22 @@
       });
     });
 
-    function searchGhostTags(query) {
-      var wire = ghostState.tag;
-      var seq = wire ? (wire.seq || 0) + 1 : 1;
-      if (wire) wire.seq = seq;
-      ctx.hostCall("meta.tags", { scene: ctx.scene(), q: query, limit: 8 }).then(function (result) {
-        if (!ghostState.tag || ghostState.tag.seq !== seq) return;
-        var rows = (result && Array.isArray(result.tags)) ? result.tags : [];
-        showGhostMenu("tag", rows.map(function (tag) {
-          return {
-            name: String(tag.name || ""),
-            hint: tag.scene_weight ? "本场景常用" : "",
-            value: String(tag.name || "")
-          };
-        }));
-      }, function () { closeGhostMenu("tag"); });
-    }
-
-    function searchGhostExamPoints(query) {
-      var wire = ghostState.examPoint;
-      var seq = wire ? (wire.seq || 0) + 1 : 1;
-      if (wire) wire.seq = seq;
-      var payload = { q: query, limit: GHOST_EXAM_POINT_LIMIT };
-      var subjectId = ctx.subjectId ? Number(ctx.subjectId()) || 0 : 0;
-      if (subjectId > 0) payload.subject_id = subjectId;
-      ctx.hostCall("bank.engine_exam_points", payload)
-        .then(function (result) {
-          if (!ghostState.examPoint || ghostState.examPoint.seq !== seq) return;
-          var rows = (result && Array.isArray(result.items)) ? result.items : [];
-          showGhostMenu("examPoint", rows.slice(0, GHOST_EXAM_POINT_LIMIT).map(function (node) {
-            return { name: String(node.name || ""), path: "", hint: "", value: node };
-          }));
-        }, function () { closeGhostMenu("examPoint"); });
-    }
-
-    /** 知识点与考点同一种菜：候选来自 35 表的 dim_knowledge_points，不走旧大纲树。 */
+    /** 知识点候选来自 35 表的 dim_knowledge_points，不走旧大纲树。 */
     function searchGhostKnowledge(query) {
       var wire = ghostState.knowledge;
       var seq = wire ? (wire.seq || 0) + 1 : 1;
       if (wire) wire.seq = seq;
-      var payload = { q: query, limit: GHOST_EXAM_POINT_LIMIT };
+      var payload = { q: query, limit: GHOST_POINT_LIMIT };
       var subjectId = ctx.subjectId ? Number(ctx.subjectId()) || 0 : 0;
       if (subjectId > 0) payload.subject_id = subjectId;
       ctx.hostCall("bank.engine_knowledge", payload)
         .then(function (result) {
           if (!ghostState.knowledge || ghostState.knowledge.seq !== seq) return;
           var rows = (result && Array.isArray(result.items)) ? result.items : [];
-          showGhostMenu("knowledge", rows.slice(0, GHOST_EXAM_POINT_LIMIT).map(function (node) {
+          showGhostMenu("knowledge", rows.slice(0, GHOST_POINT_LIMIT).map(function (node) {
             return { name: String(node.name || ""), path: "", hint: "", value: node };
           }));
         }, function () { closeGhostMenu("knowledge"); });
-    }
-
-    /** 标签胶囊：#epTags 只当「逗号串」的存档位，界面上的真身是这一串小胶囊。 */
-    function renderTags() {
-      if (!ctx.tagList) return;
-      var fresh = chipRow("tag");
-      var tags = ctx.splitTags(ctx.tagsValue());
-      tags.forEach(function (tag) {
-        var chip = ctx.el("span", "ep-chip");
-        chip.setAttribute("role", "listitem");
-        chip.setAttribute("data-tag", tag);
-        chip.appendChild(ctx.el("span", "ep-chip-name", tag));
-        var removeBtn = ctx.el("button", "ep-chip-x", "×");
-        removeBtn.type = "button";
-        removeBtn.setAttribute("aria-label", "摘除标签 " + tag);
-        removeBtn.addEventListener("click", function () {
-          ctx.commitTags(ctx.splitTags(ctx.tagsValue()).filter(function (one) { return one !== tag; }));
-        });
-        chip.appendChild(removeBtn);
-        insertChip(ctx.tagList, chip, fresh);
-      });
-    }
-
-    function renderMounted() {
-      if (!ctx.mountedList) return;
-      var entry = ctx.entry() || {};
-      var ids = entry.exam_point_ids || [];
-      var names = entry.exam_point_names || {};
-      var fresh = chipRow("examPoint");
-      // 一道没挂时不写提示话：尾巴上那颗虚线幽灵胶囊本身就是「点一下就能输入」。
-      ids.forEach(function (id) {
-        var chip = ctx.el("span", "ep-chip");
-        chip.setAttribute("data-exam-point", id);
-        chip.appendChild(ctx.el("span", "ep-chip-name", names[id] || id));
-        var removeBtn = ctx.el("button", "ep-chip-x", "摘");
-        removeBtn.type = "button";
-        removeBtn.setAttribute("aria-label", "摘除考点 " + (names[id] || id));
-        removeBtn.addEventListener("click", function () {
-          ctx.toggleExamPoint({ id: id, name: names[id] || id });
-        });
-        chip.appendChild(removeBtn);
-        insertChip(ctx.mountedList, chip, fresh);
-      });
     }
 
     function renderKnowledge() {
@@ -407,13 +299,9 @@
 
     return {
       state: ui,
-      renderTags: renderTags,
-      renderMounted: renderMounted,
       renderKnowledge: renderKnowledge,
       wireCell: wireGhostCell,
       closeMenus: function () {
-        closeGhostMenu("tag");
-        closeGhostMenu("examPoint");
         closeGhostMenu("knowledge");
       }
     };

@@ -14,7 +14,6 @@
     var DRAFT_WORKLIST_KEY = coreState.DRAFT_WORKLIST_KEY;
     var SELECTION_MS = coreState.SELECTION_MS;
     var SOURCE_MAX = coreState.SOURCE_MAX;
-    var TAG_LIMIT = coreState.TAG_LIMIT;
     var TYPE_VALUES = coreState.TYPE_VALUES;
     var WORKLIST_DRAFT_MS = coreState.WORKLIST_DRAFT_MS;
     var fieldAtOffset = deps.fieldAtOffset;
@@ -30,7 +29,7 @@
   var selectionTimer = 0;
   var worklistTimer = 0;
 
-  /** 插件自己的扩展命名空间：模块/卷别在 3.0 契约根上还没有列，先从这里回显。 */
+  /** 插件自己的扩展命名空间：模块在 3.0 契约根上还没有列，先从这里回显。 */
   function editorExt(question) {
     var ext = question && question.extensions ? question.extensions["org.jiuzhang.editor"] : null;
     return ext && typeof ext === "object" ? ext : {};
@@ -47,12 +46,10 @@
       // 字典没到时不拿 L1 顶掉原题难度（L5 会被悄悄降级）；有 code 就原样保留。
       difficulty: String(question.difficulty || "").trim() || DIFFICULTY_VALUES[0] || "",
       grade: trunc(question.grade, 20),
-      tags: (question.tags || []).slice(0, TAG_LIMIT).join(","),
       paper_title: trunc(source.paper_title, 120),
       question_no: trunc(source.question_no, 20),
-      // v18 两层：模块/卷别是题干级，问法/小问序号是问法级；旧题缺列时补空默认值。
+      // v18 两层：模块是题干级，问法/小问序号是问法级；旧题缺列时补空默认值。
       module_code: trunc(question.module_code || extension.module_code, 64),
-      volume_code: trunc(question.volume_code || extension.volume_code, 64),
       prompt: trunc(question.prompt, 5000),
       stem_key: trunc(question.stem_key, 72),
       ordinal: question.ordinal == null ? "" : String(question.ordinal),
@@ -61,11 +58,7 @@
       textbook: trunc(taxonomy.textbook, 64),
       chapter: trunc(taxonomy.chapter, 64),
       section: trunc(taxonomy.section, 64),
-      // 考点/知识点回显走题目自己的 taxonomy；名称映射让胶囊显示中文名而不是 code。
-      exam_point_ids: Array.isArray(taxonomy.exam_point_ids)
-        ? taxonomy.exam_point_ids.slice()
-        : (Array.isArray(taxonomy.topic_ids) ? taxonomy.topic_ids.slice() : []),
-      exam_point_names: Object.assign({}, taxonomy.exam_point_names || {}),
+      // 知识点回显走题目自己的 taxonomy；名称映射让胶囊显示中文名而不是 code。
       knowledge_point_ids: Array.isArray(taxonomy.knowledge_point_ids)
         ? taxonomy.knowledge_point_ids.slice() : [],
       knowledge_names: Object.assign({}, taxonomy.knowledge_names || {})
@@ -125,7 +118,7 @@
       ai_type: parsed.type,
       confidence: typeof item.dev.confidence === "number" ? item.dev.confidence : null,
       defaults: defaultsOf(item),
-      // 待入库池的台账随选区一起走：辅助栏要自己知道「一共几题、几题脏」才敢让那颗钮亮起来。
+      // 待审核池的台账随选区一起走：辅助栏要自己知道「一共几题、几题脏」才敢让那颗钮亮起来。
       pool: poolCounts(),
       images: (question.images || []).slice(0, 32),
       extensions: keepExtensions(question.extensions),

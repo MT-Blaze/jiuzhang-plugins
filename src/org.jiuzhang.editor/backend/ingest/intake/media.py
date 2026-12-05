@@ -45,6 +45,7 @@ async def ocr_image(data: bytes, mime: str) -> tuple[str, str]:
             temperature=0.1,
             max_tokens=4000,
             images=[data_url],
+            task="ocr",
         )
     except Exception as exc:  # noqa: BLE001 — 任何失败都如实报，绝不编题
         return "", f"OCR 调用失败：{exc}"

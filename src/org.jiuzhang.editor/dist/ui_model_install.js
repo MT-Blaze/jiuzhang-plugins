@@ -151,7 +151,7 @@
         lead = kind === "ocr" ? "将丢弃引擎缓存并删除 " : "将先停服务再删除 ";
       }
       if (!window.confirm("确认卸载「" + name + "」？" + lead + scope +
-          "，下次使用要重新安装。已入库题目不受影响。")) return;
+          "，下次使用要重新安装。已保存题目不受影响。")) return;
       busy(button, "卸载中…");
       say("正在卸载" + name + "…");
       hostCall("models.uninstall_" + kind, {}, 60000).then(function (result) {

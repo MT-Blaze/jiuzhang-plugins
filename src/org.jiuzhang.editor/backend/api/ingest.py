@@ -35,6 +35,28 @@ logger = logging.getLogger(__name__)
 _JOB_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jzo-ingest")
 
 
+def _apply_globals(staged: dict[str, Any], globals_hint: Any) -> None:
+    """把宿主送来的全局设置并进刚立好的批次。
+
+    宿主在本机设置里选了学段 / 学科 / 教材版本，上传时随请求送过来：文件名字面没有
+    学科时按它补上（优先级 文件名解析 → 全局设置 → 留空）。兜底失败只记日志，
+    绝不拦住已经立好的批次。
+    """
+    if not isinstance(globals_hint, dict) or not globals_hint:
+        return
+    from ..pending.meta import autofill_globals
+
+    for one in staged.get("batches") or []:
+        batch_id = str((one or {}).get("batch_id") or "")
+        try:
+            report = autofill_globals.apply_global_defaults(batch_id, globals_hint)
+        except Exception:  # noqa: BLE001 - 兜底失败不影响已立好的批次
+            logger.exception("全局设置兜底失败：批次 %s", batch_id)
+            continue
+        if report.get("applied"):
+            one["meta_globals"] = report
+
+
 def _run_job_sync(batch_id: str, jobs: list[dict[str, Any]],
                   layout_engine: str, recognize_engine: str) -> None:
     """工作线程入口：自开事件循环跑完整段后台解析；异常必须留痕，不许被线程池吞掉。"""
@@ -81,6 +103,8 @@ async def ingest_files(background: BackgroundTasks,
         staged = ingest.stage_ingest(files, layout_engine=layout_engine,
                                      recognize_engine=recognize_engine)
         job_groups = staged.pop("jobs", [])
+        # 全局设置兜底：文件名里没有学科时用老师选的那一科补上（上传那一刻就落库）。
+        _apply_globals(staged, payload.get("globals"))
         # 一个文件一个批次：每批各排各的后台解析，互不拖累；
         # submit 本身瞬间返回，重活在 _JOB_POOL 的工作线程里跑，不占事件循环。
         for group in job_groups:

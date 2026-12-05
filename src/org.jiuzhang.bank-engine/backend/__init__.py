@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Any
 
 from jzo_plugin_sdk import PluginContext
 
 from .bank_engine import builder, compat_api, runtime, service as engine_service
 from .routes import router
+
+# 学校字典一页取多少条：与 bank_engine.service.MAX_LIMIT（200）同一个口，
+# 超出就翻页——这是 console_list 的上限，不是这里另立的规矩。
+SCHOOL_PAGE_LIMIT = 200
 
 
 class BankEngineService:
@@ -65,6 +70,57 @@ class BankEngineService:
 
     def stats(self) -> Any:
         return compat_api.stats()
+
+    def dictionaries(self) -> Any:
+        """只读字典快照：录题端预填批次元数据时按名字换 ID。
+
+        只做一件事：把引擎内部已有的字典 dataclass 搬成可序列化结构
+        （bank_engine.service.dictionaries() 与 regions()），不新写 SQL、不碰写路径。
+        引擎没起来或还没建库时回空结构——调用方（录题端预填）不许因为字典缺席
+        把上传流程带崩，拿不到 ID 就留空，绝不猜。
+        """
+        empty: dict[str, Any] = {
+            "grades": [], "subjects": [], "exam_types": [],
+            "exam_levels": [], "regions": [], "schools": [],
+        }
+        try:
+            found = engine_service.dictionaries()
+            regions = engine_service.regions()
+            schools = self._school_dict()
+        except Exception:  # noqa: BLE001 - 字典缺席是常态，不抛给调用方
+            return empty
+        return {
+            "grades": [asdict(item) for item in found.grades],
+            "subjects": [asdict(item) for item in found.subjects],
+            "exam_types": [asdict(item) for item in found.exam_types],
+            "exam_levels": [asdict(item) for item in found.exam_levels],
+            "regions": [asdict(item) for item in regions],
+            # 学校字典只出预填要的几列：认名字、落主键、顺手带出所在地区。
+            "schools": schools,
+        }
+
+    @staticmethod
+    def _school_dict() -> list[dict[str, Any]]:
+        """学校字典：搬 dim_schools 的现成只读查询，按 200 一页取全。
+
+        不新写 SQL：走字典控制台的同一支 console_list（与学校字典页签同一个出口），
+        只把需要的几列搬成可序列化结构。出厂 347 行、超出单页上限时要接着翻页——
+        少一行就可能少认一所学校。
+        """
+        rows: list[dict[str, Any]] = []
+        while True:
+            page, total = engine_service.console_list(
+                "dim_schools", limit=SCHOOL_PAGE_LIMIT, offset=len(rows))
+            for item in page:
+                rows.append({
+                    "id": int(item.id),
+                    "name": str(item.name),
+                    "short_name": str(item.short_name),
+                    "code": str(item.code),
+                    "region_id": None if item.region_id is None else int(item.region_id),
+                })
+            if not page or len(rows) >= int(total):
+                return rows
 
     def metadata(self) -> Any:
         return compat_api.metadata()

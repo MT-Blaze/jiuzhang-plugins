@@ -454,7 +454,7 @@
     ctx.drawImage(entry.bitmap, (THUMB_SIDE - drawW) / 2, (THUMB_SIDE - drawH) / 2, drawW, drawH);
   }
 
-  /** 文件类型角标：图片走缩略图，文档按后缀给一个短标签（PDF / DOCX / TEX …）。 */
+  /** 文件类型角标：图片走缩略图，文档按后缀给一个短标记（PDF / DOCX / TEX …）。 */
   function fileBadge(name) {
     var text = String(name || "");
     var dot = text.lastIndexOf(".");

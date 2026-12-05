@@ -11,7 +11,9 @@
 from __future__ import annotations
 
 import base64
+import logging
 import re
+import time
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -25,12 +27,24 @@ from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
 from . import type_guard
 
+logger = logging.getLogger(__name__)
+
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_CONTEXT_CHARS = 12000
 QUESTION_TYPES = set(type_guard.QUESTION_TYPES)
 # 契约 3.0 起难度是 L1–L5（dict_difficulties 五行）；识别端不许只认前四档。
 DIFFICULTIES = {"L1", "L2", "L3", "L4", "L5"}
+# 解题座的输出上限：4000 会把长解答题截成半截 JSON（B-001 的 12/20/21/22 实测）。
+SOLVE_MAX_TOKENS = 8000
+# 服务端各家写法不一，能表示「撞上限被截断」的都算。
+TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
+SOLVE_RETRY_SUFFIX = (
+    "\n注意：上一轮输出被截断了。这次只输出答案，解析省略到 300 字以内；"
+    "最后一行仍写「答案：<答案>」。"
+)
+# 解析末尾的答案行：容忍 Markdown 粗体/引用符号与全角冒号。
+_ANSWER_LINE_RE = re.compile(r"^[\s>*#_\-]*答案\s*[:：]\s*(.*?)\s*$")
 IMAGE_SUFFIX_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -58,14 +72,19 @@ SYSTEM_PROMPT = (
 )
 
 SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责补答案与解析，不改题干、不改选项。
-只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
-- "answer": 最终答案（选择题写字母如 "A" 或 "AB"；填空题写答案；解答题写最终结果）
-- "solution": 完整解析（推导步骤，公式用 $...$；不要写「答案：」三个字）
-- "note": 一句话说明你的思路（可留空）
+只输出解析正文，不要 JSON，不要 Markdown 代码块，不要解释。
+格式（严格照做）：
+- 先写完整解析正文：推导步骤，公式用 $...$；正文里不要再写「答案：」三个字；
+- 选择题：逐项判断 A、B、C、D 每个选项是否正确，把所有正确选项的字母按字母序写成
+  连续串（多选写连续字母如 AD）；只有一个正确才写一个字母；
+- 填空题写最终值，解答题写最终结果；
+- 解析写完后，另起单独一行写「答案：<答案>」。
 铁律：
 1. 数学事实必须正确；题干已给答案时以其为准，只补推导，不另造答案。
-2. 不得编造题干里没有的条件、数值或图形；信息不足就在 note 里说明。
-3. 解析与答案都不能为空。
+2. 不得编造题干里没有的条件、数值或图形；信息不足就在解析里说明。
+3. 解析不能为空；答案只写在最后一行，且必须与解析正文推导出的结论一致。
+4. 选择题可能有不止一个正确选项：不要默认只有一个，也不要因为题目常见就只写一个；
+   以你逐项判断的结果为准，把所有正确字母写全。
 """
 
 
@@ -236,10 +255,63 @@ def _context_question(context: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _split_answer_line(text: str) -> tuple[str, str]:
+    """解析正文 → (正文, 末尾「答案：…」行的答案)；没有答案行时答案为空串。"""
+    lines = str(text or "").replace("\r\n", "\n").split("\n")
+    for index in range(len(lines) - 1, -1, -1):
+        match = _ANSWER_LINE_RE.match(lines[index])
+        if not match:
+            continue
+        answer = match.group(1).strip(" *_").strip()
+        if not answer:
+            continue
+        body = "\n".join(lines[:index] + lines[index + 1:]).strip()
+        return body, answer
+    return str(text or "").strip(), ""
+
+
+def _parse_solve_content(content: str) -> tuple[str, str, str, str]:
+    """模型输出 → (解析正文, 答案, 答案来源, note)。
+
+    新提示词只要求「正文 + 末尾答案行」；模型若仍按旧契约回 JSON，也照样能读，
+    并从 JSON 的 answer 字段兜底。答案来源只有两种：solution（末尾答案行）与
+    fallback（模型 answer 字段），调用方把后者如实标出去。
+    """
+    text = str(content or "").strip()
+    document: dict[str, Any] | None = None
+    fenced = _strip_fences(text)
+    if fenced.lstrip().startswith("{"):
+        try:
+            loaded = wire.loads(fenced)
+        except (TypeError, ValueError):
+            loaded = None
+        if isinstance(loaded, dict):
+            document = loaded
+    if document is not None:
+        solution = document.get("solution")
+        if solution is None:
+            solution = document.get("analysis")
+        if isinstance(solution, dict):
+            solution = solution.get("content") or solution.get("final") or ""
+        body, from_tail = _split_answer_line(str(solution or ""))
+        note = _raw_text(document.get("note"), 200)
+        if from_tail:
+            return body, from_tail, "solution", note
+        return (str(solution or "").strip(),
+                type_guard.answer_text(document.get("answer")).strip(),
+                "fallback", note)
+    body, from_tail = _split_answer_line(text)
+    if from_tail:
+        return body, from_tail, "solution", ""
+    return body, "", "fallback", ""
+
+
 async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
     """【解析本题】：只补答案与解析，题干与选项原样保留。
 
     不需要题图：老师往往已经识别并改过题干，再让模型看图只会多烧一遍 token。
+    答案与解析来自同一份输出——解析正文末尾的「答案：」行是唯一答案来源，
+    抽不到才回退模型 answer 字段（answer_source=fallback），两者不会互相矛盾。
     """
     question = _context_question(context or {})
     if not question["stem"]:
@@ -250,8 +322,9 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
             "ok": False,
             "detail": "「解题」还没指派可用的模型：先在【API 配置】里填账号、指派任务并保存。",
         }
+    # 不把录入的题型交给模型：第 9–12 题正是被录成 single_choice 的多选题，
+    # 把 type 一起发过去，模型会照着「本题为单选题」自圆其说，只肯写一个字母。
     payload = {
-        "type": question["type"],
         "stem": question["stem"],
         "options": question["options"],
         "answer": question["answer"],
@@ -263,40 +336,96 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
         timeout=120,
         label=binding.name,
     )
-    try:
-        result = await client.chat_completion(
-            system_prompt=SOLVE_SYSTEM_PROMPT,
-            user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
-            temperature=0.1,
-            max_tokens=4000,
+    user_message = "题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False)
+    usage = {"prompt_tokens": 0, "completion_tokens": 0}
+    finish_reason = ""
+    content = ""
+    attempts = 0
+    started = time.monotonic()
+    for attempt in range(2):
+        attempts = attempt + 1
+        try:
+            result = await client.chat_completion(
+                system_prompt=SOLVE_SYSTEM_PROMPT,
+                user_message=user_message + (SOLVE_RETRY_SUFFIX if attempt else ""),
+                temperature=0.1,
+                max_tokens=SOLVE_MAX_TOKENS,
+                task=binding.task,
+            )
+        except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
+            return {"ok": False, "detail": f"模型调用失败：{exc}"}
+        used = result.get("usage") or {}
+        usage["prompt_tokens"] += int(used.get("prompt_tokens") or 0)
+        usage["completion_tokens"] += int(used.get("completion_tokens") or 0)
+        finish_reason = str(result.get("finish_reason") or "").strip().lower()
+        content = str(result.get("content") or "")
+        if finish_reason in TRUNCATED_FINISH_REASONS and attempt == 0:
+            logger.warning(
+                "solve 输出被截断，按缩减提示重试一次：model=%s finish_reason=%s usage=%s",
+                binding.model, finish_reason, usage,
+            )
+            continue
+        break
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    if finish_reason in TRUNCATED_FINISH_REASONS:
+        # 连续两次截断：如实失败并留下 code，绝不把半截解析当成功写库。
+        logger.warning(
+            "solve 连续两次被截断：model=%s finish_reason=%s usage=%s elapsed_ms=%d",
+            binding.model, finish_reason, usage, elapsed_ms,
         )
-    except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
-        return {"ok": False, "detail": f"模型调用失败：{exc}"}
+        return {
+            "ok": False,
+            "code": "truncated",
+            "detail": "模型输出被截断（finish_reason=%s，已重试一次仍截断）：解析太长，"
+                      "建议拆成小问，或换输出上限更大的模型。" % (finish_reason or "length"),
+            "finish_reason": finish_reason,
+            "usage": usage,
+            "attempts": attempts,
+        }
 
-    content = str(result.get("content") or "")
-    try:
-        document = wire.loads(_strip_fences(content))
-    except (TypeError, ValueError):
-        return {"ok": False, "detail": "模型没有返回可解析的 JSON：" + content[:500]}
-    if not isinstance(document, dict):
-        return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
-
-    answer = document.get("answer")
-    if isinstance(answer, list):
-        answer = "".join(str(item) for item in answer)
-    elif isinstance(answer, dict):
-        answer = answer.get("final") or answer.get("content") or ""
-    answer_text = _clean_text(answer, 2000)
-    solution_text = _clean_text(document.get("solution") or document.get("analysis"), 8000)
-    if not solution_text:
+    solution_body, answer_text, answer_source, note_text = _parse_solve_content(content)
+    solution_body = _clean_text(solution_body, 8000)
+    answer_text = _clean_text(answer_text, 2000)
+    if not solution_body:
         return {"ok": False, "detail": "模型没给出解析正文；题干可能不完整，补全后再试。"}
-    polished = question_text.clean_recognized_text(solution_text, "", "解析")
+    if not answer_text:
+        head = content.lstrip()[:1]
+        detail = ("模型返回的 JSON 不完整（很可能被截断），末尾也没有「答案：」行："
+                  if head == "{" else "模型没在解析末尾写「答案：…」行：")
+        logger.warning(
+            "solve 没拿到答案：model=%s finish_reason=%s usage=%s",
+            binding.model, finish_reason, usage,
+        )
+        return {
+            "ok": False,
+            "code": "no_answer",
+            "detail": detail + content[:500],
+            "finish_reason": finish_reason,
+            "usage": usage,
+            "attempts": attempts,
+        }
+    polished = question_text.clean_recognized_text(solution_body, "", "解析")
     solution_text = polished["text"]
+    # 题型双重判定：题干标题优先，答案字母数兜底；只动选择题，填空/解答题的答案不参与。
+    kind, type_source, type_conflict = type_guard.decide_choice_type(
+        question["type"], question["stem"], answer_text, question["options"])
+    if type_conflict:
+        logger.warning(
+            "题型冲突，以判据为准：model=%s raw=%s final=%s source=%s stem=%s",
+            binding.model, question["type"], kind, type_source, question["stem"][:60],
+        )
+    question["type"] = kind
     question["answer"] = answer_text
     question["solution"] = solution_text
-    note = _raw_text(document.get("note"), 200)
+    note = _raw_text(note_text, 200)
     if polished["warnings"]:
         note = "；".join(([note] if note else []) + polished["warnings"])
+    logger.info(
+        "solve ok model=%s attempts=%d finish_reason=%s answer_source=%s type=%s "
+        "type_source=%s prompt_tokens=%d completion_tokens=%d elapsed_ms=%d",
+        binding.model, attempts, finish_reason, answer_source, kind, type_source,
+        usage["prompt_tokens"], usage["completion_tokens"], elapsed_ms,
+    )
     return {
         "ok": True,
         "question": question,
@@ -305,6 +434,13 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
         "warnings": polished["warnings"],
         "mock": bool(result.get("mock")),
         "model": binding.model,
+        "answer_source": answer_source,
+        "type_source": type_source,
+        "type_conflict": type_conflict,
+        "finish_reason": finish_reason,
+        "usage": usage,
+        "attempts": attempts,
+        "elapsed_ms": elapsed_ms,
     }
 
 
@@ -356,6 +492,7 @@ async def recognize(
                 temperature=0.1,
                 max_tokens=4000,
                 images=source_images,
+                task=binding.task,
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
@@ -397,5 +534,11 @@ async def recognize(
             "warnings": warnings,
             "mock": bool(result.get("mock")),
             "model": binding.model,
+            # 截断与用量一并回传：前端与日志能看出这次是不是被 max_tokens 砍断的。
+            "finish_reason": str(result.get("finish_reason") or "").strip().lower(),
+            "usage": {
+                "prompt_tokens": int((result.get("usage") or {}).get("prompt_tokens") or 0),
+                "completion_tokens": int((result.get("usage") or {}).get("completion_tokens") or 0),
+            },
         }
     raise AssertionError("题型重试循环不应越界")

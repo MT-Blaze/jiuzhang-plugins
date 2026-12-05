@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from ..ai.platform import center as ai_center
+from ..ai.platform import usage as ai_usage
 from ..ai.recognition import recognize as ai_recognize
 from jzo_plugin_sdk.security import require_write_token
 
@@ -114,4 +115,7 @@ async def fetch_models(body: ModelsRequest = Body(...)) -> dict:
     dependencies=[Depends(require_write_token)],
 )
 async def recognize(body: RecognizeRequest = Body(...)) -> dict:
-    return await ai_recognize.recognize(body.images, body.context, body.task)
+    # 用量行随响应回传：宿主 relay 收到 ai_log 就落【运行日志】，插件一个字节都不用改。
+    with ai_usage.collect() as ai_log:
+        result = await ai_recognize.recognize(body.images, body.context, body.task)
+    return {**result, "ai_log": list(ai_log)} if ai_log else result

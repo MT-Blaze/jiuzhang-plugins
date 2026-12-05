@@ -12,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import time
 import urllib.request
 import urllib.error
 from typing import Any
 
 from jzo_plugin_sdk import wire
 from .. import providers
+from . import usage as ai_usage
 from .provider import AIProvider
 
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
@@ -32,6 +34,18 @@ def _timeout_from_env() -> int:
 
 
 AI_TIMEOUT = _timeout_from_env()
+
+
+def _log_usage(task: str, model: str, usage: Any, started: float,
+               max_tokens: int | None, finish_reason: str, *,
+               error: str = "", mock: bool = False) -> None:
+    """一次真实调用的收尾记账：时长从这里量的才是这次请求的真实耗时。"""
+    ai_usage.record(
+        task, model or "", usage,
+        elapsed_ms=int((time.monotonic() - started) * 1000),
+        max_tokens=max_tokens, finish_reason=finish_reason,
+        error=error, mock=mock,
+    )
 
 
 class OpenAICompatibleProvider(AIProvider):
@@ -71,6 +85,7 @@ class OpenAICompatibleProvider(AIProvider):
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str | dict[str, Any] | None = None,
         images: list[str] | None = None,
+        task: str = "",
     ) -> dict[str, Any]:
         """调用大模型完成对话。
 
@@ -84,21 +99,31 @@ class OpenAICompatibleProvider(AIProvider):
             tools: OpenAI Function Calling 工具定义数组。
             tool_choice: ``"auto"`` / ``"none"`` 或指定函数。
             images: 可选图片（data URL 或 http(s) URL）；给了就按视觉请求发。
+            task: 任务位（ocr / solve / meta / tikz / mineru / refine），只用于运行日志标签。
 
         Returns:
             {
                 "content": "<模型输出文本>",
                 "tool_calls": [{"id", "type", "function": {"name", "arguments"}}],
                 "usage": {"prompt_tokens": N, "completion_tokens": M},
+                "finish_reason": "stop" | "length" | ...,
                 "model": "<实际使用模型>",
                 "mock": true|false
             }
+
+        finish_reason 原样透传服务端字段：length 表示输出撞到 max_tokens 被截断，
+        调用方据此重试或报错，绝不把半截内容当成完整答案。
 
         Raises:
             urllib.error.HTTPError: 当非 Mock 模式且请求失败时。
         """
         if self._mock_mode:
-            return _mock_chat(system_prompt, user_message)
+            started = time.monotonic()
+            mock_result = _mock_chat(system_prompt, user_message)
+            # Mock 不是真实调用：token 一律不编（日志写 —），但「这次没出网」必须留痕。
+            _log_usage(task, mock_result.get("model") or "mock", None, started,
+                       max_tokens, "", mock=True)
+            return mock_result
 
         target_model = model or self._default_model
         if not target_model:
@@ -140,19 +165,30 @@ class OpenAICompatibleProvider(AIProvider):
             with urllib.request.urlopen(request, timeout=self._timeout) as response:
                 return wire.loads(response.read().decode("utf-8"))
 
+        started = time.monotonic()
         try:
             # urllib 是阻塞 IO：模型响应动辄十几秒，直接调用会把事件循环按住，
             # 底座其他页面（含正在录题的插件）一起卡死。PLUGIN_SPEC §下载约束同口径。
             result = await asyncio.to_thread(_post)
         except urllib.error.HTTPError as exc:
             error_body = exc.read().decode("utf-8", errors="replace")
+            exc.close()
+            # 非 2xx 也记一条：失败原因进面板，已消耗的 token 拿不到就写 —。
+            _log_usage(task, target_model, None, started, max_tokens, "",
+                       error=f"AI API error {exc.code}: {error_body}")
             raise RuntimeError(f"AI API error {exc.code}: {error_body}") from exc
+        except Exception as exc:  # noqa: BLE001 - 超时/断网同样要留一条失败账
+            _log_usage(task, target_model, None, started, max_tokens, "",
+                       error=f"模型调用失败：{exc}")
+            raise
 
         choices = result.get("choices")
         # 内容被服务端拦下时 OpenAI 兼容口会回 "choices": []，裸下标是 IndexError。
         choice = choices[0] if isinstance(choices, list) and choices else {}
         message = choice.get("message", {})
         usage = result.get("usage", {})
+        # 截断只能靠 finish_reason 认：content 永远是非空字符串，光看它分不出「写完了」与「被砍断」。
+        finish_reason = str(choice.get("finish_reason") or "").strip().lower()
 
         tool_calls: list[dict[str, Any]] = []
         for call in message.get("tool_calls") or []:
@@ -172,6 +208,13 @@ class OpenAICompatibleProvider(AIProvider):
                 }
             )
 
+        if not isinstance(usage, dict):
+            usage = {}
+        hit, miss = ai_usage.cache_tokens(usage)
+        _log_usage(task, result.get("model", target_model), usage, started,
+                   max_tokens, finish_reason,
+                   # 空 choices 说明内容被服务端拦下：这次调用成功计费但没产出，要写明。
+                   error="" if choices else "服务端没有返回任何 choice（内容可能被拦下）")
         return {
             "content": message.get("content") or "",
             "tool_calls": tool_calls,
@@ -179,6 +222,9 @@ class OpenAICompatibleProvider(AIProvider):
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
             },
+            # 缓存统计单独一格：DeepSeek 回 hit/miss，其它家不回就是 None（日志写「缓存 —」）。
+            "cache": {"hit_tokens": hit, "miss_tokens": miss},
+            "finish_reason": finish_reason,
             "model": result.get("model", target_model),
             "mock": False,
         }
@@ -210,6 +256,7 @@ async def chat_completion(
     tools: list[dict[str, Any]] | None = None,
     tool_choice: str | dict[str, Any] | None = None,
     images: list[str] | None = None,
+    task: str = "",
 ) -> dict[str, Any]:
     """向后兼容的模块级函数，委托给当前活跃 Provider。"""
     return await get_client().chat_completion(
@@ -222,6 +269,7 @@ async def chat_completion(
         tools=tools,
         tool_choice=tool_choice,
         images=images,
+        task=task,
     )
 
 

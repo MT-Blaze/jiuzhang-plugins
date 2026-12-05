@@ -3,7 +3,7 @@
 判定四件事：
 1. 升级后 user_version=14，``exams`` 三外键齐全，``PRAGMA foreign_key_check`` 为空；
 2. id=1 的「数学」是学科误填，org 清空；
-3. id=4 的「哈尔滨」按跨地市联考落黑龙江、层级 cross_city，学校关系保留；
+3. id=4 的「哈尔滨」按市级联考落黑龙江、层级 cross_city，学校关系保留；
 4. 重复升级幂等，不重复建字典行。
 
 运行：``.venv/Scripts/python.exe -m unittest tests.test_migrate_v14 -v``

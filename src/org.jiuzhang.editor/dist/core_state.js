@@ -80,8 +80,8 @@
   // 源码在两帧之间要整段搬运（辅助栏的批量保存靠它重建题目对象）：
   // 砍到 20000 字会把长解析的尾巴悄悄切掉，题库里就少一截。
   var SOURCE_MAX = 60000;
-  var EXAM_POINT_LIMIT = 8;
-  var TAG_LIMIT = 32;
+  // 知识点一次最多挂 8 个（与旧口径一致），再多老师自己也数不过来。
+  var POINT_LIMIT = 8;
   // 呼吸灯：鼠标在画布某题上停够 200ms 才亮，免得一路扫过去满屏闪。
   var LAMP_DELAY_MS = 200;
   // 幽灵胶囊：停在上面 150ms 自己活过来并接上光标，老师不用点。
@@ -137,7 +137,7 @@
     batchId: "",
     batchCard: null,
     batchMeta: {},
-    // 【确定】之后的公共层：值只在内存里封存，切题保持折叠；入库时才谈同步。
+    // 【确定】之后的公共层：值只在内存里封存，切题保持折叠；保存时才谈同步。
     metaConfirmed: false,
     confirmedMeta: null,
     // 明细学校只存字典记录（id + 全称 + 简称），题目里也只认 school_id。
@@ -151,25 +151,16 @@
     schoolOptions: [],
     schoolQuery: "",
     schoolPending: null,
-    // 学校建档三件套：AI 补全好了没（ready）、请求发出去没（busy）、入库按钮在忙没（approveBusy）。
+    // 学校建档三件套：AI 补全好了没（ready）、请求发出去没（busy）、保存按钮在忙没（approveBusy）。
     schoolConfirmReady: false,
     schoolConfirmBusy: false,
     approveBusy: false,
-    // 11 个主场景由底座给，插件不写死一份名单。
-    scenes: [],
-    tagOptions: [],
     groups: {},
     history: {},
     lastBody: "",
     metaSyncing: false,
     // 标准名双向联动：手改即 manual，元数据再动立刻回 auto。
-    stdManual: false,
-    // 考点节点 id → 名称：模糊搜索要给人看的路径，bank.topics 只给 id 链。
-    examPointNames: {},
-    // 父节点 id → 它那一层的子节点名：查一次路径就把整层名字收下来，不重复问。
-    examPointChildren: {},
-    // 同一层正在飞的路：并发的路径解析共用一个请求，别把宿主问炸。
-    examPointPending: {}
+    stdManual: false
   };
 
     return {
@@ -208,8 +199,7 @@
       SOURCE_MAX: SOURCE_MAX,
       SPLIT_W: SPLIT_W,
       STEM_MAX: STEM_MAX,
-      TAG_LIMIT: TAG_LIMIT,
-      EXAM_POINT_LIMIT: EXAM_POINT_LIMIT,
+      POINT_LIMIT: POINT_LIMIT,
       TYPE_LABELS: TYPE_LABELS,
       TYPE_VALUES: TYPE_VALUES,
       WORKLIST_DRAFT_MS: WORKLIST_DRAFT_MS,

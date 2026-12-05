@@ -82,7 +82,7 @@ def _label(level: str) -> str:
 
 
 def _row_view(row: Any) -> dict[str, Any]:
-    """列表视图：一条一题，带档位标签与可解释数字，不带两侧文档（详情接口才给）。"""
+    """列表视图：一条一题，带档位角标与可解释数字，不带两侧文档（详情接口才给）。"""
     level = str(row["level"] or "")
     return {
         "pool_id": str(row["pool_id"]),
@@ -181,7 +181,7 @@ def get_entry(pool_id: str, *, tier: Any = None) -> dict[str, Any]:
     # 锁前两项这件事只有一条出处：答案明确不同就是锁，不给界面自己判。
     entry["locked_actions"] = [action for action in ANSWER_GATED if answer_state is True]
     entry["tier"] = bank_dedupe.normalize_tier(tier) if tier else bank_dedupe.DEFAULT_TIER
-    # 本函数顶上那句「＋置信度明细」得有实物。档位／标签／百分比／信号全部回读池行里
+    # 本函数顶上那句「＋置信度明细」得有实物。档位／角标／百分比／信号全部回读池行里
     # 存的那一份——尺子只有 ``bank_dedupe.confidence`` 一把（判据 2.6），这里不重算、
     # 不另立第二把；界面拿 ``confidence`` 一个键就能把「像在哪、不像在哪」说明白。
     entry["confidence"] = {
@@ -481,7 +481,7 @@ def _extra_sources(provider_id: str, main: dict[str, Any],
 
 
 def merge_metadata(pool_id: str, *, resolutions: Any = None) -> dict[str, Any]:
-    """只并元数据：来源追加、标签并集、考点并集（主考点仍用主库原题的）。
+    """只并元数据：来源追加。
 
     题干、选项、答案、解析、配图**一个字不动**（判据 4.4）。唯一属性（题型 / 难度）
     两侧都有且不同时，必须由老师用 ``resolutions``（``main`` / ``incoming``）二选一；
@@ -506,24 +506,6 @@ def merge_metadata(pool_id: str, *, resolutions: Any = None) -> dict[str, Any]:
     patch: dict[str, Any] = {}
     changed: dict[str, Any] = {}
     conflicts: list[dict[str, Any]] = []
-
-    main_tags = [t for t in (main.get("tags") or []) if isinstance(t, str)]
-    tags = list(dict.fromkeys([*main_tags, *[t for t in (incoming.get("tags") or [])
-                                                 if isinstance(t, str)]]))
-    if tags != main_tags:
-        patch["tags"] = tags
-        changed["tags"] = tags
-
-    main_tax = dict(main.get("taxonomy") or {})
-    main_ids = [t for t in (main_tax.get("exam_point_ids") or []) if isinstance(t, str)]
-    incoming_ids = [t for t in ((incoming.get("taxonomy") or {}).get("exam_point_ids") or [])
-                    if isinstance(t, str)]
-    merged_ids = list(dict.fromkeys([*main_ids, *incoming_ids]))
-    if merged_ids != main_ids:
-        # 层名一律留主库原题的：主考点不许被池里这条顶掉。
-        main_tax["exam_point_ids"] = merged_ids
-        patch["taxonomy"] = main_tax
-        changed["taxonomy"] = main_tax
 
     for field in REQUIRED_UNIQUE_FIELDS:
         main_value = _unique_values(main, field)
@@ -605,7 +587,7 @@ def add_solution(pool_id: str) -> dict[str, Any]:
 def keep_separate(pool_id: str) -> dict[str, Any]:
     """当一道独立新题写进主库：主库原题不动，闸门照走**显式动作**（判据 4.6/5.5）。
 
-    校验与审核画布入库同一套：答案、占位符、考点三项先点名，再整体过契约
+    校验与审核画布入库同一套：答案、占位符两项先点名，再整体过契约
     （``questions.validate_question(contract_probe(...))``，与 ``pending.service`` 暂存时
     同一句）。**不过就不写库**，条目留在池里，把缺项原样回给老师。
     """
@@ -700,16 +682,13 @@ def _require_main(row: Any) -> dict[str, Any]:
 
 
 def _missing_required(document: dict[str, Any]) -> list[str]:
-    """入库三项先点名（答案、占位符、考点），剩下的交给契约整体校验。"""
+    """入库两项先点名（答案、占位符），剩下的交给契约整体校验。"""
     missing: list[str] = []
     answer = document.get("answer")
     if answer is None or (isinstance(answer, str) and not answer.strip()):
         missing.append("答案")
     if _placeholder_hits(document):
         missing.append("占位符未清")
-    taxonomy = document.get("taxonomy")
-    if not isinstance(taxonomy, dict) or not (taxonomy.get("exam_point_ids") or []):
-        missing.append("考点")
     return missing
 
 

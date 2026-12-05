@@ -13,10 +13,9 @@
   min-height: 0;
   font-size: 13px;
   overflow: hidden;
-  /* 工具栏与公共层收起后的实际高度由 ui_breath.js 量出来写回；
-     公共层与题目层按这两条线依次吸顶。 */
+  /* 工具栏的实际高度由 ui_breath.js 量出来写回（工具栏自己吸顶）；
+     公共层与状态条已改成普通平铺，不再参与吸顶计算。 */
   --ep-tools-sticky: 32px;
-  --ep-meta-sticky: 30px;
 }
 
 .ep-scroll {
@@ -30,9 +29,11 @@
   scrollbar-gutter: stable;
 }
 
-/* ---------- 第一层：批次公共元数据（可折叠） ---------- */
+/* ---------- 第一层：批次公共元数据（普通平铺，不吸顶不折叠） ---------- */
 
-/* 工具栏在滚动区第一位，自己吸顶；公共层与题目层依次叠在它下面。 */
+/* 工具栏在滚动区第一位，自己吸顶：返回列表 / 源码 / 卡片 / 布局永远够得着。
+   批次公共元数据（2026-12-04 用户拍板）取消折叠与吸顶，就是一块普通面板，
+   随滚动区一起滚——老师在这一栏只有这两样东西，不需要再腾地方。 */
 .ep-scroll > .ep-head-tools {
   position: sticky;
   top: 0;
@@ -41,30 +42,15 @@
 }
 
 .ep-scroll > .ep-meta {
-  position: sticky;
-  top: var(--ep-tools-sticky);
-  z-index: 20;
-  background: var(--card);
+  position: static;
 }
 
-/* 公共层展开时题目层照常随内容滚：它一收，题目层再吸顶，
-   否则展开的高面板会把中间的 AI 帮改整段盖在吸顶层下面，点都点不到。 */
-.ep-scroll > .ep-meta[data-fold="open"] {
-  top: auto;
-}
-
-/* ---------- 第二层：当前题与私有元数据（吸在工具栏与公共层底部） ---------- */
+/* ---------- 第二层：当前题状态（题目级元数据已搬进画布题块） ---------- */
 
 .ep-scroll > .ep-head {
-  position: sticky;
-  top: calc(var(--ep-tools-sticky) + var(--ep-meta-sticky));
-  z-index: 19;
+  position: static;
   border: 1px solid var(--line);
   border-radius: 6px;
-}
-
-.ep-scroll > .ep-meta[data-fold="open"] ~ .ep-head {
-  top: auto;
 }
 
 .ep-head {
@@ -133,7 +119,7 @@
   font-size: 11px;
 }
 
-/* 私有字段：三格随面板宽度自适应。标签压在控件上方，窄栏自动折成两行，
+/* 私有字段：三格随面板宽度自适应。字段名压在控件上方，窄栏自动折成两行，
    折下来的那一格占满整行；不再按 84px 死宽把难度下拉挤成一个「L」。 */
 .ep-head-grid {
   display: flex;
@@ -192,7 +178,45 @@
   font-size: 11.5px;
 }
 
-/* ---------- 段二：批次公共元数据的折叠头 ---------- */
+/* 题目面板最底下的单题动作（2026-12-04 用户拍板）：保存吃主色，删除只描边红字。
+   删除紧挨着保存摆，做成实心红太容易误点，所以只给一圈红边 + 红字；
+   真正兜底的是那道二次确认框，按钮样式只是先挡一层。 */
+.ep-head-acts {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.ep-head-acts .ep-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* 描边红字：选择器必须比 .ep-btn 更高特异度——panel_meta.css 排在 panel.css 之后，
+   同特异度会把底色、字色、边线三条一起盖回灰底黑字。 */
+.ep-btn.ep-btn-outline-danger {
+  color: var(--danger);
+  background: transparent;
+  border-color: var(--danger);
+  font-weight: 700;
+}
+
+.ep-btn.ep-btn-outline-danger:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  border-color: var(--danger);
+}
+
+/* ---------- 段二：批次公共元数据的段标题（平铺，不带折叠箭头） ---------- */
+
+.ep-sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0;
+}
 
 .ep-fold-head {
   display: flex;

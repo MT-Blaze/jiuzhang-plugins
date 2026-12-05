@@ -25,6 +25,8 @@
     // 考试主体同时吃历史值与学校远程结果：两边同名的，学校那条优先（才认得出学校）。
     var preferRemote = Boolean(options.preferRemote);
     var seq = ++SEQ;
+    // 锁住的输入框（例如还没选省时的「市」）：不接受输入、不弹候选，值一律清空。
+    var locked = Boolean(options.locked);
     var items = [];
     var remoteItems = [];
     var matches = [];
@@ -231,6 +233,7 @@
 
     /** 离开输入框才判词：打得半截不打断，松手那一刻才要一个确定的字典项。 */
     function validate() {
+      if (locked) return;
       var raw = text(input.value).trim();
       if (!raw) {
         bound = null;
@@ -274,6 +277,7 @@
     }
 
     input.addEventListener("input", function () {
+      if (locked) return;
       query = text(input.value).trim();
       bound = null;
       clearInvalid();
@@ -326,6 +330,19 @@
     return {
       input: input,
       menu: menu,
+      isLocked: function () { return locked; },
+      /** 级联的下一级：上游一清空就锁住，锁住时把残值一并抹掉，绝不留半截旧值。 */
+      setLocked: function (on) {
+        locked = Boolean(on);
+        input.disabled = locked;
+        input.setAttribute("aria-disabled", locked ? "true" : "false");
+        if (locked) {
+          input.value = "";
+          bound = null;
+          clearInvalid();
+          close();
+        }
+      },
       setItems: function (next) { items = Array.isArray(next) ? next.slice() : []; },
       setValue: function (name, id) {
         input.value = text(name);
@@ -354,5 +371,48 @@
     };
   }
 
+  function textOf(value) { return String(value == null ? "" : value).trim(); }
+
+  /**
+   * 字典行 → 候选项：ID 一律用字典主键，名字只当文案。
+   * 抽到这里是因为好几个字段共用同一条转换，各写一份迟早会走形。
+   */
+  function rowsToItems(rows, hint, kind) {
+    return (rows || []).map(function (row) {
+      if (typeof row === "string") {
+        return { id: textOf(row), name: textOf(row), hint: hint || "" };
+      }
+      if (!row || !textOf(row.name)) return null;
+      return {
+        id: row.id == null ? textOf(row.name) : row.id,
+        name: textOf(row.name),
+        hint: hint || "",
+        kind: kind || ""
+      };
+    }).filter(Boolean);
+  }
+
+  function namesOf(rows) {
+    return (rows || []).map(function (row) {
+      return textOf(typeof row === "string" ? row : (row && row.name));
+    }).filter(Boolean);
+  }
+
+  function uniqueNames(groups) {
+    var seen = {};
+    var out = [];
+    (groups || []).forEach(function (group) {
+      namesOf(group).forEach(function (name) {
+        if (seen[name]) return;
+        seen[name] = true;
+        out.push(name);
+      });
+    });
+    return out;
+  }
+
   global.JzoEditorMetaCombo = { create: create };
+  global.JzoEditorMetaCombo.rowsToItems = rowsToItems;
+  global.JzoEditorMetaCombo.namesOf = namesOf;
+  global.JzoEditorMetaCombo.uniqueNames = uniqueNames;
 })(window);

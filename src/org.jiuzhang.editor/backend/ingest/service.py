@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .render import service as page_render
+from ..ai.platform import usage as ai_usage
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import text_health
 from .intake.media import _items_from_file, _page_of, _placeholder
@@ -205,6 +206,15 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None) -> dict[str, Any]
         warnings = []
     if isinstance(meta, dict) and meta:  # 打回重入（卡§2）：元数据原样落批，后切的题经 save_draft 继承
         result["batch"] = service.set_batch_meta(result["batch_id"], meta)["batch"]
+    # 开始解析这一刻把批次公共元数据按原文件名预填好（幂等：立批那一步已经试过一次，
+    # 这里补一次只对「重入」那条路有意义——老师改过的字段预填会自动让位，一个都不覆盖。
+    from ..pending.meta import autofill_store
+
+    try:
+        prefill = autofill_store.prefill_batch(result.get("batch_id"), name)
+    except Exception:  # noqa: BLE001 - 预填失败不许拦住解析
+        prefill = {"applied": False, "reason": "error"}
+    result["meta_autofill"] = prefill
     result["warnings"] = warnings
     result["ignored"] = []
     result["kinds"] = [classify(name)]
@@ -258,6 +268,10 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         """记一条并立刻落盘：解析中途老师轮询批次就能看到流水（seq 增量播报）。"""
         ledger_progress(ledger, text, level)
         save_route(service, batch_id, attach_surface(route, ledger))
+
+    # AI 用量（OCR / MinerU）落这一批的过程流水：插件 watchRoute 的 5 秒轮询会把它
+    # 播进【运行日志】，不需要另开定时器，也不经插件前端一行代码。
+    ai_usage.bind_sink(progress)
 
     for job in jobs or []:
         pending_id = str((job or {}).get("pending_id") or "")
@@ -484,3 +498,4 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         log_documents(documents)
         finish_route(route)
         save_route(service, batch_id, attach_surface(route, ledger))
+    ai_usage.clear_sink()

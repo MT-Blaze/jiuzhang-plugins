@@ -1,4 +1,7 @@
-"""v18 迁移用到的全部 DDL 与列校验清单（与 bank/schema.sql 的 v18 定义对齐）。
+"""v18 迁移用到的全部 DDL 与列校验清单。
+
+v19 删除 exams.volume_code 后，这里直接按 v19 的 exams 形状建表：v17 库一步升到 v19 时
+不再「先补列再删列」，避免多一次无意义的整表重建。
 
 单独成文件是为了守住 500 行红线；这里只放字面量，不放任何流程逻辑。
 """
@@ -35,7 +38,6 @@ CREATE TABLE exams (
     grade_id      INTEGER NOT NULL REFERENCES dict_grades(id) ON DELETE RESTRICT,
     semester      TEXT CHECK (semester IS NULL OR semester IN ('上学期', '下学期')),
     subject_id    INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
-    volume_code   TEXT,
     file_sha256   TEXT,
     file_name     TEXT,
     file_size     INTEGER,
@@ -335,8 +337,7 @@ EXPECTED_COLUMNS: dict[str, set[str]] = {
     "exams": {
         "id", "name", "year", "region_id", "exam_org_id", "exam_level_id",
         "month", "exam_type_id", "mock_round", "grade_id", "semester",
-        "subject_id", "volume_code", "file_sha256", "file_name", "file_size",
-        "imported_at",
+        "subject_id", "file_sha256", "file_name", "file_size", "imported_at",
     },
     "stems": {
         "id", "subject_id", "stem", "format_id", "module_id", "raw_id",

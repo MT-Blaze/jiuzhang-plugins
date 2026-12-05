@@ -1,86 +1,66 @@
-/* 最上方两行：可编辑的原文件名 + 只读的标准名文字标签 */
+/* 最上方一行：卷名是一段可编辑的文字，不是输入框（默认原文件名，可改）。 */
 .ep-top {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 8px 8px 0;
+  gap: 4px;
+  /* 字段级缩进一律归零（2026-12-05 用户反馈）：卷名的标签与文字对齐到面板内容区
+     最左边，跟下面「学科 / 年级 / …」各行同一根线；横向空间吃满，只保留
+     .ep-sec 自己的 8px 面板内边距，不把字贴到面板边缘。 */
+  padding: 0;
 }
 
+.ep-src-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+}
+
+/* 卷名不是输入框，是一段可编辑的文字（2026-12-05 用户反馈）：
+   无边框 / 无圆角 / 无外发光 / 背景与面板同色；文字左边缘顶到面板内容区最左边。
+   textarea 只负责折行，高度由 ui_std_name.fitNameHeight() 按内容量出来。 */
 .ep-src-input {
+  display: block;
+  box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  padding: 2px 0;
+  min-height: 28px;
+  margin: 0;
+  padding: 2px 0 3px;
   font: inherit;
-  font-size: 11.5px;
-  color: var(--ink-soft);
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--ink);
   background: transparent;
   border: 0;
-  border-bottom: 1px dashed transparent;
+  border-bottom: 1px solid transparent;
   border-radius: 0;
-}
-
-.ep-src-input:hover,
-.ep-src-input:focus {
-  border-bottom-color: var(--line-strong);
+  box-shadow: none;
   outline: none;
-}
-
-.ep-std-row {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-/* 标准名是普通文字标签：没有边框、没有底色，点不进去也不许改。 */
-.ep-std-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  padding: 2px 0;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink);
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
-/* 公共元数据一改，标准名重拼完闪一下淡黄。
-   用 box-shadow 铺色而不是加内边距：改 padding 会让这行字重排，闪起来像在跳。 */
-.ep-std-name {
-  transition: box-shadow 0.25s ease;
+.ep-src-input::placeholder {
+  color: var(--ink-soft);
+  font-weight: 400;
 }
 
-.ep-std-name[data-flash="true"] {
-  background: #fdf3d6;
-  border-radius: 3px;
-  box-shadow: -4px 0 0 #fdf3d6, 4px 0 0 #fdf3d6;
+/* 悬停只把那条底线点亮一点，不把「文字」变回「框」。 */
+.ep-src-input:hover {
+  border-bottom-color: var(--line-strong);
 }
 
-/* 「已更新」淡色闪烁：只亮一下就熄灭，不抢老师的视线。 */
-.ep-std-flash {
-  flex: 0 0 auto;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 700;
-  opacity: 0;
-  transform: translateY(2px);
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  pointer-events: none;
-}
-
-.ep-std-flash[data-show="true"] {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.ep-std-hint[data-mode="manual"] {
-  color: #8a6a1f;
+/* 编辑态：只留一条细下划线 + 极浅底色，不给边框、不给外发光。 */
+.ep-src-input:focus {
+  border-bottom-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  outline: none;
+  box-shadow: none;
 }
 
 /* 条件字段靠 hidden 收起；.ep-field 的 flex 会盖掉原生 hidden，必须显式放行。 */
@@ -221,7 +201,7 @@
   color: var(--danger);
 }
 
-/* 组合框：输入框下面挂一列候选（学校字典 / 交叉标签共用）。 */
+/* 组合框：输入框下面挂一列候选（学校字典用）。 */
 .ep-combo {
   position: relative;
   min-width: 0;
@@ -470,3 +450,62 @@
   gap: 6px;
 }
 
+/* ---------- 参考地区「省 → 市」级联（2026-12-04） ----------
+   两根输入框并排：左省右市；省没选或该省没有下级（全国 / 东三省）时，市锁死并清空。 */
+.ep-cascade {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 选择器刻意只用元素名：契约判据取整包 CSS 里第一条输入框类规则，
+   这里若抢先命中，44px 触控高度的判据就会读错一条。 */
+.ep-cascade input {
+  flex: 1 1 50%;
+  min-width: 0;
+}
+
+.ep-field input[hidden] {
+  display: none;
+}
+
+/* 级联被上游锁住的下一级：灰掉但占位，看得出「这里还有一级」。 */
+.ep-pick:disabled {
+  color: var(--ink-soft);
+  background: var(--void);
+  border-bottom-style: dashed;
+  cursor: not-allowed;
+}
+
+/* ---------- 考试主体「学校 / 机构」二段 ---------- */
+.ep-seg-slim {
+  margin: 2px 0 4px;
+}
+
+.ep-seg-slim .ep-seg-btn {
+  min-height: 24px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+
+/* ---------- 年份 + 学年：同一行各占一半（2026-12-05 用户拍板） ----------
+   选择器压在 panel_dialog.css 的 .ep-field-narrow（flex: 1 1 84px）之上：
+   .ep-row-year 是这一行专属的类，别处吃不到这条规则。
+   flex-basis 取 0 才是真正的对半分——84px 那种基准在窄面板里两格宽度会不等。 */
+.ep-row.ep-row-year > .ep-field {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* 学年由年份 + 学期推导，字号与年份一致；窄面板里 2022-2023 也要一行站得住。 */
+#epMetaAcademicYear {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 必填星号：层级是 7 条字典行之一，空着不许保存。 */
+.ep-req {
+  margin-left: 2px;
+  font-style: normal;
+  font-weight: 700;
+  color: var(--danger, #d33);
+}

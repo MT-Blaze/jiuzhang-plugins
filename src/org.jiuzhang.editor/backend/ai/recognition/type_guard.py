@@ -39,6 +39,17 @@ TYPE_ALIASES = {
 }
 AMBIGUOUS_TYPES = frozenset({"选择", "选择题", "choice", "select", "selection"})
 
+# 判据一（优先）：题干文字里写明的多选项。命中的一律按多选处理，答案只有 1 个字母
+# 也不许把题型降成单选——那是模型漏答，不是题型变了。
+MULTI_TITLE_MARKERS = (
+    "多项选择",
+    "多选题",
+    "多项符合题目要求",
+    "有多项符合",
+    "（多选）",
+    "(多选)",
+)
+
 PROMPT_RULES = """题型判定（type 只能填下面五个 code 之一，禁止中文、choice、unknown 或自由文本）：
 - single_choice 单选：只有一个正确选项，答案是一个字母；
 - multiple_choice 多选：两个及以上正确选项，或题面明确写「多选」，答案通常是多个字母；
@@ -81,6 +92,34 @@ def _choice_letters(answer: Any) -> list[str]:
 def _options(options: Any) -> list[dict[str, Any]]:
     return [item for item in (options or []) if isinstance(item, dict)
             and str(item.get("content") or "").strip()]
+
+
+def title_says_multi(stem: Any) -> bool:
+    """判据一：题干标题/正文里明写「多选」。"""
+    text = str(stem or "")
+    return any(marker in text for marker in MULTI_TITLE_MARKERS)
+
+
+def decide_choice_type(kind: Any, stem: Any, answer: Any,
+                       options: Any = ()) -> tuple[str, str, bool]:
+    """选择题的题型双重判定：标题优先，答案字母数兜底。
+
+    返回（最终题型, 判据, 是否与入参冲突）；判据取值 title / answer_letters /
+    context。入参不是选择题时原样返回 context——填空/解答题的答案里出现
+    A–H 不能被当成选项字母。
+    """
+    current = str(kind or "")
+    if current not in CHOICE_TYPES:
+        return current, "context", False
+    del options  # 结构性判据（选项 >= 2）在调用方已保证；这里只看标题与答案。
+    letters = _choice_letters(answer)
+    if title_says_multi(stem):
+        return "multiple_choice", "title", current != "multiple_choice"
+    if len(letters) >= 2:
+        return "multiple_choice", "answer_letters", current != "multiple_choice"
+    if len(letters) == 1:
+        return "single_choice", "answer_letters", current != "single_choice"
+    return current, "context", False
 
 
 def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str | None, str]:

@@ -76,26 +76,18 @@
   autoSaveIdle: uiBatches.autoSaveIdle,
   noteActivity: uiBatches.noteActivity,
   // 批次公共元数据与接收区
-  standardNameOf: uiMetaHist.standardNameOf,
+  displayNameOf: uiStdName.displayNameOf,
   renderBatchMeta: uiStdName.renderBatchMeta,
   loadBatchMeta: uiStdName.loadBatchMeta,
   loadMetaHistory: uiMetaHist.loadMetaHistory,
   applyMetaSync: uiStdName.applyMetaSync,
   queueMetaSync: uiStdName.queueMetaSync,
   onMetaFieldChange: uiStdName.onMetaFieldChange,
-  // 数据字典（军令 #28）：学校检索/建档、场景与交叉标签。
+  // 数据字典（军令 #28）：学校检索与建档。
   addSchoolRecord: uiSchoolDict.addSchoolRecord,
   searchSchools: uiSchoolDict.searchSchools,
   confirmSchoolCreate: uiSchoolDict.confirmSchoolCreate,
   requestSchoolSuggest: uiSchoolDict.requestSchoolSuggest,
-  loadTags: uiSchoolDict.loadTags,
-  pickTag: uiSchoolDict.pickTag,
-  onTagEnter: uiSchoolDict.onTagEnter,
-  loadScenes: uiMetaHist.loadScenes,
-  // 标准名双向联动：自动/手动模式与「已更新」闪烁。
-  stdLiveName: uiStdName.stdLiveName,
-  setStdMode: uiStdName.setStdMode,
-  flashStd: uiStdName.flashStd,
   ingestEntries: uiIntake.ingestEntries,
   // 收集筐（军令 #27）：探针要能看筐里有什么、能把文件塞进去。
   basket: function () {

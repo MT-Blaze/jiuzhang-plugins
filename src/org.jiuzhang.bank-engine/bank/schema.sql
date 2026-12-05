@@ -69,7 +69,7 @@ CREATE TABLE dict_question_qualities (
 );
 -- [功能注释] 考试类型字典：11 个平级大类 = 高考 / 学业水平 / 模拟考 / 期中 / 期末 / 月考 / 周测 / 开学考
 -- + v18 新增 竞赛 / 强基计划 / 自主招生；不建父子体系（不给本表加 parent_id）
--- 轮次（一模/二模）落 exams.mock_round，考试范围（全国 / 跨省 / 省级 / 地市 / 学校）落 exams.exam_level_id
+-- 轮次（一模/二模）落 exams.mock_round，考试范围（全国 / 省级 / 市级 / 区县 / 学校）落 exams.exam_level_id
 CREATE TABLE dict_exam_types (
     id         INTEGER PRIMARY KEY,
     -- [字段注释] 考试类型名称，展示给用户看的业务词汇，全局唯一
@@ -79,7 +79,7 @@ CREATE TABLE dict_exam_types (
     -- [字段注释] 排序序号，用于前端下拉框或列表的展示顺序，数值越小越靠前
     sort_order INTEGER NOT NULL DEFAULT 0
 );
--- [功能注释] 考试层级字典：全国统考 / 跨省联考 / 省级统考 / 跨地市联考 / 地市统考 / 学区区县统考 / 学校统考
+-- [功能注释] 考试层级字典：全国统考 / 省级联考 / 省内统考 / 市级联考 / 市级统考 / 区县统考 / 学校统考
 CREATE TABLE dict_exam_levels (
     id         INTEGER PRIMARY KEY,
     -- [字段注释] 考试层级名称，展示给用户看的业务词汇，全局唯一
@@ -260,6 +260,7 @@ CREATE TABLE chapter_knowledge_map (
 -- ===== 主表区：业务实体与事实表，不是维度字典 =====
 -- [功能注释] 试卷主表（业务事实表）：只存考试属性；卷名落 name 实体列，不再只靠动态拼装
 -- v18：新增 name 卷名实体列；地区保持粗粒度单值落 region_id，不建地区映射表
+-- v19：删掉 volume_code（册次）列，卷不再记录册次
 CREATE TABLE exams (
     id            INTEGER PRIMARY KEY,
     -- [字段注释] 卷名，可选；竞赛的联赛/夏令营/集训队靠它区分，最长 120 字符
@@ -270,7 +271,7 @@ CREATE TABLE exams (
     region_id     INTEGER REFERENCES dim_regions(id) ON DELETE RESTRICT,
     -- [字段注释] 考试主体外键，T8联盟 / 教育局 / 考试院 / 学校等，可为空
     exam_org_id   INTEGER REFERENCES dict_exam_orgs(id) ON DELETE RESTRICT,
-    -- [字段注释] 考试层级外键，全国统考 / 跨省联考 / 省级统考 / 跨地市联考 / 地市统考 / 区县统考 / 学校统考
+    -- [字段注释] 考试层级外键，全国统考 / 省级联考 / 省内统考 / 市级联考 / 市级统考 / 区县统考 / 学校统考
     exam_level_id INTEGER REFERENCES dict_exam_levels(id) ON DELETE RESTRICT,
     -- [字段注释] 试卷月份，仅月考等按月份命名的考试使用，可为空
     month         INTEGER CHECK (month IS NULL OR month BETWEEN 1 AND 12),
@@ -284,8 +285,6 @@ CREATE TABLE exams (
     semester      TEXT CHECK (semester IS NULL OR semester IN ('上学期', '下学期')),
     -- [字段注释] 学科外键，每张试卷必须归属一个学科
     subject_id    INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
-    -- [字段注释] 册次编码（如必修一），来自录题扩展信息，可为空
-    volume_code   TEXT,
     -- [字段注释] 导入源文件 SHA-256，用于查重与溯源，可为空
     file_sha256   TEXT,
     -- [字段注释] 导入源文件名，可为空
@@ -797,6 +796,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 18;
+PRAGMA user_version = 19;
 
 COMMIT;

@@ -40,7 +40,6 @@ from .writer_exam import (
     ensure_exam,
     ensure_exam_type_id,
     exam_name_for,
-    exam_volume_code_for,
 )
 from .writer_validate import validate_question
 
@@ -217,12 +216,11 @@ def _link_stem_exam(
     stem_id: str,
     exam: Any,
     name: str | None,
-    volume_code: str | None,
 ) -> None:
     """卷关系挂题干层：stem_exams；v18 无 score，只留卷内题号。"""
     if exam is None:
         return
-    exam_id = ensure_exam(conn, exam, name, volume_code)
+    exam_id = ensure_exam(conn, exam, name)
     conn.execute(
         "INSERT OR REPLACE INTO stem_exams (stem_id, exam_id, question_no) "
         "VALUES (?, ?, ?)",
@@ -289,8 +287,7 @@ def create_question(
         )
         _insert_maps(conn, question_id, question)
         _link_stem_exam(
-            conn, stem_id, question.exam,
-            exam_name_for(question), exam_volume_code_for(question),
+            conn, stem_id, question.exam, exam_name_for(question),
         )
         if manage_transaction:
             conn.commit()
@@ -387,8 +384,7 @@ def replace_question(
                      include_knowledge=replace_knowledge_points)
         conn.execute("DELETE FROM stem_exams WHERE stem_id = ?", (stem_id,))
         _link_stem_exam(
-            conn, stem_id, question.exam,
-            exam_name_for(question), exam_volume_code_for(question),
+            conn, stem_id, question.exam, exam_name_for(question),
         )
         if manage_transaction:
             conn.commit()

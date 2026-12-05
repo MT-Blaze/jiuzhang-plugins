@@ -155,7 +155,6 @@ class NewExam:
     semester: str | None = None
     question_no: str | None = None
     school_ids: tuple[int, ...] = ()
-    volume_code: str | None = None
     file_sha256: str | None = None
     file_name: str | None = None
     file_size: int | None = None
@@ -412,7 +411,6 @@ class QuestionExam:
     question_no: str | None
     school_ids: tuple[int, ...] = ()
     school_names: tuple[str, ...] = ()
-    volume_code: str | None = None
     file_sha256: str | None = None
     file_name: str | None = None
     file_size: int | None = None

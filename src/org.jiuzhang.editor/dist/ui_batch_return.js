@@ -1,7 +1,7 @@
 /**
  * ui_batch_return.js —— 批次卡片上的【重新识别】整批打回（2.20.0 卡§2，可整块下架）。
  *
- * 点击→确认（摆明未入库作废/已入库留库的账）→宿主把原卷＋元数据原样交回→
+ * 点击→确认（摆明未保存作废/已保存留库的账）→宿主把原卷＋元数据原样交回→
  * 落文件收集框，老师用收集框旁识别下拉选链路（7 链路＋自动）再点【开始解析】。
  * 下架：删 index.html 同行 script 引用＋plugin.js 的创建行后半与 :291 包裹后半，
  * 或给 .btn-return-batch 加 display:none，核心渲染一处不用改。
@@ -57,15 +57,15 @@
       var button = el("button", "btn-return-batch", "重新识别");
       button.type = "button";
       button.setAttribute("aria-label", "批次 " + batchId + " 整批打回重新识别");
-      button.title = "整批打回文件收集框：原卷＋元数据原样，选链路后重新入库";
+      button.title = "整批打回文件收集框：原卷＋元数据原样，选链路后重新保存";
       button.addEventListener("click", function (event) {
         event.stopPropagation();
         var discarded = Number(card.pending_count || 0);
         var kept = Number(card.approved_count || 0);
         var message = "确认把批次 " + batchId + " 整批打回文件收集框？\n"
           + "原卷「" + (card.source_name || batchId) + "」与批次元数据原样回到收集框，"
-          + "选识别链路后点【开始解析】重新入库。\n"
-          + discarded + " 道未入库题随批作废；" + kept + " 道已入库题留库不动。";
+          + "选识别链路后点【开始解析】重新保存。\n"
+          + discarded + " 道未保存题随批作废；" + kept + " 道已保存题留库不动。";
         if (!window.confirm(message)) return;
         button.disabled = true;
         button.setAttribute("aria-busy", "true");
@@ -86,8 +86,8 @@
           basketAdd(files);
           dock("批次 " + batchId + " 已打回收集框：原卷 " + files.length
             + " 份＋元数据原样。选识别链路后点【开始解析】；"
-            + (result.discarded || 0) + " 道未入库已作废，"
-            + (result.kept || 0) + " 道已入库留库。");
+            + (result.discarded || 0) + " 道未保存已作废，"
+            + (result.kept || 0) + " 道已保存留库。");
           if (String(state.batchId || "") === batchId) {
             state.batchId = "";
             state.items = [];

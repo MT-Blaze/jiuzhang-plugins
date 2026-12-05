@@ -108,7 +108,7 @@ def write_generated_asset(raw: bytes, mime: str) -> str:
     """底座自己渲染出来的页面图落盘（原卷页）。
 
     与 :func:`write_pending_asset` 的区别只在入口：这条只收底座生成的内容，
-    不接受任何请求载荷。SVG 是文本页面的还原图，落盘前要过一遍禁用标签检查，
+    不接受任何请求载荷。SVG 是文本页面的还原图，落盘前要过一遍禁用元素检查，
     保证它能当 ``<img>`` 读、当不了脚本容器。
     """
     if mime not in EXTENSIONS:

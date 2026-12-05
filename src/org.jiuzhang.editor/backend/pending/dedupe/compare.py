@@ -168,7 +168,7 @@ LEVEL_HIGH = "high"
 LEVEL_NONE = "none"
 # 「很像」及以上（含「确定」）在旧三态里的落点——新档位与旧 ``level`` 键的桥。
 LEVELS_HIGH_OR_ABOVE = (LEVEL_IDENTICAL, LEVEL_HIGH)
-# 档位标签的唯一来源是底座查重引擎（判据 2.6：一把尺子，措辞也只有一处定义）。
+# 档位角标的唯一来源是底座查重引擎（判据 2.6：一把尺子，措辞也只有一处定义）。
 LEVEL_LABELS_TEXT = bank_dedupe.LEVEL_LABELS
 
 
@@ -319,7 +319,7 @@ def similarity_report(provider_id: str, document: dict[str, Any],
     出参**形状与旧版逐字兼容**（前端 ``ui_approve.js`` 还在读这六个键，改形状是
     第四棒的活）：``level`` 为 ``identical`` / ``high`` / ``none``——「确定」映射成
     ``identical``，「很像」及以上映射成 ``high``；``similarity`` 仍是 0~1 的相似比。
-    新增键是**纯增量**：``confidence``（档位/标签/百分比/信号明细）、``tier``。
+    新增键是**纯增量**：``confidence``（档位/角标/百分比/信号明细）、``tier``。
     ``answer`` 三个字段说明答案比不比得上（``same`` 为 ``None`` 表示有一边没表态）；
     ``truncated`` 为真表示库太大、只比到 ``MAX_COMPARE`` 行。
     """

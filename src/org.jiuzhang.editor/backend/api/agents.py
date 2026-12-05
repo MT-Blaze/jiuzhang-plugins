@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from jzo_plugin_sdk import wire
 from ..ai.platform import client as ai_client
+from ..ai.platform import usage as ai_usage
 from jzo_plugin_sdk.content import question_parser
 
 router = APIRouter(prefix="/api/agent", tags=["agents"])
@@ -148,45 +149,50 @@ async def agent_refine(body: RefineRequest = Body(...)) -> dict[str, Any]:
     original = str((body.question or {}).get(field) or "")
     task_id = body.task_id
     user_message = build_refine_user_message(body.question or {}, body.instruction, field, original)
-    try:
-        result = await ai_client.chat_completion(
-            system_prompt=REFINE_SYSTEM_PROMPT,
-            user_message=user_message,
-            temperature=0.3,
-            max_tokens=800,
-        )
-        if result.get("mock"):
+    with ai_usage.collect() as ai_log:
+        try:
+            result = await ai_client.chat_completion(
+                system_prompt=REFINE_SYSTEM_PROMPT,
+                user_message=user_message,
+                temperature=0.3,
+                max_tokens=800,
+                task="refine",
+            )
+            if result.get("mock"):
+                return {
+                    "type": "complete",
+                    "data": {
+                        "field": field,
+                        "value": original,
+                        "note": "未配置模型：AI 副驾需在「设置」里配好 Provider 才能真正改写，本次仅原样回显。",
+                        "model": result["model"],
+                        "usage": result["usage"],
+                    },
+                    "task_id": task_id or "unknown",
+                    "mock": True,
+                    "ai_log": list(ai_log),
+                }
+            reply = parse_refine_reply(result["content"], field)
             return {
                 "type": "complete",
                 "data": {
                     "field": field,
-                    "value": original,
-                    "note": "未配置模型：AI 副驾需在「设置」里配好 Provider 才能真正改写，本次仅原样回显。",
+                    "value": reply["value"],
+                    "note": reply["note"],
                     "model": result["model"],
                     "usage": result["usage"],
                 },
                 "task_id": task_id or "unknown",
-                "mock": True,
+                "mock": False,
+                "ai_log": list(ai_log),
             }
-        reply = parse_refine_reply(result["content"], field)
-        return {
-            "type": "complete",
-            "data": {
-                "field": field,
-                "value": reply["value"],
-                "note": reply["note"],
-                "model": result["model"],
-                "usage": result["usage"],
-            },
-            "task_id": task_id or "unknown",
-            "mock": False,
-        }
-    except Exception as exc:
-        return {
-            "type": "error",
-            "error": {"code": "MODEL_ERROR", "message": str(exc), "retryable": True},
-            "task_id": task_id or "unknown",
-            "fallback": {"field": field, "value": original, "note": "改写失败，已原样回显。", "mock": True},
-            "route": "mock",
-        }
+        except Exception as exc:
+            return {
+                "type": "error",
+                "error": {"code": "MODEL_ERROR", "message": str(exc), "retryable": True},
+                "task_id": task_id or "unknown",
+                "fallback": {"field": field, "value": original, "note": "改写失败，已原样回显。", "mock": True},
+                "route": "mock",
+                "ai_log": list(ai_log),
+            }
 

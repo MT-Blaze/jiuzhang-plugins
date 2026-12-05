@@ -69,24 +69,18 @@
       var panelTypeNoteEl = document.getElementById("epTypeNote");
       var panelDifficultyEl = document.getElementById("epDifficulty");
       var panelQuestionNoEl = document.getElementById("epQuestionNo");
-      // v18 两层题目模型：题干级「模块 / 卷别」，问法级「问法 / 共几问 / 第几问」。
+      // v18 两层题目模型：题干级「模块」，问法级「问法 / 共几问 / 第几问」。
       var panelModuleEl = document.getElementById("epModule");
-      var panelVolumeCodeEl = document.getElementById("epVolumeCode");
-      var panelPromptEl = document.getElementById("epPrompt");
+          var panelPromptEl = document.getElementById("epPrompt");
       var panelSubCountEl = document.getElementById("epSubCount");
       var panelOrdinalEl = document.getElementById("epOrdinal");
       var panelHeadNoEl = document.getElementById("epHeadNo");
-      var panelTagsEl = document.getElementById("epTags");
-      var panelTagListEl = document.getElementById("epTagList");
-      var panelMountedEl = document.getElementById("epMounted");
       var panelKnowledgeListEl = document.getElementById("epMountedKnowledge");
       var panelMetaSecEl = document.getElementById("epMetaSec");
       var panelMetaFoldEl = document.getElementById("epMetaFold");
       var panelMetaSummaryEl = document.getElementById("epMetaSummary");
       var panelMetaConfirmEl = document.getElementById("epMetaConfirm");
       var panelMetaConfirmNoteEl = document.getElementById("epMetaConfirmNote");
-      var panelGhostTagMenuEl = document.getElementById("epGhostTagMenu");
-      var panelGhostExamPointMenuEl = document.getElementById("epGhostExamPointMenu");
       var panelGhostKnowledgeMenuEl = document.getElementById("epGhostKnowledgeMenu");
       var panelApproveEl = document.getElementById("epApprove");
       // AI 配置与批量识别（终极军令 任务一/三）：入口在辅助栏顶部与底部动作区。
@@ -144,7 +138,7 @@
       var poolMainEl = document.getElementById("edPoolMainBody");
       var poolIncomingEl = document.getElementById("edPoolIncomingBody");
       var poolWarnEl = document.getElementById("edPoolWarn");
-      // 查重三栏（军令·查重三栏）：原题渲染栏、源码标签与裁判台整块。
+      // 查重三栏（军令·查重三栏）：原题渲染栏、源码栏与裁判台整块。
       var originalPaneEl = document.getElementById("edPaneOriginal");
       var originalBodyEl = document.getElementById("edOriginalBody");
       var originalIdentEl = document.getElementById("edOriginalIdent");
@@ -198,11 +192,8 @@
       var batchPurgeCancelEl = document.getElementById("epBatchPurgeCancel");
       var batchPurgeOkEl = document.getElementById("epBatchPurgeOk");
 
-      // 批次公共元数据（辅助栏顶部）：七个可填字段 + 字典学校 + 可手改的标准名。
+      // 批次公共元数据（辅助栏顶部）：七个可填字段 + 字典学校 + 可手改的卷名。
       var panelSrcNameEl = document.getElementById("epSrcName");
-      var panelStdNameEl = document.getElementById("epStdName");
-      var panelStdFlashEl = document.getElementById("epStdFlash");
-      var panelStdHintEl = document.getElementById("epStdHint");
       var panelMetaYearEl = document.getElementById("epMetaYear");
       var panelRegionFieldEl = document.getElementById("epRegionField");
       var panelBodyFieldEl = document.getElementById("epBodyField");
@@ -210,7 +201,6 @@
       var panelMetaGradeEl = document.getElementById("epMetaGrade");
       var panelMetaBodyEl = document.getElementById("epMetaBody");
       var panelMetaExamLevelEl = document.getElementById("epMetaExamLevel");
-      var panelMetaSceneEl = document.getElementById("epMetaScene");
       var panelMetaExamTypeEl = document.getElementById("epMetaExamType");
       var panelMetaMonthEl = document.getElementById("epMetaMonth");
       var panelMetaMockRoundEl = document.getElementById("epMetaMockRound");
@@ -229,7 +219,6 @@
       var panelSchoolConfirmOkEl = document.getElementById("epSchoolConfirmOk");
       var panelSchoolConfirmCancelEl = document.getElementById("epSchoolConfirmCancel");
       var panelSchoolErrorEl = document.getElementById("epSchoolError");
-      var panelTagMenuEl = document.getElementById("epTagMenu");
 
     return {
       root: root,
@@ -287,22 +276,16 @@
       panelDifficultyEl: panelDifficultyEl,
       panelQuestionNoEl: panelQuestionNoEl,
       panelModuleEl: panelModuleEl,
-      panelVolumeCodeEl: panelVolumeCodeEl,
-      panelPromptEl: panelPromptEl,
+        panelPromptEl: panelPromptEl,
       panelSubCountEl: panelSubCountEl,
       panelOrdinalEl: panelOrdinalEl,
       panelHeadNoEl: panelHeadNoEl,
-      panelTagsEl: panelTagsEl,
-      panelTagListEl: panelTagListEl,
-      panelMountedEl: panelMountedEl,
       panelKnowledgeListEl: panelKnowledgeListEl,
       panelMetaSecEl: panelMetaSecEl,
       panelMetaFoldEl: panelMetaFoldEl,
       panelMetaSummaryEl: panelMetaSummaryEl,
       panelMetaConfirmEl: panelMetaConfirmEl,
       panelMetaConfirmNoteEl: panelMetaConfirmNoteEl,
-      panelGhostTagMenuEl: panelGhostTagMenuEl,
-      panelGhostExamPointMenuEl: panelGhostExamPointMenuEl,
       panelGhostKnowledgeMenuEl: panelGhostKnowledgeMenuEl,
       panelApproveEl: panelApproveEl,
       panelAiConfigEl: panelAiConfigEl,
@@ -409,16 +392,12 @@
       batchPurgeCancelEl: batchPurgeCancelEl,
       batchPurgeOkEl: batchPurgeOkEl,
       panelSrcNameEl: panelSrcNameEl,
-      panelStdNameEl: panelStdNameEl,
-      panelStdFlashEl: panelStdFlashEl,
-      panelStdHintEl: panelStdHintEl,
       panelMetaYearEl: panelMetaYearEl,
       panelRegionFieldEl: panelRegionFieldEl,
       panelBodyFieldEl: panelBodyFieldEl,
       panelMetaRegionEl: panelMetaRegionEl,
       panelMetaGradeEl: panelMetaGradeEl,
       panelMetaBodyEl: panelMetaBodyEl,
-      panelMetaSceneEl: panelMetaSceneEl,
       panelMetaExamTypeEl: panelMetaExamTypeEl,
       panelMetaExamLevelEl: panelMetaExamLevelEl,
       panelMetaMonthEl: panelMetaMonthEl,
@@ -438,7 +417,6 @@
       panelSchoolConfirmOkEl: panelSchoolConfirmOkEl,
       panelSchoolConfirmCancelEl: panelSchoolConfirmCancelEl,
       panelSchoolErrorEl: panelSchoolErrorEl,
-      panelTagMenuEl: panelTagMenuEl,
     };
   }
 

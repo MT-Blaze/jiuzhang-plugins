@@ -4,7 +4,7 @@
  * 画布实例（stage.center）有两屏：
  *   首屏是批次列表——一行一个批次，点任意一行进入审核；
  *   二屏是三栏审核界面——左原图 | 中全量 exam-zh 源码 | 右渲染，抬头写着当前批次号。
- * 辅助栏实例（sidebar.right）是审核台：元数据表单 + AI 帮改 + 审核动作。
+ * 辅助栏实例（sidebar.right）是审核台：元数据表单 + 审核动作。
  *
  * 题目先落在中转站（待审核池），老师审完才由【存入主库】落进主库。
  * 中转站与主库物理隔离，插件不碰数据库、不碰令牌，写库一律经宿主。
@@ -36,7 +36,7 @@
   var panelSay = coreHost.panelSay, publish = coreHost.publish, respond = coreHost.respond;
   var toast = coreHost.toast, trunc = coreHost.trunc;
 
-  // 录题偏好（可整块下架）：AI 提示词 / 预设难度 / 自动暂存。两帧各持一份，
+  // 录题偏好（可整块下架）：预设难度 / 自动暂存。两帧各持一份，
   // 面板改、画布收，跨帧只走宿主总线 editor.settings。
   var uiSettings = window.JzoEditorSettings.create({
     coreState: coreState,
@@ -239,7 +239,7 @@
     parseExamSource: parseExamSource,
     pushReceipt: pushReceipt,
     queueWorklistSave: queueWorklistSave,
-    // 元数据一落草稿就重算琥珀灯（考点是「还没挂考点」这条的唯一来源）。
+    // 元数据一落草稿就重算琥珀灯。
     repaintPanel: uiAmber.repaintPanel,
     coreState: coreState,
   });
@@ -249,7 +249,6 @@
   var questionFromParsed = coreSave.questionFromParsed;
   var queueMetaSave = coreSave.queueMetaSave;
   var saveViaCommand = coreSave.saveViaCommand;
-  var splitTags = coreSave.splitTags;
   var validateForSave = coreSave.validateForSave;
 
   // 批次卡片的【删除批次】独立成一块：要下架这颗按钮，删 index.html 里那一行
@@ -337,14 +336,7 @@
   var setSwapButton = uiFormat.setSwapButton;
   var toggleSwapFromPanel = uiFormat.toggleSwapFromPanel;
 
-  // 渲染栏顶部只读元数据条：独立一小块，整块删掉不影响渲染正文。
-  var uiMetaStrip = window.JzoEditorMetaStrip.create({
-    el: el,
-    typeLabels: coreState.TYPE_LABELS,
-    difficultyLabels: coreState.DIFFICULTY_LABELS,
-    // 循环引用：识别动作归更下面的 uiAiCopilot，本块排得靠前，只能等它就位后再取。
-    onAiIdentify: function () { return uiAiCopilot.runSingle.apply(uiAiCopilot, arguments); },
-  });
+
 
   var uiColumns = window.JzoEditorColumns.create({
     dom: dom,
@@ -363,6 +355,7 @@
     // 循环引用：openCrop 归更下面的 uiCrop，本块排得靠前，只能等它就位后再取。
     openCrop: function () { return uiCrop.openCrop.apply(uiCrop, arguments); },
     parseExamSource: parseExamSource,
+    publishSelection: publishSelection,
     publishSelectionSoon: publishSelectionSoon,
     queueWorklistSave: queueWorklistSave,
     renderPool: renderPool,
@@ -372,7 +365,12 @@
     // 琥珀灯：题卡上的 data-amber 由这一处画，判定口径全在 uiAmber。
     amberReasons: uiAmber.amberReasons,
     metaFor: metaFor,
-    metaStrip: uiMetaStrip,
+    hostCall: hostCall, publish: publish,
+    writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
+    modules: function () {
+      return (coreState.panel.engineMeta && coreState.panel.engineMeta.modules) || coreState.MODULE_FALLBACK;
+    },
+    onAiIdentify: function () { return uiAiCopilot.runSingle.apply(uiAiCopilot, arguments); },
     // 原卷页失败徽标（可整块下架）。
     renderPageFailure: uiFailureSurface.renderPageBadge,
     toast: toast,
@@ -452,9 +450,6 @@
     coreState: coreState,
   });
   var loadMetaHistory = uiMetaHist.loadMetaHistory;
-  var loadScenes = uiMetaHist.loadScenes;
-  var renderSceneOptions = uiMetaHist.renderSceneOptions;
-  var standardNameOf = uiMetaHist.standardNameOf;
 
   var uiSchoolDict = window.JzoEditorSchoolDict.create({
     dom: dom,
@@ -473,41 +468,15 @@
   var clearSchoolConflict = uiSchoolDict.clearSchoolConflict;
   var confirmSchoolCreate = uiSchoolDict.confirmSchoolCreate;
   var hideSchoolMenu = uiSchoolDict.hideSchoolMenu;
-  var hideTagMenu = uiSchoolDict.hideTagMenu;
-  var loadTags = uiSchoolDict.loadTags;
   var onSchoolEnter = uiSchoolDict.onSchoolEnter;
-  var onTagEnter = uiSchoolDict.onTagEnter;
   var renderSchools = uiSchoolDict.renderSchools;
   var scheduleSchoolConflict = uiSchoolDict.scheduleSchoolConflict;
   var searchSchools = uiSchoolDict.searchSchools;
   var setSchoolError = uiSchoolDict.setSchoolError;
-  var uiAi = window.JzoEditorAi.create({
-    dom: dom,
-    // 循环引用：explainHostError 归更下面的 uiPanel，本块排得靠前，只能等它就位后再取。
-    explainHostError: function () { return uiPanel.explainHostError.apply(uiPanel, arguments); },
-    fieldLabel: fieldLabel,
-    fieldRanges: fieldRanges,
-    hostCall: hostCall,
-    // 循环引用：panelItem 归更下面的 uiPanel，本块排得靠前，只能等它就位后再取。
-    panelItem: function () { return uiPanel.panelItem.apply(uiPanel, arguments); },
-    panelSay: panelSay,
-    parseExamSource: parseExamSource,
-    patchIdFor: patchIdFor,
-    publish: publish,
-    trunc: trunc,
-    coreState: coreState,
-  });
-  var aiClear = uiAi.aiClear;
-  var aiFoldOpen = uiAi.aiFoldOpen;
-  var cleanViaHost = uiAi.cleanViaHost;
-  var onAiApply = uiAi.onAiApply;
-  var onAiDiscard = uiAi.onAiDiscard;
-  var onAiSend = uiAi.onAiSend;
-  var onCleanApply = uiAi.onCleanApply;
-  var onCleanDrop = uiAi.onCleanDrop;
-  var onCleanState = uiAi.onCleanState;
-  var renderAi = uiAi.renderAi;
-  var setAiFold = uiAi.setAiFold;
+  // 「AI 帮改」面板已从前台整块移除（用户拍板）：组合根不再创建 ui_ai.js，
+  // 也不再有发送/采用/放弃/清洗入口。ui_panel.js / ui_panel_boot.js 仍会调
+  // renderAi，这里只留一个空渲染，拆面板不把整条辅助栏开机链带崩。
+  function renderAiRemoved() {}
   var uiPanelGlue = window.JzoEditorPanelGlue.create({
     dom: dom,
     // 循环引用：applySelection 归更下面的 uiPanel，本块排得靠前，只能等它就位后再取。
@@ -524,9 +493,6 @@
     panelSay: panelSay,
     parseExamSource: parseExamSource,
     publish: publish,
-    splitTags: splitTags,
-    // 循环引用：toggleExamPoint 归更下面的 uiExamPoints，本块排得靠前，只能等它就位后再取。
-    toggleExamPoint: function () { return uiExamPoints.toggleExamPoint.apply(uiExamPoints, arguments); },
     toggleKnowledge: function () { return uiExamPoints.toggleKnowledge.apply(uiExamPoints, arguments); },
     coreState: coreState,
   });
@@ -536,13 +502,12 @@
   var onCanvasState = uiPanelGlue.onCanvasState;
   var onPanelPendingUpdated = uiPanelGlue.onPanelPendingUpdated;
   var renderFoldSummary = uiPanelGlue.renderFoldSummary;
-  var renderMounted = uiPanelGlue.renderMounted, renderTags = uiPanelGlue.renderTags;
+  var renderMounted = uiPanelGlue.renderMounted;
   var signalCanvasScroll = uiPanelGlue.signalCanvasScroll;
   var wireGhostCell = uiPanelGlue.wireGhostCell, wireLamp = uiPanelGlue.wireLamp;
 
   var uiPanel = window.JzoEditorPanel.create({
     dom: dom,
-    aiClear: aiClear,
     clearDup: uiApprove.clearDupWarning,
     collapseMetaSection: collapseMetaSection, panelSay: panelSay,
     precheckDup: precheckDup,
@@ -550,18 +515,15 @@
     // 表单一有动静就重算辅助栏那圈琥珀灯（判据 5.2：左侧题卡与右侧辅助栏边缘同时亮）。
     repaintPanel: uiAmber.repaintPanel,
     presetDifficulty: uiSettings.presetDifficulty,
-    // 难度一改，渲染栏题卡顶部的只读条同步换字（不重排整行、不抢输入焦点）。
-    paintMetaStrip: uiColumns.refreshMetaStrip,
-    renderAi: renderAi,
+    // 题目级元数据已搬进画布题块：辅助栏不再有题目字段，也就没有回灌题卡这一步。
+    // 面板已无 AI 区，空渲染只为兼容 ui_panel.js 的既有调用位。
+    renderAi: renderAiRemoved,
     // 循环引用：renderBatchMeta 归更下面的 uiStdName，本块排得靠前，只能等它就位后再取。
     renderBatchMeta: function () { return uiStdName.renderBatchMeta.apply(uiStdName, arguments); },
     renderMounted: renderMounted,
     renderPool: renderPool,
-    renderTags: renderTags,
     setFormatButtons: setFormatButtons,
     setSwapButton: setSwapButton,
-    splitTags: splitTags,
-    standardNameOf: standardNameOf,
     // 循环引用：syncBatchContext 归更下面的 uiStdName，本块排得靠前，只能等它就位后再取。
     syncBatchContext: function () { return uiStdName.syncBatchContext.apply(uiStdName, arguments); },
     // 循环引用：syncSchoolLock 归更下面的 uiSchoolDict，本块排得靠前，只能等它就位后再取。
@@ -581,12 +543,11 @@
     dockWarn: dockWarn,
     errorDetail: errorDetail,
     hostCall: hostCall,
-    loadTags: loadTags,
     panelSay: panelSay,
     renderFoldSummary: renderFoldSummary,
-    renderSceneOptions: renderSceneOptions,
     renderSchools: renderSchools,
-    standardNameOf: standardNameOf,
+    // 卷名一改，批次列表那一行要立刻换字：列表的刷新入口只有 uiBatches 有。
+    refreshBatches: refreshBatches,
     uiSchoolDict: uiSchoolDict,
     coreState: coreState,
   });
@@ -695,14 +656,12 @@
 
   var uiPanelBoot = window.JzoEditorPanelBoot.create({
     dom: dom,
-    aiFoldOpen: aiFoldOpen,
     applyDraftSelection: applyDraftSelection,
     backToListFromPanel: backToListFromPanel,
     bindFields: uiStdName.bindFields,
     bindFormChanges: bindFormChanges,
     cancelSchoolConfirm: cancelSchoolConfirm,
     chooseFormatFromPanel: chooseFormatFromPanel,
-    cleanViaHost: cleanViaHost,
     clearSchoolConflict: clearSchoolConflict,
     closeModal: closeModal,
     collapseMetaSection: collapseMetaSection, confirmMetaSection: confirmMetaSection,
@@ -710,20 +669,12 @@
     expandMetaSection: expandMetaSection,
     fillSelect: fillSelect,
     hideSchoolMenu: hideSchoolMenu,
-    hideTagMenu: hideTagMenu,
     hostCall: hostCall,
     loadEngineMeta: uiEngineMeta.load,
     doDupAction: uiApprove.doDupAction,
     inspectDup: uiApprove.inspectDup,
     loadMetaDraft: loadMetaDraft,
     loadMetaHistory: loadMetaHistory,
-    loadScenes: loadScenes,
-    loadTags: loadTags,
-    onAiApply: onAiApply,
-    onAiDiscard: onAiDiscard,
-    onAiSend: onAiSend,
-    onCleanApply: onCleanApply,
-    onCleanDrop: onCleanDrop,
     // AI 配置入口（终极军令 任务一/三）只在辅助栏这帧接活；回执走协议层。
     wireAiCopilot: uiAiCopilot.wirePanel,
     onApprove: onApprove,
@@ -731,15 +682,13 @@
     onDeleteConfirm: onDeleteConfirm,
     onSchoolEnter: onSchoolEnter,
     onStash: onStash,
-    onTagEnter: onTagEnter,
-    renderAi: renderAi,
+    // 面板已无 AI 区，空渲染只为兼容既有调用位。
+    renderAi: renderAiRemoved,
     renderBatchMeta: renderBatchMeta,
     refreshDicts: uiStdName.refreshDicts,
     renderMounted: renderMounted,
-    renderTags: renderTags,
     scheduleSchoolConflict: scheduleSchoolConflict,
     searchSchools: searchSchools,
-    setAiFold: setAiFold,
     setFormatButtons: setFormatButtons,
     setSchoolError: setSchoolError,
     setSwapButton: setSwapButton,
@@ -766,6 +715,7 @@
     consumeReceipts: consumeReceipts,
     flushMetaDraft: flushMetaDraft,
     flushWorklist: flushWorklist,
+    loadMetaDraft: loadMetaDraft,
     handleCommandExecute: handleCommandExecute,
     hostCall: hostCall,
     hostError: hostError,
@@ -780,7 +730,8 @@
     clearDupReview: uiDup.clear,
     showCleanReview: uiDup.showClean,
     clearCleanReview: uiDup.clearClean,
-    onCleanState: onCleanState,
+    // 单题清洗预览随「AI 帮改」面板一起下架；协议层若仍收到回执，空处理即可。
+    onCleanState: function () {},
     // 重题池画布与琥珀灯（判据 5.1/5.2/5.4/43）：两帧都收到 editor.pool_review / editor.batch_review，
     // 各自只认自己那一半——画布负责渲染与执行，辅助栏负责发令与说话。
     showPoolReview: uiPool.show,
@@ -789,6 +740,9 @@
     paintAmberBlock: uiAmber.paintBlock,
     runApproveAll: uiAmber.runApproveAll,
     onCanvasApproveAll: uiAmber.onCanvasApproveAll,
+    // 画布题块上的单题两钮（2026-12-04）：发令在画布，执行与二次确认在辅助栏。
+    onCanvasApproveOne: uiApprove.onApproveFromCanvas,
+    onCanvasDeleteOne: uiApprove.onDeleteFromCanvas,
     // 批量识别回执由画布回投辅助栏：协议层两帧共用，回执只在这边说话。
     onAiBatchReport: uiAiCopilot.onBatchReport,
     publishSelection: publishSelection,

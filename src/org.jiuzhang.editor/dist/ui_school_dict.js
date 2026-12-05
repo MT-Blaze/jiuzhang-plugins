@@ -15,9 +15,7 @@
     var panel = coreState.panel;
     var panelApproveEl = deps.dom.panelApproveEl;
     var panelMetaBodyEl = deps.dom.panelMetaBodyEl;
-    var panelMetaExamTypeEl = deps.dom.panelMetaExamTypeEl;
     var panelMetaRegionEl = deps.dom.panelMetaRegionEl;
-    var panelMetaSceneEl = deps.dom.panelMetaSceneEl;
     var panelMetaSchoolsEl = deps.dom.panelMetaSchoolsEl;
     var panelSay = deps.panelSay;
     var panelSchoolConfirmEl = deps.dom.panelSchoolConfirmEl;
@@ -28,7 +26,6 @@
     var panelSchoolInputEl = deps.dom.panelSchoolInputEl;
     var panelSchoolListEl = deps.dom.panelSchoolListEl;
     var panelSchoolMenuEl = deps.dom.panelSchoolMenuEl;
-    var panelTagMenuEl = deps.dom.panelTagMenuEl;
     var queueMetaSync = deps.queueMetaSync;
 
   // ---------- 学校字典：题目只存 school_id，校名一律回字典查 ----------
@@ -57,7 +54,7 @@
       panelApproveEl.disabled = !canApprove;
       panelApproveEl.setAttribute("aria-disabled", canApprove ? "false" : "true");
       panelApproveEl.setAttribute("title", locked
-        ? String((schoolConflict && schoolConflict.message) || "简称冲突，先改掉再入库")
+        ? String((schoolConflict && schoolConflict.message) || "简称冲突，先改掉再保存")
         : "把这一题存进主库");
     }
   }
@@ -146,7 +143,7 @@
 
   /**
    * 输入简称时立刻问一次字典：这个简称是不是已经被别的学校占了。
-   * 占了就当场爆红并锁死建档与入库——底座那一层还会再拦一次，
+   * 占了就当场爆红并锁死建档与保存——底座那一层还会再拦一次，
    * 但老师不该等到点确认才知道自己撞了名。
    */
   function checkSchoolConflict(query) {
@@ -398,89 +395,7 @@
     requestSchoolSuggest(query);
   }
 
-  // ---------- 交叉标签：按场景权重排序，模糊匹配，回车即记 ----------
-
-  function hideTagMenu() {
-    if (panelTagMenuEl) panelTagMenuEl.hidden = true;
-    if (panelMetaExamTypeEl) panelMetaExamTypeEl.setAttribute("aria-expanded", "false");
-  }
-
-  function renderTagMenu(items) {
-    if (!panelTagMenuEl) return;
-    panelTagMenuEl.textContent = "";
-    panel.tagOptions = (items || []).slice();
-    panel.tagOptions.forEach(function (tag) {
-      var hint = String(tag.pinyin || "").toUpperCase();
-      if (tag.scene_weight) hint = (hint ? hint + " · " : "") + "本场景常用";
-      var item = menuItem(String(tag.name || ""), hint);
-      item.setAttribute("data-tag", String(tag.name || ""));
-      item.addEventListener("mousedown", function (event) {
-        event.preventDefault();
-        pickTag(String(tag.name || ""));
-      });
-      panelTagMenuEl.appendChild(item);
-    });
-    panelTagMenuEl.hidden = !panelTagMenuEl.children.length;
-    if (panelMetaExamTypeEl) {
-      panelMetaExamTypeEl.setAttribute("aria-expanded", panelTagMenuEl.hidden ? "false" : "true");
-    }
-  }
-
-  // 候选菜单的回执序号：晚到的旧回执不许盖掉刚画出来的新菜单。
-  var tagMenuSeq = 0;
-
-  function loadTags(query) {
-    var scene = panelMetaSceneEl ? String(panelMetaSceneEl.value || "") : "";
-    var seq = tagMenuSeq + 1;
-    tagMenuSeq = seq;
-    return hostCall("meta.tags", { scene: scene, q: String(query || ""), limit: 8 })
-      .then(function (result) {
-        if (seq !== tagMenuSeq) return [];
-        var rows = (result && Array.isArray(result.tags)) ? result.tags : [];
-        renderTagMenu(rows);
-        return rows;
-      }).catch(function (error) {
-        if (seq !== tagMenuSeq) return [];
-        hideTagMenu();
-        dockWarn("交叉标签没拉下来：" + ((error && error.message) || "未知原因"),
-          errorDetail(error));
-        return [];
-      });
-  }
-
-  function pickTag(name) {
-    var text = String(name || "").trim();
-    if (!text) return;
-    if (panelMetaExamTypeEl) panelMetaExamTypeEl.value = text;
-    hideTagMenu();
-    queueMetaSync();
-  }
-
-  function onTagEnter() {
-    var text = panelMetaExamTypeEl ? String(panelMetaExamTypeEl.value || "").trim() : "";
-    if (!text) return;
-    var known = (panel.tagOptions || []).some(function (tag) {
-      return String(tag.name || "") === text;
-    });
-    if (known) {
-      hideTagMenu();
-      queueMetaSync();
-      return;
-    }
-    var scene = panelMetaSceneEl ? String(panelMetaSceneEl.value || "") : "";
-    hostCall("meta.tag_remember", { name: text, scene: scene }).then(function () {
-      hideTagMenu();
-      dock("新标签「" + text + "」已记进本地标签库，下次打字就会弹出来。", "note");
-      queueMetaSync();
-    }, function (error) {
-      hideTagMenu();
-      dockWarn("标签没记进本地库：" + ((error && error.message) || "未知原因"),
-        errorDetail(error));
-      queueMetaSync();
-    });
-  }
-
-    // 换批时把上一批打了一半的撞名检查整段作废：撤计时器、推进序号让在途回音失效。
+  // 换批时把上一批打了一半的撞名检查整段作废：撤计时器、推进序号让在途回音失效。
   // 这几个序号是模块私有的可变标量，外面只能走这个方法，不能按值拿走。
   function resetConflictCheck() {
     window.clearTimeout(schoolConflictTimer);
@@ -495,15 +410,10 @@
       clearSchoolConflict: clearSchoolConflict,
       confirmSchoolCreate: confirmSchoolCreate,
       hideSchoolMenu: hideSchoolMenu,
-      hideTagMenu: hideTagMenu,
-      loadTags: loadTags,
       menuItem: menuItem,
       onSchoolEnter: onSchoolEnter,
-      onTagEnter: onTagEnter,
-      pickTag: pickTag,
       renderSchoolMenu: renderSchoolMenu,
       renderSchools: renderSchools,
-      renderTagMenu: renderTagMenu,
       repaintSchoolMenu: repaintSchoolMenu,
       requestSchoolSuggest: requestSchoolSuggest,
       scheduleSchoolConflict: scheduleSchoolConflict,

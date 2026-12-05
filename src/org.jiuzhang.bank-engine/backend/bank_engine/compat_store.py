@@ -165,7 +165,7 @@ def _empty_document(question_id: str) -> dict[str, Any]:
     return {
         "schema_version": CONTRACT_VERSION, "id": question_id, "stem_key": "",
         "type": "solution", "prompt": "", "ordinal": 1, "stem": "",
-        "difficulty": "L1", "usage_count": 0, "volume_code": "",
+        "difficulty": "L1", "usage_count": 0,
         "module": "", "module_code": "", "source_kind": "", "extensions": {},
         "meta": {"created_at": "", "updated_at": "", "revision": 1, "status": "published"},
     }

@@ -305,7 +305,8 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(record.supplements[0].namespace, "思路")
         self.assertEqual(record.exams[0].exam_org_name, "沙盒联调卷")
         self.assertEqual(record.exams[0].exam_type, "开学考")
-        self.assertIn("2026年沙盒联调卷", record.exams[0].display_name)
+        self.assertEqual(record.exams[0].display_name, "沙盒联调卷",
+                         "卷名就是库里存的那一个，不再按元数据现拼")
         self.assertEqual(record.exams[0].school_ids, (1, 2))
         self.assertEqual(record.exams[0].school_names[0], "黑山县第二高级中学")
         self.assertEqual(record.exams[0].question_no, "1")
@@ -380,7 +381,6 @@ class EngineEntryWriteTest(unittest.TestCase):
             "knowledge_point_ids": ["math_function"],
             "tags": ["集合"],
             "module_code": "set_logic",
-            "volume_code": "必修一",
             "source": {
                 "paper_title": "沙盒联调卷",
                 "exam_type": "开学考",
@@ -462,7 +462,7 @@ class EngineEntryWriteTest(unittest.TestCase):
             self.assertEqual(point["code"], "math_function")
 
             exam = conn.execute(
-                "SELECT e.name, e.volume_code, e.year, o.name AS exam_org_name, "
+                "SELECT e.name, e.year, o.name AS exam_org_name, "
                 "l.name AS exam_level, se.question_no FROM stem_exams se "
                 "JOIN exams e ON e.id = se.exam_id "
                 "LEFT JOIN dict_exam_orgs o ON o.id = e.exam_org_id "
@@ -471,7 +471,6 @@ class EngineEntryWriteTest(unittest.TestCase):
                 (stem_id,)
             ).fetchone()
             self.assertEqual(exam["name"], "沙盒联调卷")
-            self.assertEqual(exam["volume_code"], "必修一")
             self.assertEqual(exam["exam_org_name"], "沙盒联调卷")
             self.assertEqual(exam["exam_level"], "学校统考")
             self.assertEqual(exam["year"], 2026)
@@ -550,7 +549,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在 45 张业务表里。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 45)
         self.assertEqual(len(builder.BASE_TABLES), 45)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 18)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 19)
         for table in (
             "stems",
             "stem_options",
@@ -582,7 +581,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         self.assertIn("dict_exam_orgs", builder.BASE_TABLES)
 
         exams = ddl("exams")
-        for column in ("name", "region_id", "volume_code", "file_sha256"):
+        for column in ("name", "region_id", "file_sha256"):
             self.assertIn(column, exams, column)
         self.assertNotIn("score", exams)
         self.assertNotIn("score", ddl("questions"))

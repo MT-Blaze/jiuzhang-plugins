@@ -1,0 +1,210 @@
+/* 渲染栏题块顶部的可编辑元数据表（2026-12-04 用户拍板：题目级元数据从辅助栏搬进题块）。
+   按 PLUGIN_SPEC §2.8.2「CSS 按域分文件」，这一族规则单独成一份，加载次序紧跟 layout_canvas.css，
+   不改变同特异度下的覆盖关系。 */
+
+/* 三件事写死在这里：
+   ① position: sticky + top: 0 —— 吸在渲染栏（.ed-pane-body）顶部，滚到下一题自然让位；
+   ② 背景必须不透明 —— 滚动时下面的题干与公式绝不许从表格底下透上来；
+   ③ 用负外边距吃掉题块内边距 —— 吸附时表格铺满整宽，不留一条缝。 */
+.ed-q-meta {
+  position: sticky;
+  top: 0;
+  z-index: 8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  margin: -14px -18px 10px;
+  padding: 4px 14px 4px 10px;
+  background: #f4f3ef;
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: 0 2px 3px rgba(17, 17, 17, 0.06);
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  line-height: 1.6;
+  font-weight: 400;
+}
+
+.ed-q-meta-grid {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 12px;
+  min-width: 0;
+}
+
+/* 一格 = 一颗胶囊（2026-12-04 用户二次拍板）：有值显值，没值显字段名当提示。
+   没有「字段名：值」那种键值对——胶囊本身就是按钮，点一下变成控件，失焦或回车写回草稿。 */
+.ed-q-meta-cell {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ed-q-meta-v {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.7;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+/* 空值态：虚线胶囊 + 灰字，提示「这一项还没填」，不是一条实心内容。 */
+.ed-q-meta-v[data-empty="true"] {
+  border-style: dashed;
+  border-color: #c9c6bf;
+  background: transparent;
+  color: #a3a09a;
+}
+
+.ed-q-meta-v:hover,
+.ed-q-meta-v:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+  outline: none;
+}
+
+.ed-q-meta-v[data-empty="true"]:hover,
+.ed-q-meta-v[data-empty="true"]:focus-visible {
+  color: var(--ink-soft);
+  border-color: var(--ink-soft);
+}
+
+/* 编辑态：整格换底色 + 金色描边，一眼看出「这一格正在改」；高度只加 2px，题块不跳。 */
+.ed-q-meta-cell[data-editing="true"] {
+  background: #fff8dd;
+  box-shadow: inset 0 0 0 1px #c9a227;
+  padding: 0 2px;
+}
+
+.ed-q-meta-editor {
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid #c9a227;
+  border-radius: 3px;
+  padding: 0 3px;
+}
+
+.ed-q-meta-input {
+  width: 6.5em;
+  max-width: 14em;
+}
+
+.ed-q-meta-select {
+  max-width: 12em;
+}
+
+/* 知识点：每个知识点一颗胶囊，尾巴永远跟一颗空胶囊「+ 知识点」（定稿口径）。 */
+.ed-q-meta-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ed-q-meta-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+/* 空胶囊：虚线 + 灰字，是「这里能加知识点」的唯一提示，永远排在最后一位。 */
+.ed-q-meta-ghost {
+  padding: 0 9px;
+  border: 1px dashed #c9c6bf;
+  border-radius: 999px;
+  background: transparent;
+  color: #a3a09a;
+  font: inherit;
+  line-height: 1.7;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ed-q-meta-ghost:hover,
+.ed-q-meta-ghost:focus-visible {
+  color: var(--ink-soft);
+  border-color: var(--ink-soft);
+  outline: none;
+}
+
+.ed-q-meta-ghost[hidden] {
+  display: none;
+}
+
+.ed-q-meta-chip-x {
+  padding: 0 3px;
+  border: none;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ed-q-meta-chip-x:hover,
+.ed-q-meta-chip-x:focus-visible {
+  color: var(--danger);
+}
+
+.ed-q-meta-search {
+  width: 9em;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+  border: 1px solid #c9a227;
+  border-radius: 999px;
+  padding: 0 9px;
+}
+
+/* 动作区贴着表格右缘：AI 两钮沿用 ai_copilot.css 的 .ed-q-meta-ai 样式。 */
+.ed-q-meta-acts {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ed-q-meta-act {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.6;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ed-q-meta-act:hover,
+.ed-q-meta-act:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.ed-q-meta-act.is-danger {
+  color: var(--danger);
+  border-color: var(--danger);
+  background: transparent;
+}

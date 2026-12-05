@@ -230,38 +230,20 @@ def namespace_value(conn: sqlite3.Connection, question_id: str, namespace: str) 
                       for row in rows])
 
 
-def volume_code_of(extensions: Any) -> str:
-    """卷别没有独立列：录题插件把卷别落在自己的扩展命名空间里，读回时取回。"""
-    if not isinstance(extensions, dict):
-        return ""
-    editor = extensions.get(EXT_EDITOR_KEY)
-    if isinstance(editor, dict):
-        value = str(editor.get("volume_code") or "").strip()
-        if value:
-            return value[:64]
-    for value in extensions.values():
-        if isinstance(value, dict) and value.get("volume_code"):
-            return str(value["volume_code"]).strip()[:64]
-    return ""
-
-
 def put_engine_meta(extensions: dict[str, Any], *, module_name: str = "",
                     module_code: str = "", module_id: Any = None,
-                    volume_code: str = "", usage_count: int = 0,
-                    source_kind: str = "") -> None:
-    """模块 / 卷别 / 引用次数 / 题源：契约根部不收，放 ENGINE_NS 扩展里回显（不落库）。"""
+                    usage_count: int = 0, source_kind: str = "") -> None:
+    """模块 / 引用次数 / 题源：契约根部不收，放 ENGINE_NS 扩展里回显（不落库）。"""
     meta: dict[str, Any] = {"module": module_name, "module_code": module_code,
-                            "volume_code": volume_code,
                             "usage_count": int(usage_count), "source_kind": source_kind}
     if module_id is not None:
         meta["module_id"] = int(module_id)
     extensions[ENGINE_NS] = meta
-    # 录题插件仍从自己的命名空间回显模块 / 卷别：缺哪项补哪项，绝不覆盖原值。
+    # 录题插件仍从自己的命名空间回显模块：缺哪项补哪项，绝不覆盖原值。
     editor = extensions.get(EXT_EDITOR_KEY)
     editor = dict(editor) if isinstance(editor, dict) else {}
-    for key, value in (("module_code", module_code), ("volume_code", volume_code)):
-        if value and not editor.get(key):
-            editor[key] = value
+    if module_code and not editor.get("module_code"):
+        editor["module_code"] = module_code
     if editor:
         extensions[EXT_EDITOR_KEY] = editor
 
@@ -298,5 +280,4 @@ __all__ = [
     "replace_client_extensions",
     "replace_namespace",
     "unflatten",
-    "volume_code_of",
 ]

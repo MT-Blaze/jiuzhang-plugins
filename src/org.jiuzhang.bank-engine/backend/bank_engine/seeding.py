@@ -221,8 +221,8 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
                 "INSERT INTO exams "
                 "(id, name, year, region_id, exam_org_id, exam_level_id, month, "
                 "exam_type_id, mock_round, grade_id, semester, subject_id, "
-                "volume_code, file_sha256, file_name, file_size, imported_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "file_sha256, file_name, file_size, imported_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tuple(EXAM_ROWS),
             ),
             (

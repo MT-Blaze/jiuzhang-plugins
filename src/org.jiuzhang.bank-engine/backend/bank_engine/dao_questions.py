@@ -22,7 +22,6 @@ from .models import (
     QuestionSummary,
     QuestionSupplement,
 )
-from jzo_plugin_sdk.naming import compose_exam_name
 
 # v18：questions 只有问法级属性；题干正文/学科/题型格式在 stems。
 QUESTION_COLUMNS = (
@@ -250,8 +249,8 @@ def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
     exam_ids = [int(row["exam_id"]) for row in maps]
     rows = dao_base.load_rows_by_ids(
         conn,
-        "SELECT id, year, region_id, exam_org_id, exam_level_id, month, exam_type_id, "
-        "mock_round, grade_id, semester, subject_id FROM exams",
+        "SELECT id, name, file_name, year, region_id, exam_org_id, exam_level_id, month, "
+        "exam_type_id, mock_round, grade_id, semester, subject_id FROM exams",
         exam_ids,
     )
     type_ids = [int(row["exam_type_id"]) for row in rows.values()]
@@ -270,7 +269,6 @@ def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
     levels = dao_base.load_rows_by_ids(
         conn, "SELECT id, name FROM dict_exam_levels", level_ids
     )
-    names = dao_base.dictionary_names(conn)
     schools = _schools_by_exam(conn, exam_ids)
     items: list[QuestionExam] = []
     for row in maps:
@@ -295,9 +293,6 @@ def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
         )
         grade_id = int(exam["grade_id"])
         subject_id = int(exam["subject_id"])
-        grade_name = names["grades"].get(grade_id, "")
-        subject_name = names["subjects"].get(subject_id, "")
-        school_name = next((name for _, name in exam_schools if name), None)
         mock_round = None if exam["mock_round"] is None else int(exam["mock_round"])
         month = None if exam["month"] is None else int(exam["month"])
         semester = None if exam["semester"] is None else str(exam["semester"])
@@ -315,17 +310,9 @@ def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
                 region_id=None if exam["region_id"] is None else int(exam["region_id"]),
                 mock_round=mock_round,
                 semester=semester,
-                display_name=compose_exam_name(
-                    year=int(exam["year"]),
-                    exam_type=exam_type,
-                    exam_org_name=exam_org_name,
-                    school_name=school_name,
-                    grade_name=grade_name,
-                    month=month,
-                    mock_round=mock_round,
-                    semester=semester,
-                    subject_name=subject_name,
-                ),
+                # 卷名就是库里存的那一个：老师改过名就以 exams.name 为准，
+                # 拿不到才退回原文件名（file_name），绝不再按元数据现拼。
+                display_name=str(exam["name"] or exam["file_name"] or ""),
                 question_no=None if row["question_no"] is None else str(row["question_no"]),
                 school_ids=tuple(school_id for school_id, _ in exam_schools),
                 school_names=tuple(name for _, name in exam_schools),

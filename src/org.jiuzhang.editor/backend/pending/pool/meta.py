@@ -1,6 +1,6 @@
 """重题池的元数据差异账（军令·查重三栏）。
 
-裁判台只该看「两边确实不一样」的东西：标签 / 来源给并集，题型 / 难度是唯一属性，
+裁判台只该看「两边确实不一样」的东西：来源给并集，题型 / 难度是唯一属性，
 两边都有且不同时必须由老师二选一。本模块只做纯计算，不碰库、不发请求，
 ``pending.pool.service`` 与后续调用方共用这一份口径。
 
@@ -22,7 +22,6 @@ REQUIRED_UNIQUE_FIELDS = ("type", "difficulty")
 FIELD_LABELS = {
     "type": "题型",
     "difficulty": "难度",
-    "tags": "标签",
     "source": "来源",
     "grade": "年级",
 }
@@ -55,22 +54,12 @@ def meta_value(document: dict[str, Any], field: str) -> str:
 def meta_diff(main: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
     """只列两侧**确实不同**的元数据，供裁判台一眼看完。
 
-    - 多选属性（标签 / 来源）给并集，并点名「并进来的是哪几条」；
+    - 多选属性（来源）给并集，并点名「并进来的是哪一条」；
     - 唯一属性（题型 / 难度）两侧都有且不同 → ``conflict=true`` 并要求老师二选一，
       未选之前合并动作在底座就被拒（不靠界面自觉）；
     - 两侧一样、只有一侧有值的字段不制造噪声：一样的不列，单边有值的列为可补项。
     """
     multi: list[dict[str, Any]] = []
-    main_tags = [str(item) for item in (main.get("tags") or []) if isinstance(item, str)]
-    incoming_tags = [str(item) for item in (incoming.get("tags") or []) if isinstance(item, str)]
-    tag_union = list(dict.fromkeys([*main_tags, *incoming_tags]))
-    if set(main_tags) != set(incoming_tags):
-        multi.append({
-            "field": "tags", "label": FIELD_LABELS["tags"],
-            "main": main_tags, "incoming": incoming_tags, "union": tag_union,
-            "added": [item for item in tag_union if item not in main_tags],
-        })
-
     main_source = source_view(main)
     incoming_source = source_view(incoming)
     source_union: list[dict[str, Any]] = []

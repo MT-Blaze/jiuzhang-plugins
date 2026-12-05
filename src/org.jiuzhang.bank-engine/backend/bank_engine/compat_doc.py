@@ -13,7 +13,6 @@ import sqlite3
 from typing import Any, Iterable
 
 from jzo_plugin_sdk.contract import CONTRACT_VERSION
-from jzo_plugin_sdk.naming import compose_exam_name
 
 from . import compat_ext
 from .dao_base import chunks, in_sql
@@ -274,9 +273,9 @@ def _exams_of(conn: sqlite3.Connection, stem_id: str) -> list[tuple[Any, Any]]:
     rows: dict[int, Any] = {}
     for part in chunks([int(item["exam_id"]) for item in links]):
         clause, params = in_sql("id", part)
-        for row in _fetch(conn, "SELECT id, name, year, region_id, exam_org_id, exam_level_id, "
-                                "month, exam_type_id, mock_round, grade_id, semester, subject_id "
-                                "FROM exams WHERE " + clause, params):
+        for row in _fetch(conn, "SELECT id, name, file_name, year, region_id, exam_org_id, "
+                                "exam_level_id, month, exam_type_id, mock_round, grade_id, "
+                                "semester, subject_id FROM exams WHERE " + clause, params):
             rows[int(row["id"])] = row
     return [(item, rows[int(item["exam_id"])]) for item in links
             if int(item["exam_id"]) in rows]
@@ -315,16 +314,8 @@ def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
                        names: dict[str, dict[int, str]], kind: str) -> dict[str, Any]:
     """一张卷 → 契约来源对象：卷名 / 题号 / 年 / 类型 / 主体 / 学校 / 地区。"""
     school = _school_of_exam(conn, int(exam["id"]))
-    title = str(_value(exam, "name") or "").strip() or compose_exam_name(
-        year=_value(exam, "year"),
-        exam_type=names["exam_type"].get(int(exam["exam_type_id"]), ""),
-        exam_org_name=names["org"].get(int(_value(exam, "exam_org_id") or 0), ""),
-        school_name=str(school["short_name"] or school["name"]) if school else "",
-        grade_name=names["grade"].get(int(exam["grade_id"]), ""),
-        month=_value(exam, "month"), mock_round=_value(exam, "mock_round"),
-        semester=_value(exam, "semester"),
-        subject_name=names["subject"].get(int(exam["subject_id"]), ""),
-    )
+    # 卷名以库里存的为准；老数据 name 为空才退原文件名，绝不再按元数据现拼。
+    title = str(_value(exam, "name") or _value(exam, "file_name") or "").strip()
     source: dict[str, Any] = {"kind": kind}
     if title:
         source["paper_title"] = title
@@ -482,7 +473,6 @@ def _assemble_one(conn: sqlite3.Connection, row: Any, *, stem_row: Any,
     compat_ext.put_engine_meta(
         extensions, module_name=module[1] if module else "",
         module_code=module[0] if module else "", module_id=module_id,
-        volume_code=compat_ext.volume_code_of(extensions),
         usage_count=usage_count, source_kind=source_kind,
     )
     document["extensions"] = extensions

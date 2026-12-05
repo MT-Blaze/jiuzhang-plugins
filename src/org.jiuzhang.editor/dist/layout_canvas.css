@@ -385,7 +385,7 @@
   background: #fff176;
 }
 
-/* ---------- 卡片：框框视图（框里只有内容，环境名是写死的标签） ---------- */
+/* ---------- 卡片：框框视图（框里只有内容，环境名是写死的标记） ---------- */
 
 .ed-boxed {
   display: flex;
@@ -471,33 +471,6 @@
   background: var(--card);
 }
 
-/* 每道题最上方的只读信息条：浅灰底、小号字，一眼可见待审进度、原卷题号、题型与难度。
-   整块可下架：删掉这段与本文件的 .ed-q-meta 规则即可回到原样。 */
-.ed-q-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0 0 9px;
-  padding: 3px 9px;
-  border-radius: 4px;
-  background: #f1f0ec;
-  color: var(--ink-soft);
-  font-size: 11px;
-  line-height: 1.5;
-  font-weight: 400;
-}
-
-.ed-q-meta-item {
-  white-space: nowrap;
-}
-
-.ed-q-meta-item + .ed-q-meta-item::before {
-  content: "·";
-  margin-right: 6px;
-  color: var(--line-strong);
-}
-
 .ed-q-stem {
   margin: 0 0 8px;
   font-size: 15px;
@@ -528,17 +501,60 @@
   height: auto;
 }
 
+/* 选项区按「放不放得下」分档：4 列一排 → 2×2 → 1×4（各占一行）。
+   两把尺子都写成变量：--ed-choice-gap（选项间最小间距 2em）与
+   --ed-choice-indent（选项区悬挂缩进 2em）。判据里的 W_avail = W − indent，
+   由 ui_columns.js 读这两个变量算出来的像素值，不写死任何 px 断点。
+   没有 data-cols 时按 1 列排：JS 没跑或量不出来也只是一列到底，不会溢出。
+   列宽用 minmax(0, max-content)：放得下就按内容撑开、放不下就收，绝不顶破容器。 */
 .ed-choices {
+  --ed-choice-gap: 2em;    /* 选项盒与盒之间：2 个字符 */
+  --ed-choice-indent: 4em; /* 选项区整体缩进：4 个字符 */
   list-style: none;
   margin: 0 0 10px;
-  padding: 0;
+  padding: 0 0 0 var(--ed-choice-indent);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px var(--ed-choice-gap);
+  /* 同一行的选项按首基线对齐：与正文里的行内公式同一口径——四项共享一条数学
+     基线，带 \dfrac 的项向上向下各伸一点，行盒被最高的公式撑高，不额外留白。
+     网格若按默认 stretch，li 会齐高，短项内容被顶在行首，反而上下不齐。 */
+  align-items: baseline;
 }
 
+.ed-choices[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, max-content));
+}
+
+.ed-choices[data-cols="4"] {
+  grid-template-columns: repeat(4, minmax(0, max-content));
+}
+
+/* 标签与公式内容也坐在同一条基线上（2026-12-04 实测）：li 是 flex 容器，
+   align-items: baseline 让「A.」与公式里的「tan α =」落在同一行基线上。
+   四列 / 两列 / 一列都成立；三层 \cfrac 只把那一行撑高，基线不动。 */
 .ed-choices li {
   display: flex;
   gap: 8px;
   padding: 2px 0;
   align-items: baseline;
+  /* 网格项默认 min-width:auto 会被长公式顶出格子；钉 0 让内容在格子里自己收 */
+  min-width: 0;
+}
+
+/* 1×4 时单个选项仍超宽：在选项内部折行，续行对齐到内容首字（flex 的第二格），
+   不回顶格；真折不开的公式（cfrac 这类整块 SVG）在自己格内横向滚动，不顶破整行。 */
+.ed-choice-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+/* 窄屏（≤768px）只许 1~2 列，与 JS 的同一断点同口径：一边四列一边两列会来回跳。 */
+@media (max-width: 768px) {
+  .ed-choices[data-cols="4"] {
+    grid-template-columns: repeat(2, minmax(0, max-content));
+  }
 }
 
 .ed-choice-key {
@@ -566,6 +582,15 @@
   color: var(--ink);
 }
 
+/* 正文字距（2026-12-04 用户拍板）：题干、答案、解析三族同用一套，值只在
+   layout.css 的 --ed-letter-spacing（0.03em；15px 正文下 = 0.45px）。
+   公式容器在下面归零：MathJax 的 SVG 不受影响，公式里的中文也不跟着加宽。 */
+.ed-q-stem,
+.ed-q-answer,
+.ed-q-analysis {
+  letter-spacing: var(--ed-letter-spacing);
+}
+
 .ed-raw {
   margin: 0;
   padding: 8px;
@@ -590,6 +615,8 @@
   max-width: 100%;
   overflow-x: auto;
   background: #fff59d; /* 公式黄色高亮，删这一行即回滚 */
+  /* 字距归零：正文的 --ed-letter-spacing 不许渗进公式，公式里的中文保持原宽。 */
+  letter-spacing: 0;
 }
 
 .ed-math-block {

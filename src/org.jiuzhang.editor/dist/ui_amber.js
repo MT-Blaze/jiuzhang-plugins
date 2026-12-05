@@ -3,9 +3,9 @@
  * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 800 行）
  *
  * 这盏灯只管一件事：这一题**还有未清项**，老师没弄完。
- * 三项按判据 5.2 的原话：待老师核（源码还没认全）／公式占位／缺考点。
- * 占位符那一项与底座 pending_pool 的入库前点名同一张名单、同一处扫描范围，
- * 插件不另立标准，也不替底座做决定——灯只报「有事」，能不能入库仍由后端判。
+ * 两项按判据 5.2 的原话：待老师核（源码还没认全）／公式占位。
+ * 占位符那一项与底座 pending_pool 的保存前点名同一张名单、同一处扫描范围，
+ * 插件不另立标准，也不替底座做决定——灯只报「有事」，能不能保存仍由后端判。
  *
  * 与另外两盏灯的分工（判据 5.2）：
  * - 青黛 #6b8ca6：悬停才亮，说的是「我在这儿」；
@@ -65,8 +65,7 @@
 
   /**
    * 这一题还差什么：返回的是「老师看得懂的话」，空数组就是清干净了。
-   * 三项与判据 5.2 列的一一对上：源码没认全＝待老师核，占位文＝公式占位，
-   * meta.exam_point_ids 空＝缺考点。
+   * 两项与判据 5.2 列的一一对上：源码没认全＝待老师核，占位文＝公式占位。
    */
   function amberReasons(parsed, meta) {
     var body = parsed || {};
@@ -75,8 +74,6 @@
     if (errors.length) reasons.push("源码尚未认全");
     var hits = placeholderHits(body);
     if (hits.length) reasons.push("公式占位未清（" + hits.join("、") + "）");
-    var examPoints = (meta && Array.isArray(meta.exam_point_ids)) ? meta.exam_point_ids : [];
-    if (!examPoints.length) reasons.push("还没挂考点");
     return reasons;
   }
 
@@ -141,7 +138,7 @@
   }
 
   /**
-   * 辅助栏侧的实时灯：表单、考点胶囊一有动静就算一次，
+   * 辅助栏侧的实时灯：表单、知识点胶囊一有动静就算一次，
    * 并把同一份结论投给画布那一格——「左侧题卡与右侧辅助栏边缘同时亮」靠这一句成立。
    */
   function repaintPanel() {
@@ -161,7 +158,7 @@
     }
   }
 
-  // ---------- 【全部入库】（军令 #32 · 判据 43）----------
+  // ---------- 【全部保存】（军令 #32 · 判据 43）----------
   // 顺序是死的：先整批扫琥珀灯 → 有未清项一题都不存、直接跳到最上面那道 →
   // 全清才逐题走「存入主库」同一条通道（pending.approve）。
   // 池内题不参与：抽走时后端已把它们从待审清单里摘掉，这里就照 state.items 报数，
@@ -189,7 +186,7 @@
     publish("editor.batch_review", body);
   }
 
-  /** 画布侧执行：扫灯→拦下或逐题入库，最后把结果回给辅助栏念。 */
+  /** 画布侧执行：扫灯→拦下或逐题保存，最后把结果回给辅助栏念。 */
   function runApproveAll() {
     if (state.slot !== "stage.center") return;
     if (panel.approveBusy) return;
@@ -212,7 +209,7 @@
       var stored = 0;
       var failed = 0;
       var firstError = "";
-      // 全批灯都灭了才动手：先把画布上改过的题静默写回中转池，否则【全部入库】
+      // 全批灯都灭了才动手：先把画布上改过的题静默写回中转池，否则【全部保存】
       // 存的是上一次存池的旧文，老师以为存的是刚改的那一版。
       // 这一步排在扫灯之后：扫过就说明干净，`stashOne` 那道 validateForSave 不会再拒存。
       var stashFirst = deps.stashBeforeLeave ? deps.stashBeforeLeave() : Promise.resolve(null);
@@ -231,7 +228,7 @@
         });
         return chain.then(function () {
           panel.approveBusy = false;
-          // 账在画布这一帧：入库完了由它重拉批次卡片，辅助栏只负责把结果念出来。
+          // 账在画布这一帧：保存完了由它重拉批次卡片，辅助栏只负责把结果念出来。
           if (refreshBatches) refreshBatches();
           tellCanvas({ blocked: false, stored: stored, failed: failed, message: firstError });
         });
@@ -253,16 +250,16 @@
       return;
     }
     if (body.empty) {
-      panelSay("这一批没有待入库的题了（池内那条不参与整批入库）。", "info", "idle");
+      panelSay("这一批没有待保存的题了（池内那条不参与整批保存）。", "info", "idle");
       return;
     }
     var stored = Number(body.stored) || 0;
     var failed = Number(body.failed) || 0;
     if (failed) {
-      panelSay("整批入库停了：成功 " + stored + " 题，失败 " + failed
+      panelSay("整批保存停了：成功 " + stored + " 题，失败 " + failed
         + " 题。最后一句报错：" + (body.message || "未知原因"), "error", "failed");
     } else {
-      panelSay("整批入库完成：共存入 " + stored + " 题。", "ok", "created");
+      panelSay("整批保存完成：共存入 " + stored + " 题。", "ok", "created");
     }
     // 池子列表住在辅助栏这一帧的内存里，画布够不着，只能这边自己重取。
     if (panelPoolRefresh) panelPoolRefresh();

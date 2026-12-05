@@ -22,6 +22,7 @@
     var cancelSelectionPublish = deps.cancelSelectionPublish;
     var consumeReceipts = deps.consumeReceipts;
     var flushMetaDraft = deps.flushMetaDraft;
+    var loadMetaDraft = deps.loadMetaDraft;
     var flushWorklist = deps.flushWorklist;
     var handleCommandExecute = deps.handleCommandExecute;
     var hostCall = deps.hostCall;
@@ -50,6 +51,9 @@
     var paintAmberBlock = deps.paintAmberBlock;
     var runApproveAll = deps.runApproveAll;
     var onCanvasApproveAll = deps.onCanvasApproveAll;
+    // 画布题块上的单题两钮只发令，真动作在辅助栏那一帧（弹窗、话术与写库都在那边）。
+    var onCanvasApproveOne = deps.onCanvasApproveOne;
+    var onCanvasDeleteOne = deps.onCanvasDeleteOne;
     var pending = coreState.pending;
     var publishSelection = deps.publishSelection;
     var refreshBatches = deps.refreshBatches;
@@ -125,7 +129,7 @@
         return;
       }
       if (message.event === "system.pending_updated") {
-        // 中转站动了：入库与删除要把题从画布上撤下来，暂存只改内容不撤。
+        // 中转站动了：保存与删除要把题从画布上撤下来，暂存只改内容不撤。
         if (state.slot === "stage.center") onPendingUpdated(message.payload);
         else onPanelPendingUpdated(message.payload);
         return;
@@ -196,7 +200,7 @@
         return;
       }
       if (message.event === "editor.batch_review") {
-        // 琥珀灯的实时描边（辅助栏算→画布那一格亮）与【全部入库】的整批扫灯，
+        // 琥珀灯的实时描边（辅助栏算→画布那一格亮）与【全部保存】的整批扫灯，
         // 都只许画布那帧动手；画布办完把结果回投辅助栏，话在那边说。
         var reviewPayload = (message.payload && message.payload.raw) || message.payload || {};
         var reviewFrom = String(reviewPayload.from || "");
@@ -215,6 +219,15 @@
         }
         if (reviewFrom === "canvas" && reviewPayload.action === "approve_all") {
           onCanvasApproveAll(reviewPayload);
+        }
+        // 保存 / 单题删除：按钮已搬进画布题块的元数据表，动作仍在辅助栏执行。
+        if (reviewFrom === "canvas" && reviewPayload.action === "approve_one"
+          && typeof onCanvasApproveOne === "function") {
+          onCanvasApproveOne(reviewPayload);
+        }
+        if (reviewFrom === "canvas" && reviewPayload.action === "delete_one"
+          && typeof onCanvasDeleteOne === "function") {
+          onCanvasDeleteOne(reviewPayload);
         }
         if (reviewFrom === "canvas" && reviewPayload.action === "ai_batch"
           && typeof onAiBatchReport === "function") onAiBatchReport(reviewPayload);
@@ -243,7 +256,9 @@
       if (typeof wireModelConfig === "function") wireModelConfig();
       // 首屏就是批次列表：中转站里有几批就画几批，空着就空着，不造假题。
       refreshBatches();
-      restoreWorklist().then(function () {
+      // 元数据草稿先读进画布这一帧：题块里的就地编辑以它为底，
+      // 写回时才不会拿半份快照盖掉别的题的条目。
+      loadMetaDraft().then(function () { return restoreWorklist(); }).then(function () {
         renderAll();
         saveWorklist();
         publishSelection();

@@ -28,7 +28,7 @@ _SKIP_SEG = re.compile(r"\\|https?://|\]\(")
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 # 1～2 个大写拉丁字母连续串，两侧不贴字母/数字/下划线/反斜杠。
 _UPPER_WORD = re.compile(r"(?<![A-Za-z0-9_\\])([A-Z]{1,2})(?![A-Za-z0-9_])")
-# 内联选项标签：A. / B、 / C） 这类，出现就说明这段是整串选项，不整段包。
+# 内联选项角标：A. / B、 / C） 这类，出现就说明这段是整串选项，不整段包。
 _OPTION_LABEL = re.compile(r"[A-HＡ-Ｈ]\s*[.．、:：)）]")
 # 公式特征：至少有一个字母或希腊字母；纯数字（选项「1」「2」）不算公式，保持原文。
 _MATH_LETTER = re.compile(r"[A-Za-z\u0370-\u03ff]")

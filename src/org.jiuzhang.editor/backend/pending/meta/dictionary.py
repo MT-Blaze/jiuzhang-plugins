@@ -1,14 +1,12 @@
-"""工作区级元数据字典：学校、主场景与带权重的交叉标签。
+"""工作区级元数据字典：学校。
 
 字典住 ``<工作区>/pending.db``，与中转站同一份文件、同一套边界（AGENTS §2）：
 插件拿不到数据库，只能经 Host API 读写；题目文档里只落 ``school_id``，
 学校名永远留在字典表里，改一次名不必回写每一道题。
 
-三张表：
-- ``schools``：``sch_xxx`` / 全称 / 简称。简称唯一，冲突时按主公裁定的原话拦截；
-- ``scene_types``：11 个主场景，场景名就是题目 ``source.scene_type`` 的值；
-- ``exam_types``：交叉标签 ``(name, scene)`` 复合主键，权重决定下拉次序；
-  老师手打的新标签按回车就进库，下次在同一个场景里优先弹出。
+``schools``：``sch_xxx`` / 全称 / 简称。简称唯一，冲突时按主公裁定的原话拦截。
+``scene_types`` 与 ``exam_types`` 两张旧字典表的表结构原样保留（禁止删表），
+本版不再提供候选，也不再写入。
 
 查 AI 补全学校全称时只把简称与地区发出去，密钥始终留在底座进程里。
 """
@@ -22,8 +20,9 @@ from typing import Any
 from jzo_plugin_sdk import wire
 from .. import db
 from ...questions import store as questions
+from ...ai.platform import center as ai_center
 from ...ai.platform import client as ai_client
-from jzo_plugin_sdk.content import pinyin
+from ...ai.platform.client import OpenAICompatibleProvider
 
 
 class MetaDictError(Exception):
@@ -41,7 +40,6 @@ class SchoolShortNameConflict(MetaDictError):
 
 SCHOOL_ID_RE = re.compile(r"^sch_[A-Za-z0-9_-]{4,40}$")
 SCHOOL_LIMIT = 30
-TAG_LIMIT = 20
 
 
 def _clean(value: Any, limit: int) -> str:
@@ -120,18 +118,24 @@ def get_schools(school_ids: list[str], *, strict: bool = True) -> list[dict[str,
     return [found[school_id] for school_id in wanted if school_id in found]
 
 
-def _insert_school(con: Any, full_name: str, short_name: str) -> dict[str, Any]:
+def _insert_school(con: Any, full_name: str, short_name: str,
+                   school_id: str = "") -> dict[str, Any]:
+    """插一行学校；``school_id`` 给了就用它（引擎学校字典的 sch_ 号要沿用）。"""
     now = questions.now_iso()
+    fixed = str(school_id or "").strip()
     for _ in range(5):
-        school_id = "sch_" + secrets.token_hex(8)
-        if con.execute("SELECT 1 FROM schools WHERE id = ?", (school_id,)).fetchone():
+        ident = fixed or ("sch_" + secrets.token_hex(8))
+        if con.execute("SELECT 1 FROM schools WHERE id = ?", (ident,)).fetchone():
+            if fixed:
+                # 这个号已经登记过（引擎字典里先有的）：直接用，不重复插入。
+                return {"id": ident, "full_name": full_name, "short_name": short_name}
             continue
         con.execute(
             "INSERT INTO schools (id, full_name, short_name, created_at, updated_at)"
             " VALUES (?, ?, ?, ?, ?)",
-            (school_id, full_name, short_name, now, now),
+            (ident, full_name, short_name, now, now),
         )
-        return {"id": school_id, "full_name": full_name, "short_name": short_name}
+        return {"id": ident, "full_name": full_name, "short_name": short_name}
     raise MetaDictError("签发学校编号失败，请重试")
 
 
@@ -172,6 +176,40 @@ def create_school(full_name: Any, short_name: Any = "") -> dict[str, Any]:
     return {"school": school, "created": True}
 
 
+def ensure_school(school_id: Any, full_name: Any, short_name: Any = "") -> dict[str, Any] | None:
+    """把引擎学校字典里的那一所登记进工作区字典，ID 沿用引擎的 sch_ 号。
+
+    预填认出的学校来自 dim_schools（出厂种子 347 行），工作区字典里可能还没有它。
+    批次 meta 只存 sch_ 号，读回来要能反查名字、保存时要能过 ID 校验，所以这里
+    按「同号优先、同全称次之」补齐一行；已有行一个字都不改（老师改过的简称更金贵）。
+    """
+    ident = _clean(school_id, 40)
+    full = _clean(full_name, 120)
+    short = _clean(short_name, 60) or full[:60]
+    if not ident or not full:
+        return None
+    if not SCHOOL_ID_RE.match(ident):
+        return None
+    con = db.connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT id, full_name, short_name FROM schools WHERE id = ? OR full_name = ?"
+            " LIMIT 1", (ident, full),
+        ).fetchone()
+        if row is not None:
+            con.commit()
+            return _school(row)
+        _insert_school(con, full, short, school_id=ident)
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    return {"id": ident, "full_name": full, "short_name": short}
+
+
 def find_or_create_by_name(name: Any) -> dict[str, Any]:
     """按全称或简称找一个学校，找不到就以这个名字建档。
 
@@ -208,10 +246,23 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
         "无法判断时 full_name 留空字符串，绝不编造。"
     )
     user_message = f"简称：{short}\n地区：{area or '未填写'}"
+    # 座位优先级：【元数据】在 AI 配置中心指派了模型就走它——旧 Provider 注册表读不到
+    # 那次指派，等于座位空转、永远 Mock；没指派才回落旧注册表（缺密钥时它自降 Mock，
+    # 保证前端不挂）。两条路都带 task="meta"，用量行进【运行日志】。
+    binding = ai_center.resolve_task("meta")
     try:
-        result = await ai_client.chat_completion(
-            system_prompt, user_message, temperature=0.2, max_tokens=200
-        )
+        if binding.is_configured:
+            client = OpenAICompatibleProvider(
+                api_key=binding.api_key, base_url=binding.base_url,
+                default_model=binding.model, timeout=60, label=binding.name)
+            result = await client.chat_completion(
+                system_prompt=system_prompt, user_message=user_message,
+                temperature=0.2, max_tokens=200, task="meta",
+            )
+        else:
+            result = await ai_client.chat_completion(
+                system_prompt, user_message, temperature=0.2, max_tokens=200, task="meta"
+            )
     except Exception as exc:  # noqa: BLE001 - 模型/网络故障要变成可读提示
         raise MetaDictError(f"AI 补全失败：{exc}") from exc
     content = str(result.get("content") or "").strip()
@@ -223,6 +274,9 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
         "full_name": full,
         "confidence": confidence,
         "mock": bool(result.get("mock")),
+        # 用量与模型名一并回传：宿主只拿来做日志核对，界面不展示密钥与原文。
+        "model": str(result.get("model") or ""),
+        "usage": result.get("usage") or {},
     }
 
 
@@ -246,139 +300,6 @@ def _parse_suggestion(content: str) -> tuple[str, float]:
     return _clean(line, 120), 0.0
 
 
-# ---------------------------------------------------------------- 场景
-
-
-def list_scenes() -> dict[str, Any]:
-    con = db.connect()
-    try:
-        rows = con.execute(
-            "SELECT id, name, sort_order FROM scene_types ORDER BY sort_order ASC, name ASC"
-        ).fetchall()
-    finally:
-        con.close()
-    return {
-        "scenes": [
-            {"id": str(row["id"]), "name": str(row["name"]), "order": int(row["sort_order"])}
-            for row in rows
-        ]
-    }
-
-
-def normalize_scene(value: Any) -> str:
-    """场景只收字典里的 11 个；空串表示还没选。"""
-    name = _clean(value, 64)
-    if not name:
-        return ""
-    if name not in db.SCENE_BY_NAME:
-        raise MetaDictError(
-            "不认识的场景「" + name + "」，可选：" + "、".join(db.SCENE_NAMES)
-        )
-    return name
-
-
-# ---------------------------------------------------------------- 交叉标签
-
-
-def list_tags(scene: Any = "", query: Any = "", limit: int = TAG_LIMIT) -> dict[str, Any]:
-    """模糊匹配标签，按「当前场景权重 → 总权重 → 最近使用」排序。
-
-    场景专属权重排第一：选【外国题】时 AMC / A-Level / IB 冒头，选【校考题】
-    时 9月月考 / 一模冒头；打一个「模」字，零到七模一次带出来。
-
-    拼音首字母也算一条路：敲 ``J`` 能捞出「集合」「九模」，敲 ``js`` 能捞出
-    「竞赛」——命中的是标签自带的拼音列，不是在库里做全表扫描。
-    """
-    scene_name = _clean(scene, 64)
-    text = _clean(query, 32)
-    size = max(1, min(int(limit or TAG_LIMIT), 50))
-    con = db.connect()
-    try:
-        if text:
-            # 原文一条路、拼音首字母一条路：敲「J」捞集合。
-            # 只有老师打的全是字母数字才开第二条路——打了汉字还顺拼音捞，
-            # 「模」会把 AMC 端上桌（amc 里也有个 m），那是噪声不是命中。
-            clause = "name LIKE ? ESCAPE '\\'"
-            args: list[Any] = [scene_name, _like(text)]
-            key = pinyin.initials(text) if text.isascii() else ""
-            if key:
-                clause += " OR pinyin LIKE ? ESCAPE '\\'"
-                args.append(_like(key))
-            args.append(size)
-            rows = con.execute(
-                "SELECT name, SUM(weight) AS total,"
-                " MAX(CASE WHEN scene = ? THEN weight ELSE 0 END) AS scene_weight,"
-                " MAX(updated_at) AS updated_at,"
-                " MAX(pinyin) AS pinyin"
-                f" FROM exam_types WHERE {clause}"
-                " GROUP BY name"
-                " ORDER BY scene_weight DESC, total DESC, updated_at DESC, name ASC"
-                " LIMIT ?",
-                args,
-            ).fetchall()
-        else:
-            rows = con.execute(
-                "SELECT name, SUM(weight) AS total,"
-                " MAX(CASE WHEN scene = ? THEN weight ELSE 0 END) AS scene_weight,"
-                " MAX(updated_at) AS updated_at,"
-                " MAX(pinyin) AS pinyin"
-                " FROM exam_types"
-                " GROUP BY name"
-                " ORDER BY scene_weight DESC, total DESC, updated_at DESC, name ASC"
-                " LIMIT ?",
-                (scene_name, size),
-            ).fetchall()
-    finally:
-        con.close()
-    return {
-        "tags": [
-            {
-                "name": str(row["name"]),
-                "weight": int(row["total"] or 0),
-                "scene_weight": int(row["scene_weight"] or 0),
-                "scene": scene_name,
-                "pinyin": str(row["pinyin"] or ""),
-            }
-            for row in rows
-        ],
-        "query": text,
-        "scene": scene_name,
-    }
-
-
-def remember_tag(name: Any, scene: Any = "") -> dict[str, Any]:
-    """老师手打/选用的标签记一笔：同一个标签在同场景里的权重 +1。
-
-    新标签同时记下自己的拼音首字母——下次老师敲首字母就能把它捞出来。
-    """
-    text = _clean(name, 32)
-    if not text:
-        raise MetaDictError("标签不能为空")
-    scene_name = normalize_scene(scene)
-    now = questions.now_iso()
-    con = db.connect()
-    try:
-        con.execute("BEGIN IMMEDIATE")
-        con.execute(
-            "INSERT INTO exam_types (name, scene, weight, pinyin, updated_at)"
-            " VALUES (?, ?, 1, ?, ?)"
-            " ON CONFLICT(name, scene) DO UPDATE SET"
-            " weight = weight + 1, pinyin = excluded.pinyin, updated_at = excluded.updated_at",
-            (text, scene_name, pinyin.initials(text), now),
-        )
-        row = con.execute(
-            "SELECT weight FROM exam_types WHERE name = ? AND scene = ?",
-            (text, scene_name),
-        ).fetchone()
-        con.commit()
-    except BaseException:
-        con.rollback()
-        raise
-    finally:
-        con.close()
-    return {"tag": {"name": text, "scene": scene_name, "weight": int(row["weight"] or 0)}}
-
-
 # ---------------------------------------------------------------- 响应装饰
 
 
@@ -389,5 +310,11 @@ def decorate_meta(meta: Any) -> dict[str, Any]:
     details = get_schools(ids, strict=False)
     data["school_details"] = details
     data["schools"] = [item["short_name"] for item in details]
-    data.setdefault("name_mode", "auto")
+    # 卷名回退顺序：display_name → source_name → 空；老批次没有 display_name 时现补。
+    # 回退来的名字是原文件名，默认卷名要去掉扩展名（底档本身一个字不动）。
+    from .autofill import display_name_of
+
+    name = display_name_of(str(data.get("display_name") or data.get("source_name") or "").strip())
+    if name:
+        data["display_name"] = name
     return data

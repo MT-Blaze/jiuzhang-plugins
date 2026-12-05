@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from contextlib import closing
 from typing import Any, Callable
 
+from ...ai.platform import usage as ai_usage
 from . import mineru_download
 from . import mineru_extract
 from . import shared as recognize_shared
@@ -288,12 +290,20 @@ async def run_word_document(name: str, data: bytes, binding: Any,
                 pass
 
     _say(route, on_progress, "Word 原文件整卷送 MinerU（按页计额度）...", 0, 1)
+    word_started = time.monotonic()
     outcomes = await asyncio.to_thread(
         mineru_extract.extract_batch,
         [(send_name, data)], binding.base_url, binding.api_key,
         model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
         on_stage=on_stage)
     outcome = outcomes[0] if outcomes else {}
+    ai_usage.record(
+        "mineru", getattr(binding, "model", "") or "mineru", None,
+        elapsed_ms=int((time.monotonic() - word_started) * 1000),
+        max_tokens=None, finish_reason="",
+        error="" if outcome.get("ok") else str(outcome.get("detail") or "Word 整卷解析失败"),
+        note="Word 整卷 1 份",
+    )
     if not outcome.get("ok"):
         detail = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         return {"ok": False, "markdown": "", "detail": detail}
@@ -330,6 +340,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             except Exception:  # noqa: BLE001 - 进度写不进去不该打断识别
                 pass
 
+    whole_started = time.monotonic()
     if prefetched is not None:
         # 切题期间已发云：这里只等它收口，绝不再发第二遍。
         _say(route, on_progress,
@@ -339,6 +350,14 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         _say(route, on_progress,
              "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
         outcome = await asyncio.to_thread(send, binding, decision, on_stage)
+    # MinerU 按页计额度，v4 接口不返回 token / 缓存统计：这两段如实写 —，只报耗时与成败。
+    ai_usage.record(
+        "mineru", getattr(binding, "model", "") or "mineru", None,
+        elapsed_ms=int((time.monotonic() - whole_started) * 1000),
+        max_tokens=None, finish_reason="",
+        error="" if outcome.get("ok") else str(outcome.get("detail") or "整卷解析失败"),
+        note="整卷 %d 页" % pages,
+    )
     if not outcome.get("ok"):
         reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         _record_failure(route, reason, reason)

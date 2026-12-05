@@ -1,4 +1,4 @@
-"""页面渲染的共享常量与条目标签（render 家族内部使用）。"""
+"""页面渲染的共享常量与条目角标（render 家族内部使用）。"""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ PDF_RENDER_DPI = 200
 # 自动切图另按 300 dpi 从原 PDF 直接裁：成品题图不经过 200 dpi 页图的二次采样。
 PDF_CROP_DPI = 300
 
-# XML 里禁用标签的检查在 pending.assets；这里只负责生成干净内容。
+# XML 里禁用元素的检查在 pending.assets；这里只负责生成干净内容。
 _FONT_FAMILY = ("'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',"
                 "'SimSun',sans-serif")
 

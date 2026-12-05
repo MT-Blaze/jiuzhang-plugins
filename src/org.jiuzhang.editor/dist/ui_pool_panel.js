@@ -86,7 +86,7 @@
       });
     }
 
-    /** 批次卡片上的账（未审 / 池内 / 已入库 / 总数）由画布重拉，这里只喊一声。 */
+    /** 批次卡片上的账（未审 / 池内 / 已保存 / 总数）由画布重拉，这里只喊一声。 */
     function askCanvasRefresh() {
       if (!publish) return;
       publish("editor.batch_review", { pluginId: PLUGIN_ID, from: "panel", action: "refresh_batches" });
@@ -314,7 +314,7 @@
           selectedEntry = null;
           notifyCanvas("closed");
         } else if (error && error.status === 422) {
-          say("这道题还不符合入库要求：" + ((error && error.message) || "Schema 未过"), "error", "invalid");
+          say("这道题还不符合保存要求：" + ((error && error.message) || "Schema 未过"), "error", "invalid");
         } else {
           say("动作没做成：" + ((error && error.message) || "未知原因"), "error", "failed");
           dockWarn("重题池动作失败：" + ((error && error.message) || "未知原因"), errorDetail(error));

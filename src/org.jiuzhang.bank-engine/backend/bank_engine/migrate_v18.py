@@ -2,7 +2,8 @@
 
 v18 是破坏性结构变更：题目相关表按新定义整表重建（实测旧库 questions = 0），
 exams 新增 name 卷名并保留粗粒度单值 region_id（不建地区映射表），
-questions_fts 换成 stems_fts。
+questions_fts 换成 stems_fts。v19 已删除 exams.volume_code：本迁移按 v19 的卷形状建表，
+不再先补一列再让 v19 删掉。
 旧 questions 一律拆成 stems（题干）+ questions（问法，prompt 空、ordinal = 1）；
 旧 question_exams.score 丢弃（v18 无分值）。
 
@@ -258,11 +259,10 @@ def _rebuild_exams(conn: sqlite3.Connection, *, already_v18: bool) -> bool:
     conn.execute(
         "INSERT INTO " + temp + " (id, name, year, region_id, exam_org_id, "
         "exam_level_id, month, exam_type_id, mock_round, grade_id, semester, "
-        "subject_id, volume_code, file_sha256, file_name, file_size, "
-        "imported_at) "
+        "subject_id, file_sha256, file_name, file_size, imported_at) "
         "SELECT id, NULL, year, region_id, exam_org_id, exam_level_id, month, "
         "exam_type_id, mock_round, grade_id, semester, subject_id, "
-        "NULL, NULL, NULL, NULL, NULL FROM exams"
+        "NULL, NULL, NULL, NULL FROM exams"
     )
     moved = int(
         conn.execute(

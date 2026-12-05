@@ -115,7 +115,7 @@ def pending_set_meta(batch_id: str, payload: dict[str, Any] = Body(...)) -> dict
 
     标准名不收：它是底座按 ``年份-地区-主体-类型-学科`` 拼出来的，客户端说了不算。
 
-    改完立刻同步两处：池子里的待审题（``source`` 与隐藏标签），
+    改完立刻同步两处：池子里的待审题（``source`` 与隐藏标记），
     以及这一批已经进主库的题（补写主库 ``sources``）。同步不上的题一条也不动，
     并在 ``warnings`` 里如实报出原因。
     """
@@ -393,7 +393,7 @@ def pending_pool_update_doc(
 ) -> dict[str, Any]:
     """请求体 ``{"patch": {"type"?: ..., "stem"?: ..., "options"?: ..., ...}}``。
 
-    只收题面四件；来源/标签/考点/配图/难度越权字段一律 400，不做静默丢弃。
+    只收题面四件；来源/标记/关系映射/配图/难度越权字段一律 400，不做静默丢弃。
     这条只写池内文档，不碰主库；老师随后点【合并】/【不重复】时底座再读最新值。
     """
     body = payload if isinstance(payload, dict) else {}

@@ -148,10 +148,10 @@ def extract_docx_text(data: bytes) -> str:
     except zipfile.BadZipFile as exc:
         raise IngestError("这个 .docx 文件损坏，解不开") from exc
     text = raw.decode("utf-8", errors="replace")
-    # XML 里标签之间的空白没有意义：先收掉，否则每个段落之间会多出一个空行，
+    # XML 里元素之间的空白没有意义：先收掉，否则每个段落之间会多出一个空行，
     # 切题时一段题会被劈成好几段。
     text = re.sub(r">\s+<", "><", text)
-    # 段落与换行先变成真字符，再把剩下的标签剥掉。
+    # 段落与换行先变成真字符，再把剩下的元素剥掉。
     text = re.sub(r"</w:p>", "\n", text)
     text = re.sub(r"<w:br[^>]*/>", "\n", text)
     text = re.sub(r"<w:tab[^>]*/>", "\t", text)

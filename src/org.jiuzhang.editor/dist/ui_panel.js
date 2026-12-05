@@ -23,14 +23,12 @@
     var renderBatchMeta = deps.renderBatchMeta;
     var renderMounted = deps.renderMounted;
     var renderPool = deps.renderPool;
-    var renderTags = deps.renderTags;
+
     // 琥珀灯：换题＝换一道未清项清单，边缘这一圈必须跟着重算（判定在 ui_amber 那一份里）。
     var repaintPanel = deps.repaintPanel;
-    // 渲染栏题卡顶部的只读元数据条（缺这个依赖时只是不刷新，不影响表单）。
-    var paintMetaStrip = deps.paintMetaStrip;
     var setFormatButtons = deps.setFormatButtons;
     var setSwapButton = deps.setSwapButton;
-    var splitTags = deps.splitTags;
+
     var syncBatchContext = deps.syncBatchContext;
     var panelApproveAllEl = deps.dom.panelApproveAllEl;
     var panelApproveEl = deps.dom.panelApproveEl;
@@ -38,8 +36,7 @@
     var panelDeleteEl = deps.dom.panelDeleteEl;
     var panelDifficultyEl = deps.dom.panelDifficultyEl;
     var panelModuleEl = deps.dom.panelModuleEl;
-    var panelVolumeCodeEl = deps.dom.panelVolumeCodeEl;
-    var panelPromptEl = deps.dom.panelPromptEl;
+      var panelPromptEl = deps.dom.panelPromptEl;
     var panelSubCountEl = deps.dom.panelSubCountEl;
     var panelOrdinalEl = deps.dom.panelOrdinalEl;
     var panelHeadNoEl = deps.dom.panelHeadNoEl;
@@ -48,7 +45,7 @@
     var panelProgressEl = deps.dom.panelProgressEl;
     var panelQuestionNoEl = deps.dom.panelQuestionNoEl;
     var panelStatusEl = deps.dom.panelStatusEl;
-    var panelTagsEl = deps.dom.panelTagsEl;
+
     var panelTypeEl = deps.dom.panelTypeEl;
     var panelTypeNoteEl = deps.dom.panelTypeNoteEl;
 
@@ -106,18 +103,14 @@
       section: d.section || "",
       paper_title: d.paper_title || "",
       question_no: d.question_no || "",
-      // v18 两层：module_code/volume_code 属题干，prompt/ordinal 属问法（旧题读回是空串）。
+      // v18 两层：module_code 属题干，prompt/ordinal 属问法（旧题读回是空串）。
       module_code: d.module_code || "",
-      volume_code: d.volume_code || "",
       prompt: d.prompt || "",
       stem_key: d.stem_key || "",
       ordinal: d.ordinal == null ? "" : String(d.ordinal),
       sub_count: d.sub_count == null ? "" : String(d.sub_count),
       exam_type: d.exam_type || "",
       year: d.year || "",
-      tags: d.tags || "",
-      exam_point_ids: Array.isArray(d.exam_point_ids) ? d.exam_point_ids.slice() : [],
-      exam_point_names: Object.assign({}, d.exam_point_names || {}),
       knowledge_point_ids: Array.isArray(d.knowledge_point_ids)
         ? d.knowledge_point_ids.slice() : [],
       knowledge_names: Object.assign({}, d.knowledge_names || {})
@@ -128,16 +121,16 @@
     var key = String(sel.key || "idx:" + Number(sel.index || 0));
     if (!panel.meta[key]) panel.meta[key] = defaultEntry(sel);
     var entry = panel.meta[key];
-    // 旧草稿可能还没有考点/知识点字段：只补缺，不覆盖老师已清空的值。
+    // 旧草稿可能还没有知识点字段：只补缺，不覆盖老师已清空的值。
     var defaults = defaultEntry(sel);
-    ["exam_point_ids", "knowledge_point_ids"].forEach(function (field) {
+    ["knowledge_point_ids"].forEach(function (field) {
       if (!Array.isArray(entry[field])) entry[field] = defaults[field];
     });
-    ["exam_point_names", "knowledge_names"].forEach(function (field) {
+    ["knowledge_names"].forEach(function (field) {
       if (!entry[field] || typeof entry[field] !== "object") entry[field] = defaults[field];
     });
-    // 旧草稿没有 v18 的模块/卷别/问法字段：只补缺，不覆盖老师已填的值。
-    ["module_code", "volume_code", "prompt", "stem_key", "ordinal", "sub_count"]
+    // 旧草稿没有 v18 的模块/问法字段：只补缺，不覆盖老师已填的值。
+    ["module_code", "prompt", "stem_key", "ordinal", "sub_count"]
       .forEach(function (field) {
         if (typeof entry[field] !== "string") entry[field] = defaults[field];
       });
@@ -150,9 +143,7 @@
     if (panelTypeEl) entry.type = panelTypeEl.value;
     if (panelDifficultyEl) entry.difficulty = panelDifficultyEl.value;
     if (panelQuestionNoEl) entry.question_no = panelQuestionNoEl.value;
-    if (panelTagsEl) entry.tags = panelTagsEl.value;
     if (panelModuleEl) entry.module_code = panelModuleEl.value;
-    if (panelVolumeCodeEl) entry.volume_code = panelVolumeCodeEl.value;
     if (panelPromptEl) entry.prompt = panelPromptEl.value;
     if (panelSubCountEl) entry.sub_count = panelSubCountEl.value;
     if (panelOrdinalEl) entry.ordinal = panelOrdinalEl.value;
@@ -161,7 +152,7 @@
 
   function bindFormChanges() {
     [panelTypeEl, panelDifficultyEl, panelQuestionNoEl, panelModuleEl,
-      panelVolumeCodeEl, panelPromptEl, panelSubCountEl, panelOrdinalEl].forEach(function (node) {
+      panelPromptEl, panelSubCountEl, panelOrdinalEl].forEach(function (node) {
       if (!node) return;
       node.addEventListener("input", onFormChange);
       node.addEventListener("change", onFormChange);
@@ -177,7 +168,6 @@
     queueMetaSave();
     renderTypeNote();
     renderPanelMetrics();
-    if (paintMetaStrip) paintMetaStrip(Number(panel.selection.index) || 0);
   }
 
   function renderTypeNote() {
@@ -220,11 +210,9 @@
     if (panelDifficultyEl) panelDifficultyEl.selectedIndex = -1;
     if (panelQuestionNoEl) panelQuestionNoEl.value = "";
     if (panelModuleEl) panelModuleEl.value = "";
-    if (panelVolumeCodeEl) panelVolumeCodeEl.value = "";
     if (panelPromptEl) panelPromptEl.value = "";
     if (panelSubCountEl) panelSubCountEl.value = "";
     if (panelOrdinalEl) panelOrdinalEl.value = "";
-    if (panelTagsEl) panelTagsEl.value = "";
     if (panelConfidenceEl) {
       panelConfidenceEl.textContent = "置信度 —";
       panelConfidenceEl.setAttribute("data-confidence", "");
@@ -235,13 +223,12 @@
     }
     if (panelMetricsEl) {
       ["data-question-id", "data-saved-id", "data-type", "data-difficulty",
-       "data-dirty", "data-exam-points"].forEach(function (name) {
+       "data-dirty"].forEach(function (name) {
         panelMetricsEl.setAttribute(name, "");
       });
       panelMetricsEl.textContent = "尚未载入当前题。";
     }
     setActionsEnabled(false);
-    renderTags();
     renderMounted();
     if (deps.aiClear) deps.aiClear("回到批次列表，等下一题。");
     if (deps.clearDup) deps.clearDup();
@@ -300,10 +287,9 @@
     var previous = panel.selection;
     var switched = !previous || previous.key !== sel.key || previous.batch_id !== sel.batch_id;
     if (previous && previous.key && previous.key !== sel.key) {
-      // 换题前把老师正在填的这一半按旧题的键存回草稿，别让表单跟着题号一起漂
-      panel.meta[previous.key] = Object.assign(panel.meta[previous.key] || defaultEntry(previous), readForm());
-      queueMetaSave();
-      // 预览中的改写属于上一道题：换题即失效，不许糊到新题上
+      // 题目级元数据已搬进画布题块：辅助栏不再持有它们的编辑面，换题时也就没有
+      // 「把表单存回草稿」这一步——再存一次只会拿旧快照盖掉画布刚改的那一格。
+      // 预览中的改写属于上一道题：换题即失效，不许糊到新题上。
       if (panel.ai.key && panel.ai.key !== sel.key && panel.ai.state !== "sending" && panel.ai.state !== "cleaning") {
         aiClear("换题了：上一题的改写已作废。");
       }
@@ -312,7 +298,7 @@
     // 公共层点过【确定】后，切题/切批次一律保持折叠；同一题内的回显不抢老师刚展开的面板。
     if (panel.metaConfirmed && switched) collapseMetaSection();
     setActionsEnabled(true);
-    // 学校简称冲突会把单题入库重新锁死：回到审核面时必须按当前冲突再说一遍。
+    // 学校简称冲突会把【保存】重新锁死：回到审核面时必须按当前冲突再说一遍。
     if (deps.syncSchoolLock) deps.syncSchoolLock();
     // 军令 #31：换题就是换一条待审记录，上一题的红字不许留在这一题头上；
     // 换完顺手做一次后台查重，命中就把红字与【查看主库原题】亮起来。
@@ -332,7 +318,7 @@
     }
     if (panelStatusEl) {
       var stored = sel.status === "stored";
-      panelStatusEl.textContent = stored ? "● 已入库" : "● 待审核";
+      panelStatusEl.textContent = stored ? "● 已保存" : "● 待审核";
       panelStatusEl.setAttribute("data-status", stored ? "stored" : "pending");
       panelStatusEl.setAttribute("data-dirty", sel.dirty ? "true" : "false");
     }
@@ -348,15 +334,12 @@
     if (panelQuestionNoEl) panelQuestionNoEl.value = merged.question_no || "";
     // 旧题没有 stem_key/模块/问法：读回时补默认值（模块留空等老师选，小问序号按 1）。
     if (panelModuleEl) panelModuleEl.value = merged.module_code || "";
-    if (panelVolumeCodeEl) panelVolumeCodeEl.value = merged.volume_code || "";
     if (panelPromptEl) panelPromptEl.value = merged.prompt || "";
     if (panelSubCountEl) panelSubCountEl.value = merged.sub_count || "";
     if (panelOrdinalEl) panelOrdinalEl.value = merged.ordinal || "1";
-    if (panelTagsEl) panelTagsEl.value = merged.tags || "";
     if (panelHeadNoEl) panelHeadNoEl.textContent = "第 " + (Number(sel.index || 0) + 1) + " 题";
     // 换批次要把公共元数据面板切过去；题级的原卷名/年份/类型跟着批次走，不再单列字段。
     syncBatchContext(sel.batch_id);
-    renderTags();
     setFormatButtons(sel.format || panel.format);
     setSwapButton(Boolean(sel.swap));
     renderTypeNote();
@@ -367,13 +350,11 @@
     if (panelSelectionError()) {
       panelSay(panelSelectionError(), "error", "invalid");
     } else if (panel.ai.state === "ready" && panel.ai.key === sel.key) {
-      // 刚把改写发给画布，那句「保存才入库」不能被选区回显盖掉——否则老师会以为已经入库了
+      // 刚把改写发给画布，那句「保存才保存」不能被选区回显盖掉——否则老师会以为已经保存了
     } else if (!panel.saving) {
       panelSay("当前第 " + (Number(sel.index || 0) + 1) + " 题" + (sel.dirty ? "有未保存改动" : "未改动") + "。",
         "info", sel.dirty ? "dirty" : "idle");
     }
-    // 元数据草稿可能比画布首渲晚一步到位：选区回显时按最终表单再刷一次只读条。
-    if (paintMetaStrip) paintMetaStrip(Number(sel.index) || 0, merged);
     // 换完题再算一次灯：这一圈的结论必须是**新**这道题的，不许留着上一题的未清项。
     if (repaintPanel) repaintPanel();
   }
@@ -394,9 +375,8 @@
     panelMetricsEl.setAttribute("data-format", panel.format);
     panelMetricsEl.setAttribute("data-dirty", sel.dirty ? "true" : "false");
     var entry = panel.currentEntry || {};
-    panelMetricsEl.setAttribute("data-exam-points", String((entry.exam_point_ids || []).length));
-    panelMetricsEl.textContent = "键 " + (sel.key || "") + " · 已挂考点 " + (entry.exam_point_ids || []).length
-      + " · 标签 " + splitTags(entry.tags).length;
+    panelMetricsEl.textContent = "键 " + (sel.key || "")
+      + " · 已挂知识点 " + (entry.knowledge_point_ids || []).length;
   }
 
   function explainHostError(error) {

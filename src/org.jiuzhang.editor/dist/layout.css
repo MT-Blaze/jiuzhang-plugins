@@ -5,7 +5,7 @@
    只用宿主本地字体与底座随包 MathJax，无任何远程资源。 */
 
 :root {
-  /* 页面是浅色纸面：锁死浅色 color-scheme，避免系统深色模式把原生输入框和光标反成白色。 */
+  /* 页面是浅色纸底：锁死浅色 color-scheme，避免系统深色模式把原生输入框和光标反成白色。 */
   color-scheme: light;
   --ink: #2a241d;
   --ink-soft: #6d6355;
@@ -30,6 +30,10 @@
   --w-source: 34%;
   --pane-min: 28px;
   --pane-render-min: 160px;
+  /* 正文字距（2026-12-04 用户拍板）：题干/答案/解析统一加宽 0.03em。
+     15px 正文下算出来是 0.45px——只加一点点，不破坏中文阅读节奏。
+     公式容器在 layout_canvas.css 里归零，公式里的中文不跟着加宽。 */
+  --ed-letter-spacing: 0.03em;
 }
 
 * { box-sizing: border-box; }
@@ -127,6 +131,17 @@ body {
 /* 必须带父级前缀：panel_meta.css 后加载的 .ep-btn 会写 flex:1 1 auto，
    同特异度下把按钮拉成整条横幅。父级选择器压住它，按钮才回到标题行最右侧。 */
 .ed-batches-head .ed-batches-ai {
+  flex: none;
+}
+
+/* 批次列表右上角的按钮组（模型配置 / API 配置）：两颗并排、间距一致。
+   窄屏整组跟着 .ed-batches-head 的 flex-wrap 换行；组内再兜一层 wrap，
+   375px 下也不会把标题挤出可视区。按钮外观一律沿用 .ep-btn，不另起一套。 */
+.ed-batches-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-left: auto;
   flex: none;
 }
 
@@ -294,7 +309,7 @@ body {
   opacity: 1;
 }
 
-/* 左栏三段：卷名最大最黑，时间/编号退成小灰字，池内/已入库只在真发生时补一行。 */
+/* 左栏三段：卷名最大最黑，时间/编号退成小灰字，池内/已保存只在真发生时补一行。 */
 .ed-batch-main {
   flex: 1 1 auto;
   display: flex;

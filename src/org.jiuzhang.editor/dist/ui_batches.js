@@ -121,9 +121,9 @@
    * 四个数都来自底座，插件一个都不自己数：
    * - 未审 = 这一批在 ``pending_questions`` 里的真实行数；
    * - 池内 = 已抽进重题池的条数（``dedupe.pooled``，底座任何状态都给，G2·C1）；
-   * - 已入库 = ``approved_json`` 的条数；
+   * - 已保存 = ``approved_json`` 的条数；
    * - 总数 = 录入时累加、彻底删除时回退的那个数。
-   * 未审 ＋ 池内 ＋ 已入库 通常正好等于总数；池内【删除】只清池行、不动批次总数，
+   * 未审 ＋ 池内 ＋ 已保存 通常正好等于总数；池内【删除】只清池行、不动批次总数，
    * 那一条会在等式上留个缺口。缺口如实写成「已裁删」，绝不抹平成看起来对得上的样子。
    */
   function batchLedger(card, pendingCount) {
@@ -145,7 +145,7 @@
   function ledgerText(ledger) {
     var parts = ["未审 " + ledger.pending];
     if (ledger.pooled) parts.push("池内 " + ledger.pooled);
-    if (ledger.stored) parts.push("已入库 " + ledger.stored);
+    if (ledger.stored) parts.push("已保存 " + ledger.stored);
     if (ledger.gone) parts.push("已裁删 " + ledger.gone);
     return parts.join(" ＋ ") + " ＝ 总数 " + ledger.total;
   }
@@ -218,16 +218,16 @@
         open.setAttribute("aria-label", "批次 " + card.batch_id + "，" + ledgerText(ledger) + "，点开审核");
         open.addEventListener("click", function () { openBatch(card.batch_id); });
       }
-      // 第一行是卷子自己的名字；没有原文件名（老批次 / 手工录入）才退到批次标签。
+      // 第一行是卷子自己的名字；没有原文件名（老批次 / 手工录入）才退到批次名。
       var title = String(card.source_name || card.label || ("批次 #" + card.batch_id));
       var main = el("span", "ed-batch-main");
       main.appendChild(el("span", "ed-batch-name", title));
       main.appendChild(el("span", "ed-batch-meta",
         shortBatchStamp(card.created_at) + " | 批次 #" + card.batch_id));
-      // 抽进池、已入库、已裁删的账只在真发生时补一行；等式任何时刻都成立。
+      // 抽进池、已保存、已裁删的账只在真发生时补一行；等式任何时刻都成立。
       var extra = [];
       if (ledger.pooled) extra.push("池内 " + ledger.pooled);
-      if (ledger.stored) extra.push("已入库 " + ledger.stored);
+      if (ledger.stored) extra.push("已保存 " + ledger.stored);
       if (ledger.gone) extra.push("已裁删 " + ledger.gone);
       if (extra.length) main.appendChild(el("span", "ed-batch-extra", extra.join(" · ")));
       open.appendChild(main);
@@ -735,7 +735,7 @@
     hostCall("pending.save_draft", payload).catch(function () { /* 页面已经在关了 */ });
   }
 
-  /** 中转站动了：入库与删除会把题从池子里带走，画布得把那几道撤下来；暂存只是改内容，不撤。 */
+  /** 中转站动了：保存与删除会把题从池子里带走，画布得把那几道撤下来；暂存只是改内容，不撤。 */
   function onPendingUpdated(payload) {
     var action = String((payload && payload.action) || "");
     var ids = (payload && Array.isArray(payload.pending_ids)) ? payload.pending_ids : [];

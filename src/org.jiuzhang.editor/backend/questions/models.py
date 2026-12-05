@@ -46,7 +46,7 @@ class Question(_OmitAbsent):
     options: list[QuestionOption] | None = Field(None, description="选择题选项数组")
     answer: dict[str, Any] | None = Field(None, description="答案结构")
     solution: str | None = Field(None, description="解析")
-    tags: list[str] | None = Field(None, description="标签列表")
+    tags: list[str] | None = Field(None, description="附加标记列表（契约字段保留）")
     taxonomy: dict[str, str] | None = Field(None, description="分类树")
     source: dict[str, Any] | None = Field(None, description="来源信息")
     images: list[str] | None = Field(None, description="图片路径列表")

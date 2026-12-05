@@ -8,10 +8,13 @@
        layout* = 画布骨架与三栏，panel* = 右栏辅助栏，effects = 动效。见 PLUGIN_SPEC §2.8.2。 -->
   <link rel="stylesheet" href="layout.css">
   <link rel="stylesheet" href="layout_canvas.css">
+  <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta.js 那一行脚本即可）。 -->
+  <link rel="stylesheet" href="layout_q_meta.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
   <link rel="stylesheet" href="panel.css">
   <link rel="stylesheet" href="panel_meta.css">
+<link rel="stylesheet" href="panel_body.css">
   <link rel="stylesheet" href="panel_dialog.css">
   <link rel="stylesheet" href="panel_model.css">
   <!-- 模型配置页（可整块下架）：删这一行与下面 ui_model_config.js 那一行即可。 -->
@@ -62,13 +65,17 @@
           <h2 class="ed-batches-title">待审核批次</h2>
           <p class="ed-batches-hint" id="edBatchesHint">点任意一行进入审核。未审完的批次排在最前，审完的沉到底。</p>
         </div>
-        <!-- 终极军令 任务二：API 配置入口放在批次列表右上角——老师一进画布先配模型，
-             再开始录题；配置视图就在这一帧内联展开，点击直达，不跨帧发令。 -->
-        <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epAiConfigList"
-                title="密钥池与任务指派">API 配置</button>
-        <!-- 模型配置入口（可整块下架）：删这颗按钮、#edModelConfigModal 视图段与 ui_model_config.js 即可。 -->
-        <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epModelConfigList"
-                title="模型就绪状态与下载/指派入口">模型配置</button>
+        <!-- 批次列表右上角的两颗入口并排成一组（窄屏整组换行，按钮不拉伸）：
+             模型配置与 API 配置都住画布这一帧，配置视图内联展开，不跨帧发令。
+             API 配置入口从辅助栏头部平移到这里，辅助栏不再留重复入口。 -->
+        <div class="ed-batches-actions" role="group" aria-label="画布工具">
+          <!-- 模型配置入口（可整块下架）：删这颗按钮、#edModelConfigModal 视图段与 ui_model_config.js 即可。 -->
+          <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epModelConfigList"
+                  title="模型就绪状态与下载/指派入口">模型配置</button>
+          <!-- API 配置入口：老师一进画布先配模型，再开始录题。 -->
+          <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epAiConfigList"
+                  title="密钥池与任务指派">API 配置</button>
+        </div>
       </div>
       <div class="ed-batches-body">
         <div class="ed-batch-col">
@@ -200,7 +207,7 @@
          台账这一行只报数，不再带任何按钮。 -->
 
     <!-- 查重对比浮层（军令 #31）：左右**渲染**对比，不比源码。
-         左边是这一条待入库的，右边是主库那道原题；两边答案不同时红字拦截。
+         左边是这一条待保存的，右边是主库那道原题；两边答案不同时红字拦截。
          这里**一颗按钮都不放**（军令 #23：画布里只许有题目内容，不许有工具控件）——
          三个裁决动作住在右侧辅助栏的段三，老师一边看对比一边在那边拍板。 -->
     <div class="ed-modal" id="edDupModal" role="dialog" aria-modal="false"
@@ -209,8 +216,8 @@
         <h3 class="ed-modal-title" id="edDupTitle">主库已存在高度相似题目</h3>
         <p class="ed-modal-note" id="edDupNote"></p>
         <div class="ed-dup-grid">
-          <section class="ed-dup-side" aria-label="本次待入库">
-            <h4 class="ed-dup-head">本次待入库</h4>
+          <section class="ed-dup-side" aria-label="本次待保存">
+            <h4 class="ed-dup-head">本次待保存</h4>
             <div class="ed-dup-body" id="edDupMineBody"></div>
           </section>
           <section class="ed-dup-side" aria-label="主库原题">
@@ -350,9 +357,10 @@
                右下角【确定】把当前值在内存里封存，切题也不再自动弹开。
        第二层 题目私有元数据：紧跟在公共层下方，position: sticky 吸在折叠后的公共层底部。
        第三层 解析私有元数据：答案与解析两只可编辑框，吸在滚动区底部。
-       最底一条固定动作带：单题入库 / 存为待审 / 彻底删除，最下一行灰字报账。
+       题目面板最底下两颗：保存（主色）/ 单题删除（描边红字，点了还要再确认一次）。
+       底栏只留整批动作：全部保存 / 批量解析，最下一行灰字报账。
        按军令 #23 的铁律，这里绝不放 LaTeX 源码、也绝不放渲染预览——那两样留在画布中栏与右栏。
-       同一功能绝不摆两遍：来源字段是公共元数据的镜像、考点只在段一挂，两块都已在 2026-11-02 下线。
+       同一功能绝不摆两遍：来源字段是公共元数据的镜像，那一块已在 2026-11-02 下线。
        画布顶栏撤除后，返回列表与视图切换全部搬进段一死锁区；
        本帧拿不到画布的 DOM，改动只经宿主 ui.params.set → ui.params.changed 对账。 -->
   <div id="epRoot" class="ep-root" hidden>
@@ -365,7 +373,7 @@
         <span class="ep-judge-ident" id="epJudgeIdent"></span>
       </div>
       <div class="ep-judge-scroll">
-        <p class="ep-judge-sub">只列两边不一样的元数据；标签与来源自动取并集。</p>
+        <p class="ep-judge-sub">只列两边不一样的元数据；来源自动取并集。</p>
         <div class="ep-judge-diff" id="epJudgeDiff"></div>
         <p class="ep-judge-note" id="epJudgeNote" role="status" aria-live="polite"></p>
       </div>
@@ -383,7 +391,7 @@
 
     <!-- ============ 滚动区：工具栏 → 公共层 → 题目私有层 ============ -->
     <div class="ep-scroll" id="epScroll">
-      <!-- 死锁区（军令 #30）：返回列表 + 源码/卡片 + 布局 + API 配置排在公共层之上；
+      <!-- 死锁区（军令 #30）：返回列表 + 源码/卡片 + 布局排在公共层之上；
            画布上方从此一根毛的按钮都不留。按钮一律不挂图标，只留文字。
            这一行自己吸顶，公共层与题目层依次叠在它下面。 -->
       <div class="ep-head-tools" id="epHeadTools" role="group" aria-label="画布视图">
@@ -397,41 +405,35 @@
         </div>
         <button type="button" class="ep-btn ep-swap-btn ep-mini-btn" id="epSwap" aria-pressed="false"
                 title="源码与渲染左右互换">布局</button>
-        <!-- API 配置中心（终极军令 任务一）：双栏内联视图住在画布那帧（这一帧只有 300px 宽），
-             这里只负责发一句「打开」，密钥原文与出网全走宿主代持的 ai.* 通道。 -->
-        <button type="button" class="ep-btn ep-mini-btn" id="epAiConfig"
-                title="密钥池与任务指派">API 配置</button>
         <span class="ep-sr" id="epViewNote">源码与卡片只改画布中栏的编辑视图。</span>
       </div>
 
-      <section class="ep-sec ep-meta" id="epMetaSec" data-fold="open" aria-label="批次公共元数据">
-        <button type="button" class="ep-fold-head" id="epMetaFold" aria-expanded="true"
-                aria-controls="epMetaFoldBody" title="点标题展开或收起；画布一滚动就自动收起">
+      <!-- 批次公共元数据（2026-12-04 用户拍板）：不再吸顶、不再折叠，普通平铺；
+           题目级元数据已整块搬进画布题块，这里只剩这一批共用的字段。 -->
+      <section class="ep-sec ep-meta" id="epMetaSec" aria-label="批次公共元数据">
+        <div class="ep-sec-head">
           <span class="ep-sec-title">批次公共元数据</span>
-          <span class="ep-fold-summary" id="epMetaSummary">—</span>
-          <span class="ep-fold-arrow" aria-hidden="true">▾</span>
-        </button>
+        </div>
 
         <!-- 接收区已下线（UI 极致瘦身令，2026-11-02）：辅助栏不再摆虚线拖拽框，
              收件只有主画布右侧那只收集筐。Ctrl+V 粘贴截图仍走面板帧的全局 paste，
              经宿主中转入筐，与这只框无关。 -->
 
         <div class="ep-fold-body" id="epMetaFoldBody">
-          <!-- 最上方两行（军令：砸掉旧家具）：第一行原文件名是纯文本可编辑框，失焦即正则解析；
-               第二行标准名是只读文字标签，跟着元数据自动拼接，不再有输入框样式。 -->
+          <!-- 最上方只有一行：卷名是一段可编辑的文字，默认填原文件名，老师可改；
+               改完就是这一批的正式卷名（落 exams.name），不再有自动拼装的标准名。 -->
           <div class="ep-top">
-            <input id="epSrcName" class="ep-src-input" type="text" maxlength="160"
-                   autocomplete="off" data-name="" aria-describedby="epStdHint"
-                   placeholder="原文件名（可手改，失焦自动解析）" value="">
-            <div class="ep-std-row">
-              <p id="epStdName" class="ep-std-name" data-mode="auto" data-standard=""
-                 role="status" aria-live="polite" aria-describedby="epStdHint"></p>
-              <span class="ep-std-flash" id="epStdFlash" aria-live="polite"></span>
-            </div>
-            <p class="ep-hint ep-std-hint" id="epStdHint" data-mode="auto">标准名只读：跟着年份、主体、类型、学科自动拼接。</p>
+            <label class="ep-src-label" for="epSrcName">卷名</label>
+            <!-- 卷名是「一段可编辑的文字」而不是输入框（2026-12-05 用户反馈）：
+                 无边框无底色、左顶格；名字长就自动折行，高度随行数长（ui_std_name 里量）。
+                 textarea 而不是 input：单行 input 会把长卷名横向截断。 -->
+            <textarea id="epSrcName" class="ep-src-input" rows="1" maxlength="160"
+                      autocomplete="off" data-name="" spellcheck="false"
+                      aria-label="卷名（默认是原文件名，可改）"
+                      placeholder="默认是原文件名，可改"></textarea>
           </div>
 
-          <!-- 第一行：学科、年级、学期（学期只在期中/期末出现）。 -->
+          <!-- 第一行：学科、年级、学期（学期按类型出现；月份能推出学期时自动预填，可改）。 -->
           <div class="ep-row">
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">学科</span>
@@ -443,18 +445,27 @@
               <input id="epMetaGrade" class="ep-input" type="text" maxlength="20"
                      autocomplete="off" placeholder="高一">
             </label>
-            <label class="ep-field ep-field-narrow" id="epSemesterField" hidden>
+            <label class="ep-field ep-field-narrow" id="epSemesterField">
               <span class="ep-label">学期</span>
               <input id="epMetaSemester" class="ep-input" type="text" maxlength="8"
                      autocomplete="off" placeholder="上学期">
+              <span class="ep-hint" id="epSemesterHint" hidden>按月份推算，可改</span>
             </label>
           </div>
-          <!-- 第二行：年份、月份（月份只在月考出现，填 9 这样的一位/两位数字）。 -->
-          <div class="ep-row">
+          <!-- 第二行：年份 + 学年（同一行各占一半）、月份（按类型出现）。
+               2026-12-05 用户拍板：学年由年份 + 学期推导（上学期 Y-(Y+1)、下学期 (Y-1)-Y），
+               跟着年份联动；改学年会反推年份，两格永远自洽。 -->
+          <div class="ep-row ep-row-year">
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">年份</span>
               <input id="epMetaYear" class="ep-input" type="text" inputmode="numeric" maxlength="4"
                      placeholder="2024">
+            </label>
+            <label class="ep-field ep-field-narrow">
+              <span class="ep-label">学年</span>
+              <input id="epMetaAcademicYear" class="ep-input" type="text" maxlength="9"
+                     inputmode="numeric" autocomplete="off" placeholder="2024-2025"
+                     aria-label="学年（由年份与学期推导，可改）">
             </label>
             <label class="ep-field ep-field-narrow" id="epMonthField" hidden>
               <span class="ep-label">月份</span>
@@ -466,9 +477,10 @@
                层级选「全国统考」时，第四行的参考地区与考试主体自动收起。 -->
           <div class="ep-row">
             <label class="ep-field ep-field-narrow">
-              <span class="ep-label">考试层级</span>
+              <span class="ep-label">考试层级<i class="ep-req" aria-hidden="true">*</i></span>
               <input id="epMetaExamLevel" class="ep-input" type="text" maxlength="32"
-                     autocomplete="off" placeholder="省级统考">
+                     autocomplete="off" required aria-required="true"
+                     placeholder="必选：从 7 个层级里挑">
             </label>
             <label class="ep-field ep-field-narrow">
               <span class="ep-label">考试类型</span>
@@ -481,18 +493,63 @@
                      maxlength="2" placeholder="2">
             </label>
           </div>
-          <!-- 第四行：参考地区、考试主体（主体若是学校本身，第五行自动收起）。 -->
+          <!-- 第四行：参考地区（省 → 市 两级级联）。
+               2026-12-04 用户拍板：地区不再是一根手打输入框，改成 dim_regions 的两级；
+               省列表顶部放 level0 的「全国 / 东三省」，只选到省也合法（只记省 ID）。 -->
           <div class="ep-row">
-            <label class="ep-field ep-field-narrow" id="epRegionField">
+            <div class="ep-field ep-field-body" id="epRegionField">
               <span class="ep-label">参考地区</span>
-              <input id="epMetaRegion" class="ep-input" type="text" maxlength="64"
-                     autocomplete="off" placeholder="哈尔滨 / 黑龙江">
-            </label>
-            <label class="ep-field ep-field-narrow" id="epBodyField">
+              <div class="ep-cascade">
+                <input id="epMetaRegion" class="ep-input" type="text" maxlength="64"
+                       autocomplete="off" placeholder="黑龙江 / 全国">
+                <input id="epMetaRegionCity" class="ep-input" type="text" maxlength="64"
+                       autocomplete="off" placeholder="市（可不选）" disabled>
+              </div>
+            </div>
+          </div>
+          <!-- 第五行：考试主体（2026-12-05 用户拍板：不再是小分段按钮）。
+               两个等宽大块并排：点哪块即以哪个来源为准，选中态主色描边 + 浅底。
+               选学校：简称（搜字典）/ 全称（自动带出，可改）/ 所在地区（只读回显）三行；
+               选机构：机构名一行（dict_exam_orgs 与历史值，可手打）。
+               每个输入框都吃满可用宽度，窄面板（360px）不许挤压。 -->
+          <div class="ep-row ep-row-body">
+            <div class="ep-field ep-field-body" id="epBodyField">
               <span class="ep-label">考试主体</span>
-              <input id="epMetaBody" class="ep-input" type="text" maxlength="64"
-                     autocomplete="off" placeholder="哈三中 / T8联盟 / 教育局">
-            </label>
+              <div class="ep-body-seg" id="epBodySeg" role="radiogroup"
+                   aria-label="考试主体的来源">
+                <button type="button" class="ep-body-opt is-on" id="epBodySegSchool"
+                        role="radio" aria-checked="true">
+                  <span class="ep-body-opt-name">学校</span>
+                  <span class="ep-body-opt-hint">按学校建档，连带所在地区</span>
+                </button>
+                <button type="button" class="ep-body-opt" id="epBodySegOrg"
+                        role="radio" aria-checked="false">
+                  <span class="ep-body-opt-name">机构</span>
+                  <span class="ep-body-opt-hint">联盟 / 教育局 / 教研室</span>
+                </button>
+              </div>
+              <div class="ep-body-pane" id="epBodySchoolPane">
+                <label class="ep-body-line">
+                  <span class="ep-body-line-label">学校简称</span>
+                  <input id="epMetaBody" class="ep-input" type="text" maxlength="64"
+                         autocomplete="off" placeholder="搜「哈三中」这类简称或全称">
+                </label>
+                <label class="ep-body-line">
+                  <span class="ep-body-line-label">学校全称</span>
+                  <input id="epMetaBodyFull" class="ep-input" type="text" maxlength="120"
+                         autocomplete="off" placeholder="选到学校后自动带出，可改">
+                </label>
+                <p class="ep-body-region" id="epMetaBodyRegion" hidden>
+                  <span class="ep-body-line-label">所在地区</span>
+                  <span class="ep-body-region-text" id="epMetaBodyRegionText"></span>
+                </p>
+              </div>
+              <label class="ep-body-line" id="epBodyOrgLine" hidden>
+                <span class="ep-body-line-label">机构名</span>
+                <input id="epMetaBodyOrg" class="ep-input" type="text" maxlength="64"
+                       autocomplete="off" placeholder="T8联盟 / 教育局 / 教研室">
+              </label>
+            </div>
           </div>
           <!-- 第五行：明细学校（军令 #28）：题目里只存 school_id，校名一律回字典查。
                输入时搜字典；搜不到就先让 AI 补全全称，老师确认后才建档。
@@ -520,16 +577,8 @@
             </div>
             <p class="ep-error" id="epSchoolError" role="alert" hidden></p>
           </div>
-          <!-- 场景不在五行里，但标签排序要用它：压成一条窄行，同样是搜索框，不留原生下拉。 -->
-          <div class="ep-row ep-row-slim">
-            <label class="ep-field ep-field-narrow">
-              <span class="ep-label">场景</span>
-              <input id="epMetaScene" class="ep-input" type="text" maxlength="32"
-                     autocomplete="off" placeholder="校考题">
-            </label>
-          </div>
-          <p class="ep-hint" id="epSceneNote">场景决定标签排序：外国题先出 AMC / A-Level / IB，校考题先出月考与模拟考。</p>
-          <p class="ep-hint" id="epMetaNote">改这几个字段，这一批的题立刻同步；学校只存字典 ID，按简称能搜到。</p>
+            <p class="ep-error" id="epMetaError" role="alert" hidden></p>
+            <p class="ep-hint" id="epMetaNote">改这几个字段，这一批的题立刻同步；学校只存字典 ID，按简称能搜到。</p>
           <!-- 确定：把当前面板所有字段立刻封存到后台，并收起公共层；
                切题保持折叠，不再自动弹开。 -->
           <div class="ep-meta-confirm">
@@ -540,10 +589,12 @@
         </div>
       </section>
 
-      <!-- ============ 第二层：题目私有元数据（吸顶） ============ -->
-      <header class="ep-head" id="epHead" aria-label="当前题与私有元数据">
+      <!-- ============ 第二层：当前题状态（题目级元数据已搬进画布题块） ============
+           2026-12-04 用户拍板：题号/题型/难度/模块/共几问/第几问/问法/知识点整块搬进
+           画布每道题顶部的元数据表，就地编辑；保存 / 单题删除跟着搬进那张表的右端。
+           辅助栏这里只留一行状态与一句常驻话术（含「当前第 N 题未改动/已改动」）。 -->
+      <header class="ep-head" id="epHead" aria-label="当前题状态">
         <div class="ep-head-bar">
-          <span class="ep-head-no" id="epHeadNo">第 — 题</span>
           <span class="ep-badge" id="epStatus" data-status="pending" data-dirty="false">● 待审核</span>
           <span class="ep-head-count" id="epProgress" data-active="0" data-total="0">第 — / — 题</span>
         </div>
@@ -551,89 +602,15 @@
            data-batch="idle">辅助栏跟随当前题</p>
         <span class="ep-sr" id="epConfidence" data-confidence="">置信度 —（假数据占位）</span>
 
-        <!-- 私有字段第一行（终极军令任务三）：题号 | 题型 | 难度。
-             窄栏自动折行（flex-wrap），一行放不下就换到下一行，不许撑破面板。 -->
-        <div class="ep-head-grid">
-          <label class="ep-mini">
-            <span class="ep-mini-label">题号</span>
-            <input id="epQuestionNo" class="ep-mini-input" type="text" maxlength="20" placeholder="3">
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">题型</span>
-            <select id="epType" class="ep-mini-select" aria-describedby="epTypeNote"></select>
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">难度</span>
-            <select id="epDifficulty" class="ep-mini-select"></select>
-          </label>
-        </div>
-        <!-- v18 两层题目模型：模块（题干级必填，候选来自引擎 meta.modules，未下发时用本地 18 码兜底）、
-             卷别（题干级，可空；自编题不挂卷）、问法 / 共几问 / 第几问（问法级，写进 questions 行）。 -->
-        <div class="ep-head-grid">
-          <label class="ep-mini">
-            <span class="ep-mini-label">模块</span>
-            <select id="epModule" class="ep-mini-select" aria-label="模块"></select>
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">卷别</span>
-            <input id="epVolumeCode" class="ep-mini-input" type="text" maxlength="64"
-                   autocomplete="off" placeholder="可空">
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">共几问</span>
-            <input id="epSubCount" class="ep-mini-input" type="text" inputmode="numeric"
-                   maxlength="2" autocomplete="off" placeholder="1">
-          </label>
-          <label class="ep-mini">
-            <span class="ep-mini-label">第几问</span>
-            <input id="epOrdinal" class="ep-mini-input" type="text" inputmode="numeric"
-                   maxlength="2" autocomplete="off" placeholder="1">
-          </label>
-        </div>
-        <div class="ep-head-grid">
-          <label class="ep-mini">
-            <span class="ep-mini-label">问法</span>
-            <input id="epPrompt" class="ep-mini-input" type="text" maxlength="2000"
-                   autocomplete="off" placeholder="单问可留空；多小问写这一问的问法">
-          </label>
-        </div>
-        <p class="ep-hint ep-head-hint" id="epTypeNote" data-from="ai">题型由源码自动判断，可人工改。</p>
-
-        <!-- 第二行 考点：已挂的胶囊 + 幽灵胶囊（打字出带提纲路径的拼音模糊搜索，回车取第一条）。 -->
-        <div class="ep-cell">
-          <span class="ep-mini-label">考点</span>
-          <div class="ep-chips" id="epMounted" role="list" aria-label="本题已挂考点"></div>
-          <div class="ep-menu ep-menu-ghost" id="epGhostExamPointMenu" role="listbox"
-               aria-label="考点候选" hidden></div>
-        </div>
-
-        <!-- 第二行半 知识点：与考点同一套幽灵胶囊，落 v2 的 question_knowledge_map。 -->
-        <div class="ep-cell">
-          <span class="ep-mini-label">知识点</span>
-          <div class="ep-chips" id="epMountedKnowledge" role="list" aria-label="本题已挂知识点"></div>
-          <div class="ep-menu ep-menu-ghost" id="epGhostKnowledgeMenu" role="listbox"
-               aria-label="知识点候选" hidden></div>
-        </div>
-
-        <!-- 第三行 标签：胶囊 + 幽灵胶囊（拼音模糊搜索）。#epTags 藏起来只当「逗号串」的存档位。 -->
-        <div class="ep-cell">
-          <span class="ep-mini-label">标签</span>
-          <div class="ep-chips" id="epTagList" role="list" aria-label="本题标签"></div>
-          <input id="epTags" type="hidden" value="">
-          <div class="ep-menu ep-menu-ghost" id="epGhostTagMenu" role="listbox"
-               aria-label="标签候选" hidden></div>
-        </div>
-
         <!-- 辅助栏的唯一常驻话术：审核动作的进度与回执都落在这里。 -->
         <p class="ep-msg" id="epMessage" role="status" aria-live="polite"
            data-tone="info" data-save-state="idle">等待画布送来的当前题。</p>
       </header>
 
-      <!-- 「来源（随手填）」与「考点大纲」树已整块下线（UI 极致瘦身令，2026-11-02）：
-           原卷名 / 年份 / 类型是批次公共元数据拼出的标准名的只读镜像，年级随识别结果入题，
-           考点挂载的唯一入口是段一的幽灵胶囊——同一功能绝不在辅助栏出现第二遍。 -->
+      <!-- 「来源（随手填）」与旧大纲树已整块下线（UI 极致瘦身令，2026-11-02）：
+           卷名 / 年份 / 类型都取批次公共元数据，年级随识别结果入题。 -->
 
-      <!-- 录题偏好（可整块下架）：AI 提示词、预设难度、自动暂存三件高频业务参数
+      <!-- 录题偏好（可整块下架）：预设难度、自动暂存两件高频业务参数
            就在这里调，老师录题不离开当前工作流。删掉本段、ui_settings.js、
            panel_biz.css 与 plugin.js 里的 settings 依赖即整块移除。
            偏好经宿主草稿代持（按工作区分箱），插件不碰浏览器本地存储。 -->
@@ -642,11 +619,6 @@
           <h3 class="ep-sec-title">录题偏好</h3>
           <span class="ep-biz-hint">按工作区记住</span>
         </div>
-        <label class="ep-biz-row">
-          <span class="ep-biz-label">AI 提示词</span>
-          <input type="checkbox" class="ep-biz-switch" id="epBizAi" checked>
-          <span class="ep-biz-desc">关掉后收起下方【AI 帮改】段，纯手工录题</span>
-        </label>
         <label class="ep-biz-row">
           <span class="ep-biz-label">预设难度</span>
           <select class="ep-mini-select ep-biz-select" id="epBizDifficulty"></select>
@@ -659,8 +631,6 @@
         </label>
       </section>
 
-      <!-- AI 帮改：平时收起，只留一行标题；展开才露指令框与预览。
-           黄金位是老师核题的地方，这块不许常驻占着一屏。 -->
       <!-- 重题池（军令 #32 · 第五步）：档位与四个动作全在这一栏，画布那一屏只画渲染。
            空池整段留白——不写「暂无重题」这类占位文案（判据 5.3）。
            档位只在本次会话内存里，不落盘、不写任何浏览器本地存储（插件禁碰本地存储）。 -->
@@ -694,72 +664,24 @@
         <button type="button" class="ep-btn ep-mini-btn ep-pool-back" id="epPoolBack" hidden>返回审核</button>
       </section>
 
-      <!-- 军令 #32 · P0：主公拍板「默认不是收起的」——AI 帮改区启动即展开。
-           折叠钮仍走 setAiFold(!aiFoldOpen()) 读当前实际态，手动收起照旧可用。 -->
-      <section class="ep-sec ep-fold" id="epAiSec" data-fold="open" aria-label="AI 帮改">
-        <button type="button" class="ep-fold-head" id="epAiFold"
-                aria-expanded="true" aria-controls="epAiFoldBody">
-          <h3 class="ep-sec-title">AI 帮改</h3>
-          <span class="ep-fold-summary">先预览，点【采用】才替换</span>
-          <span class="ep-fold-arrow" aria-hidden="true">▾</span>
-        </button>
-        <div class="ep-fold-body" id="epAiFoldBody">
-          <p id="epAiField" class="ep-hint" data-ai-field="">把光标放进题干段或解析段，AI 才知道要改哪一段。</p>
-          <label class="ep-field">
-            <span class="ep-label">指令</span>
-            <textarea id="epAiAsk" class="ep-input ep-ask" rows="3" maxlength="400"
-                      placeholder="例：把「求其最小值」改成「求最小值，并写出取等条件」"></textarea>
-          </label>
-          <div class="ep-actions">
-            <button type="button" class="ep-btn ep-btn-primary" id="epAiSend" disabled
-                    aria-disabled="true">发送改写请求</button>
-            <button type="button" class="ep-btn" id="epAiClean" disabled aria-disabled="true"
-                    title="先出预览，逐段点【采用】才回填；画布没开就只报摘要">清洗当前题 LaTeX</button>
-          </div>
-          <!-- 清洗预览（4.3）：面板只报段名/规则/字数，正文对照在画布浮层；逐段采用、互不牵连。 -->
-          <div class="ep-clean" id="epCleanBox" hidden>
-            <p class="ep-clean-summary" id="epCleanSummary" role="status" aria-live="polite"></p>
-            <div class="ep-actions ep-clean-actions">
-              <button type="button" class="ep-btn" id="epCleanApplyStem" hidden>采用替换（题干）</button>
-              <button type="button" class="ep-btn" id="epCleanDropStem" hidden>放弃（题干）</button>
-              <button type="button" class="ep-btn" id="epCleanApplySolution" hidden>采用替换（解析）</button>
-              <button type="button" class="ep-btn" id="epCleanDropSolution" hidden>放弃（解析）</button>
-            </div>
-          </div>
-          <div class="ep-ai">
-            <div class="ep-ai-head">
-              <span id="epAiState" class="ep-badge" data-ai-state="idle">未发起</span>
-              <span id="epAiNote" class="ep-hint" data-ai-mock=""></span>
-            </div>
-            <p id="epAiPreview" class="ep-ai-body" role="status" aria-live="polite"
-               data-ai-field="">改写结果会出现在这里，点【采用】才会替换画布源码。</p>
-            <div class="ep-actions">
-              <button type="button" class="ep-btn ep-btn-primary" id="epAiApply" disabled
-                      aria-disabled="true">采用并回填画布</button>
-              <button type="button" class="ep-btn" id="epAiDiscard" disabled aria-disabled="true">放弃</button>
-            </div>
-          </div>
-        </div>
-      </section>
     </div>
 
     <!-- ============ 底部固定：审核动作 + 台账 ============ -->
+    <!-- 底部动作带（2026-12-04 用户拍板）：只留整批的两颗——【全部保存】与【批量解析】。
+         保存 / 单题删除已搬进题目面板最底下；【存为待审】整颗撤除（待审本来就是
+         新题的默认状态，不需要一颗钮去确认它）；【批量 AI 识别全卷】与【批量解析】
+         职责重复，一并撤除——识别入口仍在收集筐上方那两个引擎下拉与上传解析路径上。 -->
     <footer class="ep-foot-bar" id="epDock">
       <div class="ep-foot-row ep-foot-actions">
-        <button type="button" class="ep-btn ep-btn-primary ep-mini-btn" id="epApprove">单题入库</button>
-        <!-- 全部入库（军令 #32 · 判据 43）：先整批扫琥珀灯，有未清项直接跳到最上面那道，
-             一个都不存；全清才逐题走「单题入库」同一条通道。池内题不参与——数据层已排除，
+        <!-- 全部保存（军令 #32 · 判据 43）：先整批扫琥珀灯，有未清项直接跳到最上面那道，
+             一个都不存；全清才逐题走「保存」同一条通道。池内题不参与——数据层已排除，
              前端不再特判扣一遍数，报的数就是后端给的数。 -->
-        <button type="button" class="ep-btn ep-mini-btn" id="epApproveAll">全部入库</button>
-        <button type="button" class="ep-btn ep-mini-btn" id="epStash">存为待审</button>
-        <button type="button" class="ep-btn ep-btn-danger ep-mini-btn" id="epDelete">彻底删除</button>
-        <!-- 批量 AI 识别（终极军令 任务三）：这里只发令，逐题识别与覆盖裁决都在画布那帧——
-             那帧才拿得到题图与渲染行。失败只亮红点，绝不弹窗打断老师。 -->
-        <button type="button" class="ep-btn ep-mini-btn" id="epAiBatch"
-                title="逐题调用视觉模型识别本批全部题目">✨ 批量 AI 识别全卷</button>
-        <!-- 批量解析（终极军令 任务三）：只补答案与解析，题干原样保留；逐题静默存入待审池。 -->
+        <button type="button" class="ep-btn ep-mini-btn" id="epApproveAll">全部保存</button>
+        <!-- 批量解析（终极军令 任务三）：对整套试卷的全部试题逐题出答案与解析，题干原样保留；
+             逐题静默存入待审池。这里只发令，执行与覆盖裁决都在画布那帧——那帧才拿得到题图
+             与渲染行。失败只亮红点，绝不弹窗打断老师。 -->
         <button type="button" class="ep-btn ep-mini-btn" id="epAiBatchSolve"
-                title="逐题调用解题模型补答案与解析，完成后存入待审池">✨ 批量解析全卷</button>
+                title="逐题调用解题模型，为整套试卷的全部试题产出答案与解析，完成后存入待审池">批量解析</button>
       </div>
       <p class="ep-foot-line ep-ai-note" id="epAiBatchNote" role="status"
          aria-live="polite" data-tone="idle"></p>
@@ -777,20 +699,20 @@
       </div>
       <!-- 台账：最下一行灰字，只报数，不再带任何按钮。 -->
       <p class="ep-foot-line" id="edPool" data-new="0" data-stored="0" data-dirty="0"
-         data-errored="0">待入库：0 · 已入库：0</p>
+         data-errored="0">待保存：0 · 已保存：0</p>
       <p class="ep-sr" id="epMetrics" data-question-id="" data-saved-id="" data-type=""
-         data-difficulty="" data-format="latex" data-dirty="false" data-exam-points="0">尚未载入。</p>
+         data-difficulty="" data-format="latex" data-dirty="false">尚未载入。</p>
     </footer>
 
-    <!-- 彻底删除是回不去的操作：先问一句再删。 -->
+    <!-- 单题删除是回不去的操作：先问一句再删。题号由 ui_approve.js 按当前题现填。 -->
     <div class="ep-modal" id="epDelModal" role="dialog" aria-modal="true"
          aria-labelledby="epDelTitle" hidden>
       <div class="ep-modal-card">
-        <h3 class="ep-modal-title" id="epDelTitle">彻底删除这一题？</h3>
-        <p class="ep-modal-text" id="epDelText">删掉后这一题连同它的配图从中转站消失，主库一个字节都不碰。</p>
+        <h3 class="ep-modal-title" id="epDelTitle">删除这一题？</h3>
+        <p class="ep-modal-text" id="epDelText">删除后不可恢复。这一题连同它的配图会从待审核池消失，主库一个字节都不碰。</p>
         <div class="ep-actions">
           <button type="button" class="ep-btn" id="epDelCancel">取消</button>
-          <button type="button" class="ep-btn ep-btn-danger" id="epDelOk">彻底删除</button>
+          <button type="button" class="ep-btn ep-btn-danger" id="epDelOk">确认删除</button>
         </div>
       </div>
     </div>
@@ -860,6 +782,13 @@
   <script src="ui_meta_hist.js"></script>
   <script src="core_meta_parse.js"></script>
   <script src="ui_meta_combo.js"></script>
+  <script src="ui_meta_region.js"></script>
+  <!-- 2026-12-05：字段层拆出的三个兄弟模块（550 行红线），必须在 ui_meta_fields.js 之前加载：
+       学年（年份+学期↔区间）、全局设置兜底（学段/学科/教材版本）、考试主体·学校那一侧。 -->
+  <script src="ui_meta_school.js"></script>
+  <script src="ui_meta_parse.js"></script>
+  <script src="ui_meta_year.js"></script>
+  <script src="ui_meta_globals.js"></script>
   <script src="ui_meta_fields.js"></script>
   <script src="ui_school_dict.js"></script>
   <script src="ui_std_name.js"></script>
@@ -870,7 +799,8 @@
   <script src="split_board_dom.js"></script>
   <script src="split_board_zoom.js"></script>
   <script src="ui_split_board.js"></script>
-  <script src="ui_meta_strip.js"></script>
+  <!-- 题块顶部的可编辑元数据表。 -->
+  <script src="ui_q_meta.js"></script>
   <script src="ui_columns_scan.js"></script>
   <script src="ui_src_highlight.js"></script>
   <script src="ui_columns.js"></script>
@@ -898,10 +828,9 @@
   <script src="ui_dup_wiring.js"></script>
   <script src="core_commands.js"></script>
   <script src="core_receipt.js"></script>
-  <script src="ui_ai.js"></script>
   <script src="ui_exam_points.js"></script>
   <!-- 终极军令 任务一/三：AI 配置中心与单题/批量识别。独立一块，整块下架只需删这一行脚本、
-       index.html 的 API 配置视图段与覆盖确认弹窗、辅助栏两颗入口与 ai_copilot.css。 -->
+       index.html 的 API 配置视图段与覆盖确认弹窗、画布批次头的 API 配置入口与 ai_copilot.css。 -->
   <script src="ui_ai_copilot.js"></script>
   <!-- 录题偏好（可整块下架）：三件高频业务参数住辅助栏，见 ui_settings.js 开头。 -->
   <script src="ui_settings.js"></script>

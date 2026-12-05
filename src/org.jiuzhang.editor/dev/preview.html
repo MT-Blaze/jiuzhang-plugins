@@ -95,7 +95,10 @@
       source_name: "2024三省六校.md",
       total: fixtures.length,
       pending_count: fixtures.length,
-      meta: { standard_name: "2024-黑吉辽-三省六校-高三联考-数学" }
+      meta: {
+        source_name: "2024三省六校.md",
+        display_name: "2024三省六校高三联考数学"
+      }
     };
   }
 
@@ -112,7 +115,11 @@
     if (method === "pending.list") return { items: items() };
     if (method === "pending.save_draft") return { batch_id: "B-DEMO", saved_ids: ["p_demo0"] };
     if (method === "pending.approve") return { question_id: "q_demo" };
-    if (method === "pending.delete" || method === "pending.set_meta") return { ok: true };
+    if (method === "pending.set_meta") {
+      log("pending.set_meta → " + JSON.stringify(payload), "meta");
+      return { ok: true };
+    }
+    if (method === "pending.delete") return { ok: true };
     if (method === "pending.meta_history") return { history: {} };
     if (method === "meta.tags") return { tags: [{ name: "函数", scene_weight: 1 }, { name: "导数", scene_weight: 0 }] };
     if (method === "meta.schools" || method === "meta.scenes" || method === "meta.exam_types") return { items: [] };

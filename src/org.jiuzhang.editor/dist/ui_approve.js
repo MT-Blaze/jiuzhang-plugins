@@ -82,9 +82,9 @@
   function renderPool() {
     var counts = state.slot === "stage.center" ? poolCounts() : panelPoolCounts();
     if (poolEl) {
-      // 军令 #29：底段只留一行灰字「待入库：N · 已入库：M」；脏与缺件只在真发生时补上，
+      // 军令 #29：底段只留一行灰字「待保存：N · 已保存：M」；脏与缺件只在真发生时补上，
       // 平时这一行始终是两段，窄栏里也不会被挤成三行。
-      var parts = ["待入库：" + counts.fresh, "已入库：" + counts.stored];
+      var parts = ["待保存：" + counts.fresh, "已保存：" + counts.stored];
       if (counts.dirty) parts.push("未保存：" + counts.dirty);
       if (counts.errored) parts.push("缺件：" + counts.errored);
       poolEl.textContent = parts.join(" · ");
@@ -152,7 +152,7 @@
       notifyCanvas("notice", report);
       return report;
     }, function () {
-      // 查重失败不该挡住老师继续审题：静默熄红字，把库留给入库那一步兜。
+      // 查重失败不该挡住老师继续审题：静默熄红字，把库留给保存那一步兜。
       if (stillCurrent(pendingId)) clearDupWarning();
       return null;
     });
@@ -252,7 +252,9 @@
     }
   }
 
-  // ---------- 审核三钮：存入主库 / 存为待审 / 彻底删除 ----------
+  // ---------- 单题两钮：保存 / 单题删除 ----------
+  // 2026-12-04 用户拍板：这两颗从底部动作带搬进题目面板最底下；【存为待审】整颗撤除
+  // （待审是新题的默认状态，不需要一颗钮去确认它）。onStash 留着——静默暂存还在用它。
   /** 当前题 → 契约里的题目文档（源码解析 + 表单元数据），顺带把该说的话说了。 */
   function documentFor(item, meta, creating) {
     var parsed = parseExamSource(item.source);
@@ -274,11 +276,11 @@
     syncSchoolLock();
   }
 
-  /** 真入库：写完把红字熄掉，把池子里的账重算一遍。 */
+  /** 真保存：写完把红字熄掉，把池子里的账重算一遍。 */
   function approveNow(item, entry) {
     batchNote("正在存入主库…", "running");
     var payload = { pending_id: item.pendingId, engine: true };
-    // 引擎分支收的是契约文档：学科缺省数学，年级/考点/知识点都在 taxonomy 里。
+    // 引擎分支收的是契约文档：学科缺省数学，年级/知识点都在 taxonomy 里。
     if (entry) payload.question = documentFor(item, entry, true).doc;
     return hostCall("pending.approve", payload).then(function (result) {
       panel.saving = false;
@@ -312,14 +314,18 @@
    * 【存入主库】：先查重，命中就亮红字、开对比窗，让老师选覆盖 / 放弃 / 合并为解析二；
    * 没命中才真写库。**绝不**替老师默认选「覆盖」。
    */
-  function onApprove() {
+  function onApprove(metaOverride) {
     var item = panelItem();
     if (!item) {
       panelSay("辅助栏还没收到当前题的源码，等画布发一次选区。", "warn", "idle");
       return;
     }
     if (panel.saving) return;
-    var entry = readForm();
+    // 画布题块发来的那一份是本轮最新值（题目级元数据现在只在画布上改）；
+    // 没有就退回辅助栏自己持有的那一份，绝不读已经下线的表单控件。
+    var entry = metaOverride && typeof metaOverride === "object"
+      ? Object.assign({}, panel.currentEntry || {}, metaOverride)
+      : readForm();
     panel.currentEntry = entry;
     panel.meta[item.key] = entry;
     if (!item.pendingId) {
@@ -372,7 +378,8 @@
     });
   }
 
-  /** 【存为待审】：把这一题写回中转池。带 pending_id 就是原地更新，池子里不会多出一道重影。 */
+  /** 静默暂存：把这一题写回中转池。带 pending_id 就是原地更新，池子里不会多出一道重影。
+   *  界面上已没有【存为待审】那颗钮，这条通道仍被自动暂存与保存前的回写复用。 */
   function onStash() {
     var item = panelItem();
     if (!item) {
@@ -407,14 +414,23 @@
     });
   }
 
-  /** 【彻底删除】：这一道题连同它的配图从中转站消失，主库一个字节都不碰。 */
-  function onDelete() {
+  /** 【单题删除】：这一道题连同它的配图从待审核池消失，主库一个字节都不碰。
+   *  点下去只开确认框，把题号现填进标题——「删除第 N 题？」，确认了才真删。 */
+  function onDelete(indexOverride) {
     var item = panelItem();
     if (!item || !item.pendingId) {
       panelSay("这一题不在待审核池里，池子删不了它——题库里的题请回题库删。", "warn", "idle");
       return;
     }
     panel.pending = item;
+    var wanted = Number(indexOverride);
+    var number = (isFinite(wanted) ? wanted : Number(panel.selection && panel.selection.index || 0)) + 1;
+    var titleEl = document.getElementById("epDelTitle");
+    var textEl = document.getElementById("epDelText");
+    if (titleEl) titleEl.textContent = "删除第 " + number + " 题？";
+    if (textEl) {
+      textEl.textContent = "删除后不可恢复。这一题连同它的配图会从待审核池消失，主库一个字节都不碰。";
+    }
     openModal(delModalEl);
   }
 
@@ -424,14 +440,43 @@
     if (!item) return;
     hostCall("pending.delete", { pending_id: item.pendingId }).then(function () {
       clearDupWarning();
-      panelSay("这一题已从中转站彻底删除。", "ok", "deleted");
-      batchNote("这一题已从中转站彻底删除。", "done");
-      dock("一道题已从中转站彻底删除。");
+      panelSay("这一题已从待审核池删除。", "ok", "deleted");
+      batchNote("这一题已从待审核池删除。", "done");
+      dock("一道题已从待审核池删除。");
     }, function (error) {
       panelSay("删不掉：" + ((error && error.message) || "未知原因"), "error", "failed");
-      batchNote("彻底删除失败。", "failed");
-      dockWarn("彻底删除失败：" + ((error && error.message) || "未知原因"), errorDetail(error));
+      batchNote("删除失败。", "failed");
+      dockWarn("删除失败：" + ((error && error.message) || "未知原因"), errorDetail(error));
     });
+  }
+
+  /**
+   * 画布题块的【保存】/【单题删除】只发令，真动作仍在这一帧：
+   * 弹窗、话术、查重红字与写库全在辅助栏，画布那颗钮只负责把「哪一题、哪份元数据」递过来。
+   * 先对一次 pending_id：对不上就是两帧不同步，宁可拒绝也不许把这一题写成另一题。
+   */
+  function onApproveFromCanvas(payload) {
+    var body = payload || {};
+    var item = panelItem();
+    var wanted = String(body.pending_id || "");
+    if (!item || (wanted && String(item.pendingId || "") !== wanted)) {
+      panelSay("画布与辅助栏不同步（当前题对不上），这次保存先不办。请点一下画布上那一题再来。",
+        "warn", "idle");
+      return;
+    }
+    onApprove(body.meta);
+  }
+
+  function onDeleteFromCanvas(payload) {
+    var body = payload || {};
+    var item = panelItem();
+    var wanted = String(body.pending_id || "");
+    if (!item || (wanted && String(item.pendingId || "") !== wanted)) {
+      panelSay("画布与辅助栏不同步（当前题对不上），这次删除先不办。请点一下画布上那一题再来。",
+        "warn", "idle");
+      return;
+    }
+    onDelete(body.index);
   }
 
     return {
@@ -443,7 +488,9 @@
       dupReport: function () { return dupReport; },
       inspectDup: inspectDup,
       onApprove: onApprove,
+      onApproveFromCanvas: onApproveFromCanvas,
       onDelete: onDelete,
+      onDeleteFromCanvas: onDeleteFromCanvas,
       onDeleteConfirm: onDeleteConfirm,
       onStash: onStash,
       panelPoolCounts: panelPoolCounts,

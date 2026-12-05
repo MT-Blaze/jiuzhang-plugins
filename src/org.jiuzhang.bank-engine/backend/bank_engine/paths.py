@@ -8,7 +8,7 @@ from . import runtime
 
 PLUGIN_ID = "org.jiuzhang.bank-engine"
 ENGINE_DB_FILENAME = f"{PLUGIN_ID}.v2.db"
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 
 def schema_path() -> Path:

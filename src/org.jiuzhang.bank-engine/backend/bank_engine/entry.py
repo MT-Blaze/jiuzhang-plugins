@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from dataclasses import dataclass
 from typing import Any
@@ -25,6 +26,10 @@ from .writer import EntryRejected, normalize_exam_type
 from jzo_plugin_sdk.naming import parse_mock_round
 
 _IMAGE_ROLES = {"stem": "stem", "option": "option", "solution": "solution", "answer": "answer"}
+# 录题插件写私有数据的反向域名命名空间：批次面板选的考试层级就落在这里。
+_EDITOR_EXTENSION = "org.jiuzhang.editor"
+
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,7 +46,6 @@ class EntryQuestion:
     ordinal: int = 1
     module_id: int | None = None
     exam_name: str | None = None
-    volume_code: str = ""
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.base, name)
@@ -257,6 +261,42 @@ def _exam_region_id(conn: sqlite3.Connection, raw: dict[str, Any]) -> int | None
     return _region_id(conn, raw)
 
 
+def _exam_level(
+    conn: sqlite3.Connection, document: dict[str, Any], raw: dict[str, Any]
+) -> str | None:
+    """考试层级：批次面板选的字典 ID 在 extensions 里，必须优先认它。
+
+    2026-12-04 起 ``apply_meta_to_document`` 不再把层级写进 ``source``（契约的 source
+    白名单没有这一格），而是写进 ``extensions["org.jiuzhang.editor"]``：
+    ``exam_level_id`` 是字典主键，``exam_level`` 是名字。这里先读扩展，读不到再回退
+    ``source`` 的老字段，保证只带名字的老草稿仍能落库。
+
+    脏 ID（不是正整数、或字典里查不到）不抛异常：记一条警告并按未填处理，
+    不让一条过期下拉值把整批题的入库打断。
+    """
+    extensions = document.get("extensions")
+    slot = extensions.get(_EDITOR_EXTENSION) if isinstance(extensions, dict) else None
+    slot = slot if isinstance(slot, dict) else {}
+    supplied = slot.get("exam_level_id")
+    if supplied not in (None, "") and not isinstance(supplied, bool):
+        level_id = _int_or_none(supplied)
+        if level_id is not None and level_id > 0:
+            row = conn.execute(
+                "SELECT id FROM dict_exam_levels WHERE id = ?", (level_id,)
+            ).fetchone()
+            if row is not None:
+                # writer 的 ``_exam_level_id`` 收数字串：把字典 ID 原样交给它落外键。
+                return str(int(row[0]))
+        _LOGGER.warning(
+            "考试层级 ID 不在字典里，exams.exam_level_id 置空：%r", supplied
+        )
+        return None
+    name = _text(slot.get("exam_level"), 32)
+    if name:
+        return name
+    return _text(raw.get("exam_level") or raw.get("level"), 32) or None
+
+
 def _exam(
     conn: sqlite3.Connection,
     document: dict[str, Any],
@@ -288,7 +328,7 @@ def _exam(
     exam_name = _text(raw.get("paper_title"), 120) or None
     exam = NewExam(
         year=year,
-        exam_level=_text(raw.get("exam_level") or raw.get("level"), 32) or None,
+        exam_level=_exam_level(conn, document, raw),
         exam_org=_text(
             raw.get("exam_org") or raw.get("exam_org_name")
             or raw.get("body") or raw.get("exam_subject"),
@@ -309,26 +349,25 @@ def _exam(
     return exam, exam_name
 
 
-def _extension_meta(document: dict[str, Any]) -> tuple[int | None, str, str]:
-    """录题插件把模块/册次塞在 extensions 里时，从扩展条目提升出来。
+def _extension_meta(document: dict[str, Any]) -> tuple[int | None, str]:
+    """录题插件把模块塞在 extensions 里时，从扩展条目提升出来。
 
-    返回 (module_id, module_code, volume_code)；优先 org.jiuzhang.editor 命名空间。
+    返回 (module_id, module_code)；优先 org.jiuzhang.editor 命名空间。
     """
     extensions = document.get("extensions")
     if not isinstance(extensions, dict):
-        return None, "", ""
+        return None, ""
     preferred = extensions.get("org.jiuzhang.editor")
     candidates = [preferred, *(value for key, value in extensions.items()
                                if key != "org.jiuzhang.editor")]
     numeric: int | None = None
-    code = volume_code = ""
+    code = ""
     for value in candidates:
         if not isinstance(value, dict):
             continue
         numeric = numeric or _int_or_none(value.get("module_id"))
         code = code or _text(value.get("module_code"), 64)
-        volume_code = volume_code or _text(value.get("volume_code"), 64)
-    return numeric, code, volume_code
+    return numeric, code
 
 
 def _module_id(
@@ -343,7 +382,7 @@ def _module_id(
     3.0 契约根上没有 module 字段，录题插件会把它放在 extensions（反向域名键）里，
     这里一并提升；根 ``module_code`` 优先，其次扩展条目。
     """
-    ext_numeric, ext_code, _ext_volume = _extension_meta(document)
+    ext_numeric, ext_code = _extension_meta(document)
     numeric = (
         _int_or_none(document.get("module_id") or stem_doc.get("module_id"))
         or ext_numeric
@@ -370,15 +409,6 @@ def _module_id(
     if int(row[1]) != int(subject_id):
         raise EntryRejected("模块与学科不匹配：" + (code or name or str(numeric)))
     return int(row[0])
-
-
-def _volume_code(document: dict[str, Any], stem_doc: dict[str, Any]) -> str:
-    """3.0 题干层的 volume_code：根字段优先，其次 extensions（录题插件带过来的）。"""
-    return (
-        _text(document.get("volume_code"), 64)
-        or _text(stem_doc.get("volume_code"), 64)
-        or _extension_meta(document)[2]
-    )
 
 
 def _stem_key(document: dict[str, Any], stem_doc: dict[str, Any]) -> str:
@@ -481,7 +511,6 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         ordinal=_ordinal(document),
         module_id=_module_id(conn, document, stem_doc, subject_id=subject.id),
         exam_name=exam_name,
-        volume_code=_volume_code(document, stem_doc),
     )
 
 

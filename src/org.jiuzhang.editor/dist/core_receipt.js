@@ -29,7 +29,7 @@
     var showSaved = deps.showSaved;
     var state = coreState.state;
 
-  // ---------- 两帧对账：辅助栏设的视图参数（面板→画布）与入库回执（面板→画布） ----------
+  // ---------- 两帧对账：辅助栏设的视图参数（面板→画布）与保存回执（面板→画布） ----------
   function onUiParams(payload) {
     var values = payload && payload.values;
     if (!payload || payload.pluginId !== PLUGIN_ID || !values) return;
@@ -61,7 +61,7 @@
   /**
    * 回执箱是两只帧共用的一只：面板投票，画布认领。
    * 认领方不许改写箱子——它一写，就会把对面刚投进来的新票抹掉，
-   * 批量提交时那一票就永远等不到，题目在画布上会一直挂着「未入库」。
+   * 批量提交时那一票就永远等不到，题目在画布上会一直挂着「未保存」。
    * 所以只写方（pushReceipt）先读后写，认领方只读。
    */
   function pushReceipt(receipt) {
@@ -102,7 +102,7 @@
       });
       if (!target) target = state.items[state.active];
       if (!target || matched.mode === "variant") {
-        dock("派生变式已入库：" + id + "（当前题没动）");
+        dock("派生变式已保存：" + id + "（当前题没动）");
         return;
       }
       target.savedId = id;
@@ -112,7 +112,7 @@
       renderAll();
       saveWorklist();
       publishSelection();
-      // 画布与辅助栏是两个 iframe，面板那句「已入库」画布看不见；
+      // 画布与辅助栏是两个 iframe，面板那句「已保存」画布看不见；
       // 认领回执时由画布把题号回显到读屏状态位，老师不用来回翻帧。
       showSaved(id, matched.action === "update");
     }).catch(function () { /* 读不到回执就不动，等老师再点一次保存 */ });

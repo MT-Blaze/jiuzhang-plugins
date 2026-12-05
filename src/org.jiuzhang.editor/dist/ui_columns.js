@@ -23,6 +23,7 @@
     var keyFromPatchId = deps.keyFromPatchId;
     var openCrop = deps.openCrop;
     var parseExamSource = deps.parseExamSource;
+    var publishSelection = deps.publishSelection || function () {};
     var publishSelectionSoon = deps.publishSelectionSoon;
     var queueWorklistSave = deps.queueWorklistSave;
     var renderPool = deps.renderPool;
@@ -31,7 +32,6 @@
     var setFormatButtons = deps.setFormatButtons;
     var amberReasons = deps.amberReasons;
     var metaFor = deps.metaFor;
-    var metaStrip = deps.metaStrip;
     var state = coreState.state;
     var toast = deps.toast;
     var colsEl = deps.dom.colsEl;
@@ -57,6 +57,18 @@
     });
     var emptyColumnNote = scan.emptyColumnNote;
     var renderScanGallery = scan.renderScanGallery;
+    // 题块顶部的可编辑元数据表（2026-12-04 用户拍板：题目级元数据从辅助栏搬进题块）。
+    // 整块可下架：删掉这一块与 ui_q_meta.js、index.html 那一行 <script> 即可回原样。
+    // 保存 / 单题删除只在这里发令，写库与二次确认都留在辅助栏那一帧。
+    var qMeta = global.JzoEditorQMeta ? global.JzoEditorQMeta.create({
+      coreState: coreState, el: el, hostCall: deps.hostCall, toast: toast,
+      publish: deps.publish, pluginId: coreState.PLUGIN_ID,
+      metaFor: metaFor, writeMeta: deps.writeMeta, modules: deps.modules,
+      onEdited: function (index) { return markMetaDirty(index); },
+      // 行内两钮先切当前题，再发令。
+      activate: function (index) { return activateRow(index); },
+      onAiIdentify: deps.onAiIdentify,
+    }) : null;
 
   var renderTimer = 0;
   var scrollLock = false;
@@ -167,10 +179,6 @@
     area.addEventListener("input", function () {
       onSourceInput(index, area.value);
     });
-    // 选区也要上桥：AI 帮改靠光标落在哪一段来认字段，只发源码不够
-    ["click", "keyup", "select"].forEach(function (type) {
-      area.addEventListener(type, publishSelectionSoon);
-    });
     cell.appendChild(area);
     return cell;
   }
@@ -202,17 +210,12 @@
     node.addEventListener("input", function () {
       onBoxInput(index, field, pos, node.value);
     });
-    if (field === "stem" || field === "solution") {
-      ["click", "keyup", "select"].forEach(function (type) {
-        node.addEventListener(type, publishSelectionSoon);
-      });
-    }
     wrap.appendChild(node);
     cell.appendChild(wrap);
     return node;
   }
 
-  /** 卡片：框里只有内容，\begin{…} 骨架是写死的标签，摸不到也改不了。 */
+  /** 卡片：框里只有内容，\begin{…} 骨架是写死的标记，摸不到也改不了。 */
   function renderBoxedCell(item, index) {
     var cell = el("div", "ed-boxed");
     cell.setAttribute("data-index", String(index));
@@ -331,11 +334,11 @@
     block.setAttribute("data-errors", String(parsed.errors.length));
     item.errorCount = parsed.errors.length;
     var meta = metaFor ? metaFor(item, {}) : {};
-    // 只读信息条（待审进度 + 原卷题号 / 题型 / 难度）：永远排在本行最上方。
-    if (metaStrip) block.appendChild(
-      metaStrip.render(item, index, parsed, meta, state.items.length));
+    // 题目元数据表：永远排在本行最上方，吸在渲染栏顶部（见 layout_q_meta.css 的 .ed-q-meta）。
+    if (qMeta) block.appendChild(
+      qMeta.render(item, index, parsed, meta, state.items.length));
     // 琥珀灯（军令 #32 · 判据 5.2）：这一题还有未清项就在卡片边缘点灯。
-    // 判定口径只有一份，在 ui_amber.js（与底座入库前的点名同一口径），这里只照着画。
+    // 判定口径只有一份，在 ui_amber.js（与底座保存前的点名同一口径），这里只照着画。
     if (amberReasons) {
       var amber = amberReasons(parsed, meta);
       if (amber.length) {
@@ -401,18 +404,222 @@
     return block;
   }
 
-  /** 辅助栏改了难度：只换这一题顶部的元数据条，不重排整行、不抢表单焦点。 */
-  function refreshMetaStrip(index, meta) {
-    if (!metaStrip) return;
+  // ---------- 选项区按「放不放得下」分档：4 列一排 → 2×2 → 1×4 ----------
+  // 判据不是死断点，也不是高度：先量四个选项各自的自然宽度（max-content），
+  // 再拿渲染栏的**当前**宽度去试档——栏宽由老师拖分隔条决定，所以要用 ResizeObserver
+  // 实时重排，不能等下一次整屏渲染。
+  // 可用宽度 W_avail = W − indent：W 是选项块外框宽，indent 是悬挂缩进（--ed-choice-indent）。
+  //   ① w(A)+w(B)+w(C)+w(D) + 3×gap ≤ W_avail → 4 列一排；
+  //   ② 否则 (w(A)+gap+w(B) ≤ W_avail) 且 (w(C)+gap+w(D) ≤ W_avail) → 2×2（A B / C D）；
+  //   ③ 两行里有任意一行放不下 → 1×4，每项独占一行（超宽的那项在格内折行）。
+  // gap 与 indent 都取 CSS 变量（2em），JS 只读算出来的像素值，不另立数字。
+  // 连分数 \cfrac 三层高：允许那一行变高，列数仍只看宽度；写 \cfrac 是合法写法，
+  // 渲染层不许拦，也不许因为某一项高就去改列数。
+  var CHOICES_COLS_WIDE = 4;
+  var CHOICES_COLS_MID = 2;
+  var CHOICES_COLS_NARROW = 1;
+  // 两把尺子都在 CSS 里（--ed-choice-gap: 2em / --ed-choice-indent: 4em，按字号联动）；
+  // 只有在读不到计算样式时才用这里的兜底值（14px 字号下的 2em / 4em）。
+  var CHOICES_GAP_FALLBACK = 28;
+  var CHOICES_INDENT_FALLBACK = 56;
+  var CHOICES_NARROW = "(max-width: 768px)";
+  var CHOICES_FIT_TOLERANCE = 0.5; // 亚像素：四舍五入差半像素不该掉一整档
+  // 自然宽度只跟内容与字号有关，与栏宽无关：量一次挂在元素上，
+  // 拖动分隔条时只重算「放不放得下」，不重复克隆节点。
+  var choicesWidthCache = typeof WeakMap === "function" ? new WeakMap() : null;
+
+  /** 窄屏判定：matchMedia 不可用（老浏览器/无头环境）时按宽屏算，交给宽度判据。 */
+  function choicesNarrow() {
+    try {
+      return Boolean(window.matchMedia && window.matchMedia(CHOICES_NARROW).matches);
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function invalidateChoicesWidths() {
+    choicesWidthCache = typeof WeakMap === "function" ? new WeakMap() : null;
+  }
+
+  /** 列间距以 CSS 的 --ed-choice-gap 为唯一事实来源；读不到 columnGap 时退回常量。 */
+  function choicesGap(list) {
+    try {
+      var gap = parseFloat(window.getComputedStyle(list).columnGap);
+      if (isFinite(gap) && gap >= 0) return gap;
+    } catch (error) { /* 读不到就按约定值 */ }
+    return CHOICES_GAP_FALLBACK;
+  }
+
+  /** 悬挂缩进以 CSS 的 --ed-choice-indent 为唯一事实来源；W_avail = W − indent 就从这里来。 */
+  function choicesIndent(list) {
+    try {
+      var indent = parseFloat(window.getComputedStyle(list).paddingLeft);
+      if (isFinite(indent) && indent >= 0) return indent;
+    } catch (error) { /* 读不到就按约定值 */ }
+    return CHOICES_INDENT_FALLBACK;
+  }
+
+  /**
+   * 量一份「自然宽度」：把整块选项离屏克隆一份，每项按 max-content 排开再量。
+   * 量的是整个 li 盒子（含 A./B./C./D. 角标与角标后的间距），不是文字节点——
+   * 判据里的 gap 是盒与盒之间的距离，角标必须算在宽度里，否则会偏乐观。
+   * 位置放到视口外而不是 display:none——display:none 量出来全是 0。
+   */
+  function measureNaturalWidths(list) {
+    if (!document.body || !list.cloneNode) return null;
+    var probe = list.cloneNode(true);
+    probe.removeAttribute("data-cols");
+    probe.style.cssText = "position:absolute;left:-9999px;top:0;display:block;"
+      + "width:max-content;max-width:none;visibility:hidden;pointer-events:none";
+    document.body.appendChild(probe);
+    var items = Array.prototype.slice.call(probe.children);
+    items.forEach(function (item) {
+      item.style.display = "flex";
+      item.style.width = "max-content";
+      item.style.flex = "none";
+    });
+    var widths = items.map(function (item) {
+      var rect = item.getBoundingClientRect();
+      return Math.max(rect.width, item.offsetWidth || 0);
+    });
+    document.body.removeChild(probe);
+    return widths;
+  }
+
+  /** 自然宽度取缓存；量不出来（没布局、全是 0、异常）回 null，由调用方走保底档。 */
+  function naturalWidths(list) {
+    if (choicesWidthCache && choicesWidthCache.has(list)) return choicesWidthCache.get(list);
+    var widths = null;
+    try {
+      widths = measureNaturalWidths(list);
+    } catch (error) {
+      widths = null;
+    }
+    if (!widths || !widths.length) return null;
+    for (var index = 0; index < widths.length; index += 1) {
+      if (!(widths[index] > 0)) return null;
+    }
+    if (choicesWidthCache) choicesWidthCache.set(list, widths);
+    return widths;
+  }
+
+  /** 按「每行 n 个」切成行，逐行问一句：这一行的自然宽度 + 间距，放得下吗？ */
+  function choicesFitRows(widths, perRow, gap, available) {
+    for (var start = 0; start < widths.length; start += perRow) {
+      var row = widths.slice(start, start + perRow);
+      var sum = gap * Math.max(row.length - 1, 0);
+      for (var index = 0; index < row.length; index += 1) sum += row[index];
+      if (sum > available + CHOICES_FIT_TOLERANCE) return false;
+    }
+    return true;
+  }
+
+  /** 定列数：4 列放得下就 4；否则 2×2 两行都放得下就 2；否则 1×4。 */
+  function choiceColumns(list) {
+    var width = list.getBoundingClientRect().width;
+    if (!(width > 0)) width = list.clientWidth || 0;
+    var available = Math.max(width - choicesIndent(list), 0); // W_avail = W − indent
+    var widths = naturalWidths(list);
+    // 保底：量不出自然宽度（jsdom、隐藏、克隆失败）就按 4 列，绝不抛错、绝不白屏。
+    if (!widths) return CHOICES_COLS_WIDE;
+    var gap = choicesGap(list);
+    var columns = CHOICES_COLS_NARROW;
+    if (choicesFitRows(widths, CHOICES_COLS_WIDE, gap, available)) {
+      columns = CHOICES_COLS_WIDE;
+    } else if (choicesFitRows(widths, CHOICES_COLS_MID, gap, available)) {
+      columns = CHOICES_COLS_MID;
+    }
+    // 窄屏只允许 1~2 列：与 CSS 的 768px 断点同一口径，别一边四列一边两列。
+    if (choicesNarrow() && columns > CHOICES_COLS_MID) columns = CHOICES_COLS_MID;
+    return columns;
+  }
+
+  /** 落档：只改 data-cols，同值不写，避免 ResizeObserver 自己勾自己。 */
+  function applyChoicesColumns(list) {
+    if (!list || !list.setAttribute) return 0;
+    var columns = choiceColumns(list);
+    if (list.getAttribute("data-cols") !== String(columns)) {
+      list.setAttribute("data-cols", String(columns));
+    }
+    return columns;
+  }
+
+  /**
+   * 重排渲染栏里每道题的选项。渲染完、改完源码、切题、拖宽都要走这一趟：
+   * 列数只认「当前栏宽 + 各选项自然宽度」，不缓存上次的结论。
+   */
+  function calibrateChoices() {
+    if (!renderBodyEl || !renderBodyEl.querySelectorAll) return 0;
+    var lists = Array.prototype.slice.call(renderBodyEl.querySelectorAll(".ed-choices"));
+    lists.forEach(applyChoicesColumns);
+    return lists.length;
+  }
+
+  /** 同一帧里的多次触发（拖动时 pointermove 连着来）合并成一次。 */
+  var choicesFrame = 0;
+  function scheduleChoices() {
+    if (choicesFrame) return;
+    choicesFrame = window.requestAnimationFrame(function () {
+      choicesFrame = 0;
+      calibrateChoices();
+    });
+  }
+
+  // 拖分隔条、拉窗口：渲染栏宽度一变就重排，不等下一次整屏渲染。
+  // 只监听宽度变化：列数一变行高会跟着变，跟着高度重算会自己勾自己。
+  if (window.ResizeObserver && renderBodyEl) {
+    var choicesWidth = renderBodyEl.getBoundingClientRect().width;
+    var choicesResize = new window.ResizeObserver(function () {
+      var width = renderBodyEl.getBoundingClientRect().width;
+      if (Math.abs(width - choicesWidth) < 0.5) return;
+      choicesWidth = width;
+      scheduleChoices();
+    });
+    choicesResize.observe(renderBodyEl);
+  }
+  window.addEventListener("resize", scheduleChoices);
+  // 字体晚到会改自然宽度：字号一换，缓存的宽就作废。
+  if (document.fonts && document.fonts.ready && document.fonts.ready.then) {
+    document.fonts.ready.then(function () {
+      invalidateChoicesWidths();
+      scheduleChoices();
+    }).catch(function () { /* 字体接口失约只影响缓存，不影响判据 */ });
+  }
+
+  /** 只换这一题顶部的元数据表：不重排整行、不抢正在编辑的那一格。 */
+  function refreshQMeta(index, meta) {
+    if (!qMeta) return;
     var item = state.items[index];
     var holder = renderBodyEl && renderBodyEl.children[index];
     if (!item || !holder) return;
-    var next = metaStrip.render(item, index, parsedOf(item),
-                                meta || (metaFor ? metaFor(item, {}) : {}),
-                                state.items.length);
+    var next = qMeta.render(item, index, parsedOf(item),
+                            meta || (metaFor ? metaFor(item, {}) : {}),
+                            state.items.length);
     var old = holder.querySelector(".ed-q-meta");
     if (old) holder.replaceChild(next, old);
     else holder.insertBefore(next, holder.firstChild);
+  }
+
+  /**
+   * 把某一题切成「当前题」，并立刻把选区推给辅助栏。
+   * 题块里的【保存】/【删除】落在哪一题，辅助栏那一帧的写库动作就必须认哪一题：
+   * 先切题、同步发布，再发令——两条通知按序到达，面板不会拿上一题去写库。
+   */
+  function activateRow(index) {
+    var target = clampValue(Number(index) || 0, 0, Math.max(state.items.length - 1, 0));
+    state.active = target;
+    syncActiveBits();
+    publishSelection();
+  }
+
+  /** 元数据就地改过一格：这一题算「有未保存改动」，把话术与草稿一起推给辅助栏。 */
+  function markMetaDirty(index) {
+    var item = state.items[index];
+    if (!item) return;
+    item.dirty = true;
+    markDirty();
+    queueWorklistSave();
+    publishSelectionSoon();
   }
 
   function growTextarea(node) {
@@ -574,6 +781,9 @@
     // 切图台先归位再量行高：量的时候它得在格子里，否则量出来的行高偏小，
     // 归位后格子又长高一截，那一截会再勾一次 ResizeObserver，绕成死循环。
     reanchorCrop();
+    // 先把选项列数定下来再量三栏行高：列数会改渲染栏高度，顺序反了虚线当场错位。
+    // 整屏重建后必须重判——换批次、换题、改源码都会走到这里。
+    calibrateChoices();
     var rowH = alignRows();
     restoreFocus(focus);
     // 清空重建会把滚动线抹回顶部：批量界面里老师的阅读位置必须原地保住
@@ -600,6 +810,9 @@
       var started = Date.now();
       var block = renderQuestionBlock(item, index);
       renderBodyEl.replaceChild(block, holder);
+      // 只重建了这道题，也要重判它的选项：内容一改自然宽度就变，列数跟着改。
+      // 同样先定列数再量行高，否则这道题的渲染栏会比另两栏高一截。
+      calibrateChoices();
       var rowH = alignRows();
       updateStatusbar(Date.now() - started, rowH);
     }
@@ -666,12 +879,20 @@
   }
 
   // ---------- 批量滚动：滚到哪一题，当前题就跟到哪一题 ----------
-  /** 只认正在编辑的框：焦点落在第几题的源码/框里，那一题就是当前题，滚动不许来抢。 */
+  /**
+   * 只认正在编辑的那一格：源码框（textarea）、卡片框（input）与题块里的元数据控件
+   * （input / select / 知识点搜索）都算——手还停在那一题上，滚动就不许把当前题抢走。
+   */
   function editingRowIndex() {
     var node = document.activeElement;
     if (!node || !node.getAttribute) return -1;
-    if (node.tagName !== "TEXTAREA" && node.tagName !== "INPUT") return -1;
-    var raw = node.getAttribute("data-index");
+    var editing = node.tagName === "TEXTAREA" || node.tagName === "INPUT"
+      || node.tagName === "SELECT";
+    var cell = node.closest ? node.closest(".ed-q-meta") : null;
+    if (!editing && !cell) return -1;
+    var holder = cell || node.closest("[data-index]");
+    if (!holder) return -1;
+    var raw = holder.getAttribute("data-index");
     if (raw == null) return -1;
     var index = Number(raw);
     return isNaN(index) || index < 0 ? -1 : index;
@@ -738,6 +959,8 @@
       if (body && cell) body.scrollTop = Math.max(cell.offsetTop - 12, 0);
     });
     syncActiveBits();
+    // 切题也重判一次：列数只跟栏宽与内容有关，换题不该沿用上一题的结论。
+    scheduleChoices();
     publishSelectionSoon();
     queueWorklistSave();
   }
@@ -772,11 +995,14 @@
     return {
       activeFromScroll: activeFromScroll,
       alignRows: alignRows,
+      activateRow: activateRow,
       applyAiPatch: applyAiPatch,
       boxFieldCell: boxFieldCell,
       boxedBlockReason: boxedBlockReason,
       boxesToQuestion: boxesToQuestion,
+      calibrateChoices: calibrateChoices,
       captureFocus: captureFocus,
+      choiceColumns: choiceColumns,
       editingRowIndex: editingRowIndex,
       followActive: followActive,
       growTextarea: growTextarea,
@@ -784,10 +1010,11 @@
       jumpTo: jumpTo,
       markActiveRow: markActiveRow,
       markDirty: markDirty,
+      markMetaDirty: markMetaDirty,
       onBoxInput: onBoxInput,
       onSourceInput: onSourceInput,
       parsedOf: parsedOf,
-      refreshMetaStrip: refreshMetaStrip,
+      refreshQMeta: refreshQMeta,
       refreshRow: refreshRow,
       renderAll: renderAll,
       renderBoxedCell: renderBoxedCell,

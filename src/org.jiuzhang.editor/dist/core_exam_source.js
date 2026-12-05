@@ -35,6 +35,25 @@
     };
   }
 
+  // 题型双重判定（与底座 type_guard 同口径）：
+  // 判据一——题干标题/正文里明写「多选」，命中就不再降级；
+  // 判据二——标题缺失时看解析出的答案字母数，2 个及以上按多选。
+  var MULTI_TITLE_RE = /多项选择|多选题|多项符合题目要求|有多项符合|（多选）|\(多选\)/;
+  var CHOICE_LETTER_RE = /[A-H]/g;
+
+  function stemSaysMulti(text) {
+    return MULTI_TITLE_RE.test(String(text == null ? "" : text));
+  }
+
+  function answerLetterCount(answer) {
+    var letters = String(answer == null ? "" : answer).toUpperCase().match(CHOICE_LETTER_RE) || [];
+    var unique = [];
+    letters.forEach(function (letter) {
+      if (unique.indexOf(letter) < 0) unique.push(letter);
+    });
+    return unique.length;
+  }
+
   function detectType(parsed) {
     if (parsed.hasChoices) return parsed.multi ? "multiple_choice" : "single_choice";
     if (parsed.hasFillin) return "fill_blank";
@@ -71,7 +90,7 @@
     result.hasFillin = /\\fillin\b/.test(result.stem);
     if (!result.stem) result.errors.push("题干为空");
     if (choices.found && choices.items.length < 2) result.errors.push("选项不足两项");
-    result.multi = result.stem.indexOf("（多选）") >= 0 || result.stem.indexOf("(多选)") >= 0;
+    result.multi = stemSaysMulti(result.stem);
 
     result.stray = src.replace(/\\begin\{(question|problem|solution)\}[\s\S]*?\\end\{\1\}/g, "").trim();
 
@@ -91,6 +110,11 @@
       }
     } else {
       result.errors.push("缺少 \\begin{solution}");
+    }
+
+    // 判据二（标题缺失时）：答案里有 2 个以上选项字母 → 多选。标题命中就不降级。
+    if (result.hasChoices && !result.multi && answerLetterCount(result.answer) >= 2) {
+      result.multi = true;
     }
 
     result.type = stemHost ? detectType(result) : "";
@@ -194,8 +218,9 @@
   /**
    * 这里曾经有一份本地清洗规则（定界符归一 + CRLF），判据 1.6 把它收走了：
    * 规则表只准有一处，就是底座的 app/core/latex_style_dict.py。
-   * 要洗源码一律发 hostCall("text.clean_latex", {mode: "exam_source"})，
-   * 单题走 ui_ai.js 的 cleanViaHost（带预览），整批走 core_commands.js 的内部命令。
+   * 要洗源码一律发 hostCall("text.clean_latex", {mode: "exam_source"})：
+   * 辅助栏单题清洗按钮已随「AI 帮改」整块下架（2026-12-04 用户拍板），
+   * 现在只剩 core_commands.js 的整批内部命令这一条入口。
    */
 
     return {
@@ -208,6 +233,7 @@
       solutionBlock: solutionBlock,
       sourceToPatch: sourceToPatch,
       splitChoices: splitChoices,
+      stemSaysMulti: stemSaysMulti,
     };
   }
 

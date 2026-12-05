@@ -21,7 +21,7 @@ _FOUNDATION = [
     {"table": "dict_question_types", "name": "题型", "desc": "单选 / 多选 / 填空 / 解答 / 证明五类。"},
     {"table": "dict_difficulties", "name": "难度", "desc": "L1–L5 五级难度。"},
     {"table": "dict_question_qualities", "name": "题目质量", "desc": "正常 / 待审 / 精品等质量标记。"},
-    {"table": "dict_exam_levels", "name": "考试层级", "desc": "全国统考、跨省联考、省级统考……学校统考 7 级。"},
+    {"table": "dict_exam_levels", "name": "考试层级", "desc": "全国统考、省级联考、省内统考……学校统考 7 级。"},
     {"table": "dict_exam_types", "name": "考试类型", "desc": "高考、学业水平、模拟考、期中、期末、月考、周测、开学考、竞赛、强基计划、自主招生 11 类平级值。"},
     {"table": "dict_exam_orgs", "name": "考试主体", "desc": "出卷主体：学校 / 联考联盟 / 各级教育部门，学校主体挂 school_id。"},
 ]

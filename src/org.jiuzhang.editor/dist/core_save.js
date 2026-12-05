@@ -13,8 +13,7 @@
     var DRAFT_META_KEY = coreState.DRAFT_META_KEY;
     var OPTION_KEYS = coreState.OPTION_KEYS;
     var STEM_MAX = coreState.STEM_MAX;
-    var TAG_LIMIT = coreState.TAG_LIMIT;
-    var EXAM_POINT_LIMIT = coreState.EXAM_POINT_LIMIT;
+    var POINT_LIMIT = coreState.POINT_LIMIT;
     var TYPE_VALUES = coreState.TYPE_VALUES;
     var defaultEntry = deps.defaultEntry;
     var defaultsOf = deps.defaultsOf;
@@ -51,16 +50,7 @@
     return DIFFICULTY_VALUES[0] || "";
   }
 
-  function splitTags(text) {
-    var seen = [];
-    String(text == null ? "" : text).split(/[，,、;；\n]/).forEach(function (raw) {
-      var tag = raw.trim().slice(0, 32);
-      if (tag && seen.indexOf(tag) < 0) seen.push(tag);
-    });
-    return seen.slice(0, TAG_LIMIT);
-  }
-
-  // ---------- 3.0 两层字段：题干引用 / 问法 / 小问序号 / 模块 / 卷别 ----------
+  // ---------- 3.0 两层字段：题干引用 / 问法 / 小问序号 / 模块 ----------
 
   /** stem_key 的形状：s_ + 8–64 位 [A-Za-z0-9_-]（契约 STEM_KEY_RE）。由题目 id 派生。 */
   function stemKeyOf(value) {
@@ -114,10 +104,6 @@
     return String(value == null ? "" : value).trim().slice(0, 64);
   }
 
-  function volumeCodeOf(value) {
-    return String(value == null ? "" : value).trim().slice(0, 64);
-  }
-
   function lettersFrom(text, type) {
     var letters = String(text == null ? "" : text).toUpperCase().replace(/[^A-H]/g, "");
     var unique = [];
@@ -132,20 +118,13 @@
     var stored = panel.meta[item.key] || {};
     var meta = {};
     // 草稿里没有这一题时，用题目自己的默认值打底：自动存草稿是「静默」的动作，
-    // 绝不能顺手把年级、标签、来源抹掉——老师没碰过表单不等于他不要这些。
+    // 绝不能顺手把年级与来源抹掉——老师没碰过表单不等于他不要这些。
     var fallback = defaultEntry({ defaults: defaultsOf(item) });
     Object.keys(fallback).forEach(function (key) { meta[key] = fallback[key]; });
     var taxonomy = (item.question || {}).taxonomy || {};
-    // topic_ids / exam_direction_ids 是旧版考点字段名，读取时兼容；写出仍用 exam_point_ids。
-    var pointIds = taxonomy.exam_point_ids;
-    if (pointIds == null) pointIds = taxonomy.topic_ids;
-    if (pointIds == null) pointIds = taxonomy.exam_direction_ids;
-    meta.exam_point_ids = Array.isArray(pointIds)
-      ? pointIds.slice(0, EXAM_POINT_LIMIT) : [];
     meta.knowledge_point_ids = Array.isArray(taxonomy.knowledge_point_ids)
-      ? taxonomy.knowledge_point_ids.slice(0, EXAM_POINT_LIMIT) : [];
+      ? taxonomy.knowledge_point_ids.slice(0, POINT_LIMIT) : [];
     // 胶囊显示中文名：名称映射随题目回显，缺失时才退回 code。
-    meta.exam_point_names = Object.assign({}, taxonomy.exam_point_names || {});
     meta.knowledge_names = Object.assign({}, taxonomy.knowledge_names || {});
     Object.keys(stored).forEach(function (key) { meta[key] = stored[key]; });
     if (override) Object.keys(override).forEach(function (key) { meta[key] = override[key]; });
@@ -155,6 +134,9 @@
   function questionFromParsed(item, parsed, meta) {
     var question = item.question || {};
     var type = TYPE_VALUES.indexOf(meta.type) >= 0 ? meta.type : parsed.type;
+    // 题型双重判定（标题优先、答案字母数兜底）：源码已判为多选时，旧的 single_choice
+    // 元数据不许把两个以上答案字母截成一个——那正是多选被录成单选的病根。
+    if (type === "single_choice" && parsed.type === "multiple_choice") type = "multiple_choice";
     var doc = {
       schema_version: "2.0",
       type: type,
@@ -173,7 +155,7 @@
     var letters = lettersFrom(parsed.answer, type);
     if (isChoice) {
       // 自动切题先出选项、答案留给老师补：空 choice_keys 过不了契约（至少一项），
-      // 这种时候干脆不带 answer——入库前的 validateForSave 仍会拦下没答案的题。
+      // 这种时候干脆不带 answer——保存前的 validateForSave 仍会拦下没答案的题。
       if (letters.length) {
         doc.answer = { kind: "choice", choice_keys: letters, final: letters.join("") };
       }
@@ -184,8 +166,6 @@
     if (parsed.analysis) doc.solution = parsed.analysis;
     doc.difficulty = difficultyCode(meta.difficulty);
     if (meta.grade) doc.grade = String(meta.grade).trim().slice(0, 20);
-    var tags = splitTags(meta.tags);
-    if (tags.length) doc.tags = tags;
     var taxonomy = {};
     ["textbook", "chapter", "section"].forEach(function (field) {
       var text = String(meta[field] == null ? "" : meta[field]).trim();
@@ -197,10 +177,9 @@
         return String(id == null ? "" : id).trim();
       }).filter(function (id) {
         return id && id.length <= 64;
-      }).slice(0, EXAM_POINT_LIMIT);
+      }).slice(0, POINT_LIMIT);
     }
-    // 两个键始终写出（哪怕是空数组）：保存时「键在但为空」= 老师明确清空关系。
-    taxonomy.exam_point_ids = pointIdsOf(meta.exam_point_ids);
+    // 键始终写出（哪怕是空数组）：保存时「键在但为空」= 老师明确清空关系。
     taxonomy.knowledge_point_ids = pointIdsOf(meta.knowledge_point_ids);
     if (Object.keys(taxonomy).length) doc.taxonomy = taxonomy;
     var source = {};
@@ -218,12 +197,10 @@
     // 契约根字段 grade 在 create 通道里没人读——沿用 v1 录题插件的键双写一次，否则年级落库即丢。
     var editorExt = extras["org.jiuzhang.editor"] || {};
     if (doc.grade) editorExt.grade = doc.grade;
-    // 模块/卷别是题干级字段，3.0 的 Question 根上没有这两列：先随插件扩展键落库，
-    // 等引擎 v18 写入端接上 dim_modules / volume_code 再直落（不改契约）。
+    // 模块是题干级字段，3.0 的 Question 根上没有这一列：先随插件扩展键落库，
+    // 引擎 v18 写入端接上 dim_modules 后即生效（不改契约）。
     var moduleCode = moduleCodeOf(meta.module_code);
     if (moduleCode) editorExt.module_code = moduleCode;
-    var volumeCode = volumeCodeOf(meta.volume_code);
-    if (volumeCode) editorExt.volume_code = volumeCode;
     // 最小多小问能力：老师填了「共几问」就留个分组线索（v18 建题干组时按它归并）。
     var subCount = Math.floor(Number(meta.sub_count));
     if (subCount >= 1 && subCount <= 99) editorExt.sub_count = subCount;
@@ -234,7 +211,7 @@
 
   /**
    * 引擎 v2 的录题文档：字段名与 35 表一一对应，旧的 extensions 不再参与。
-   * 题目号由引擎签发；这里只交“老师填了什么”，考点/知识点用字典 code。
+   * 题目号由引擎签发；这里只交“老师填了什么”，知识点用字典 code。
    */
   function engineFromDoc(doc, meta, item) {
     var batch = panel.batchMeta || {};
@@ -255,23 +232,17 @@
     engine.stem_key = doc.stem_key || stemKeyFor(item, meta);
     engine.prompt = promptOf(doc.prompt != null ? doc.prompt : meta.prompt);
     engine.ordinal = ordinalOf(doc.ordinal != null ? doc.ordinal : meta.ordinal);
-    // 模块与卷别是题干级字段，随同一个创建载荷上行；当前 17 表引擎忽略未知键，
+    // 模块是题干级字段，随同一个创建载荷上行；当前引擎忽略未知键，
     // v18 接上 dim_modules / stem_exams 后即生效。
     var moduleCode = moduleCodeOf(meta.module_code);
     if (moduleCode) engine.module_code = moduleCode;
-    var volumeCode = volumeCodeOf(meta.volume_code);
-    if (volumeCode) engine.volume_code = volumeCode;
-    // 模块/卷别的扩展落点随创建载荷一起上行：兼容读回端从 question_extensions 回显。
+    // 模块的扩展落点随创建载荷一起上行：兼容读回端从 question_extensions 回显。
     var extras = doc.extensions && typeof doc.extensions === "object" ? doc.extensions : null;
     if (extras && Object.keys(extras).length) engine.extensions = extras;
     var taxonomy = doc.taxonomy || {};
-    if (Array.isArray(taxonomy.exam_point_ids) && taxonomy.exam_point_ids.length) {
-      engine.exam_point_ids = taxonomy.exam_point_ids.slice(0, EXAM_POINT_LIMIT);
-    }
     if (Array.isArray(taxonomy.knowledge_point_ids) && taxonomy.knowledge_point_ids.length) {
-      engine.knowledge_point_ids = taxonomy.knowledge_point_ids.slice(0, EXAM_POINT_LIMIT);
+      engine.knowledge_point_ids = taxonomy.knowledge_point_ids.slice(0, POINT_LIMIT);
     }
-    if (Array.isArray(doc.tags) && doc.tags.length) engine.tags = doc.tags;
     if (Array.isArray(doc.images) && doc.images.length) engine.images = doc.images;
     var source = doc.source || {};
     var examType = panelMetaExamTypeEl
@@ -306,8 +277,9 @@
     var semester = panelMetaSemesterEl
       ? String(panelMetaSemesterEl.value || "").trim()
       : String(source.semester || batch.semester || "").trim();
-    if ((examType === "期中" || examType === "期末")
-        && (semester === "上学期" || semester === "下学期")) {
+    // 学期不再按考试类型清空：开学考/月考/期中考/期末考都可能带学期，
+    // 只有输入框真的空着时才不写。
+    if (semester === "上学期" || semester === "下学期") {
       out.semester = semester;
     }
     var schoolIds = Array.isArray(source.school_ids) ? source.school_ids.slice()
@@ -345,9 +317,6 @@
     }
     var rawYear = String(meta.year == null ? "" : meta.year).trim();
     if (rawYear && !doc.source) problems.push("年份要写 1900–2100 的四位数");
-    if (doc.taxonomy && doc.taxonomy.exam_point_ids && doc.taxonomy.exam_point_ids.length > EXAM_POINT_LIMIT) {
-      problems.push("考点最多挂 " + EXAM_POINT_LIMIT + " 个");
-    }
     // v18：新建题必须落模块；小问序号只收 1–99，共几问只收 1–99。
     if (creating && !moduleCodeOf(meta.module_code)) {
       problems.push("请选择模块（v18 强制字段 module_code，讲义按模块选节要靠它）");
@@ -369,7 +338,7 @@
     if (updating) payload.id = item.savedId;
     // 不带 sources：契约的「没给就保持原样」保住一题多卷的其余原卷，
     // 阶段 2 的辅助栏只有一张原卷输入，不能拿它去覆盖老师挂好的整组来源。
-    // 新题一律走 v2 引擎：主表与从表由底座分步落库；已入库的旧题仍走旧库更新，
+    // 新题一律走 v2 引擎：主表与从表由底座分步落库；已保存的旧题仍走旧库更新，
     // 避免拿引擎字段去改旧 17 表记录。
     if (!updating) payload.question = engineFromDoc(doc, meta || {}, item);
     var method = updating ? "bank.update" : "bank.engine_create";
@@ -390,18 +359,18 @@
         dock("录题工作台另存了派生变式：" + id + "（原题未动）");
         // 变式号必须留在状态位上：话术区随后会被画布回投的选区盖掉，只靠文本没法复查
         if (panelMetricsEl) panelMetricsEl.setAttribute("data-variant-id", id || "");
-        panelSay("已另存为新题 " + id + "，原题仍是 " + (item.savedId || "未入库的那一题") + "。", "ok", "saved");
+        panelSay("已另存为新题 " + id + "，原题仍是 " + (item.savedId || "未保存的那一题") + "。", "ok", "saved");
       }
       return { question_id: id, created: !updating, parent_id: item.savedId || "" };
     });
   }
 
-  /** 入库后的回显：画布只报题号，辅助栏把状态徽章、按钮与详情话术一起改到位。 */
+  /** 保存后的回显：画布只报题号，辅助栏把状态徽章、按钮与详情话术一起改到位。 */
   function showSaved(id, updating) {
     if (state.slot === "stage.center") {
       if (savedEl) {
         savedEl.hidden = false;
-        savedEl.textContent = "已入库 " + id;
+        savedEl.textContent = "已保存 " + id;
         savedEl.setAttribute("data-id", id || "");
       }
       if (metricsEl) metricsEl.setAttribute("data-saved-id", id || "");
@@ -409,14 +378,14 @@
       return;
     }
     if (panelStatusEl) {
-      panelStatusEl.textContent = "● 已入库";
+      panelStatusEl.textContent = "● 已保存";
       panelStatusEl.setAttribute("data-status", "stored");
     }
     if (panelMetricsEl) {
       panelMetricsEl.setAttribute("data-saved-id", id || "");
       panelMetricsEl.setAttribute("data-save-state", updating ? "updated" : "created");
     }
-    panelSay((updating ? "已更新题目 " : "已入库新题 ") + id + "。", "ok", updating ? "updated" : "created");
+    panelSay((updating ? "已更新题目 " : "已保存新题 ") + id + "。", "ok", updating ? "updated" : "created");
   }
 
   function loadMetaDraft() {
@@ -432,11 +401,28 @@
       .catch(function () { /* 存不下就算了 */ });
   }
 
+  /**
+   * 画布题块里就地改了一格元数据：先读一次宿主代持的最新草稿，再把这一个键并进去、立刻落盘。
+   *
+   * 为什么先读再写：草稿是两帧共写的同一份，画布只持有自己那一半的快照；
+   * 直接拿本地快照整份覆盖，会把辅助栏刚写进去的别的题抹掉。
+   * 一次改动一个来回，量级是毫秒级，老师感觉不到。
+   */
+  function applyMetaPatch(item, patch) {
+    var key = String((item && item.key) || "");
+    if (!key) return Promise.resolve({});
+    return loadMetaDraft().then(function () {
+      var merged = metaFor(item, patch || {});
+      panel.meta[key] = merged;
+      saveMetaDraft();
+      return merged;
+    });
+  }
+
   function queueMetaSave() {
     window.clearTimeout(metaTimer);
     metaTimer = window.setTimeout(saveMetaDraft, 250);
-    // 元数据一落草稿，琥珀灯就得重算：考点是「还没挂考点」这条未清项的唯一来源。
-    // 判定与描边都在 ui_amber 那一份里，这里只喊一声。
+    // 元数据一落草稿，琥珀灯就得重算：判断与描边都在 ui_amber 那一份里，这里只喊一声。
     if (deps.repaintPanel) deps.repaintPanel();
   }
 
@@ -458,6 +444,7 @@
   }
 
     return {
+      applyMetaPatch: applyMetaPatch,
       engineFromDoc: engineFromDoc,
       flushMetaDraft: flushMetaDraft,
       lettersFrom: lettersFrom,
@@ -470,7 +457,6 @@
       saveMetaDraft: saveMetaDraft,
       saveViaCommand: saveViaCommand,
       showSaved: showSaved,
-      splitTags: splitTags,
       validateForSave: validateForSave,
     };
   }

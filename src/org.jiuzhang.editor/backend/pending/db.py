@@ -1,12 +1,12 @@
 """中转站的库层：独立 SQLite、号段、结构版本与字典基线。
 
-只回答三个问题：库文件在哪、表结构怎么升、基线字典（学校/场景/交叉标签）怎么播。
+只回答两个问题：库文件在哪、表结构怎么升。
 「批次与条目怎么读写」见 pending/batch/batches.py，「元数据规则」见 pending/meta/rules.py，
 「审核动作」见 pending/service.py。
 
 结构版本写在 ``PRAGMA user_version``，与主库同一套规矩：版本只能往前走，
 高于程序支持的版本号直接拒绝启动，绝不猜测怎么降级。
-每次连接都播种字典（``INSERT OR IGNORE``）——老师删过的标签不复活，老师加的不冲掉。
+旧字典表只剩结构，不再播种、不再读写。
 """
 
 from __future__ import annotations
@@ -61,13 +61,12 @@ EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp",
 
 _WEEKDAYS = ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日")
 
-# 明细学校最多 24 所（老师一眼数得过来）；标准名与题面标签各有各的上限，
+# 明细学校最多 24 所（老师一眼数得过来）；标准名与题面字段各有各的上限，
 # 口径一律跟契约对齐，不自造。
 META_SCHOOL_LIMIT = 24
 # 标准名最终落进 source.paper_title，契约上限 120 字；这里跟契约对齐，不自造口径。
 META_NAME_LIMIT = 120
-# 老版本的明细学校以隐藏标签形式存过校名；升到 2.1 后题目只存 school_id，
-# 这些遗留隐藏标签在一次元数据同步时清掉。
+# 老版本的明细学校以隐藏标记形式存过校名；升到 2.1 后题目只存 school_id。
 HIDDEN_TAG_PREFIX = "#"
 # 「主体 → 明细名单」的对应关系在 meta_history 里用一行记。
 # 主体与名单之间用竖线分，学校名之间用单元分隔符分——校名里可能有逗号（"哈三中,分校"），
@@ -75,51 +74,7 @@ HIDDEN_TAG_PREFIX = "#"
 GROUP_SEP = "|"
 GROUP_ITEM_SEP = "\x1f"
 
-# 11 大主场景（主公 2026-11-01 裁定）。场景名就是题目里存的值，字典表只做登记与排序。
-SCENE_SEED = (
-    ("scene_gaokao", "高考题"),
-    ("scene_liankao", "联考题"),
-    ("scene_region", "区域统考题"),
-    ("scene_school", "校考题"),
-    ("scene_agency", "机构题"),
-    ("scene_compilation", "汇编题"),
-    ("scene_selfmade", "自编题"),
-    ("scene_qiangji", "强基题"),
-    ("scene_contest", "竞赛题"),
-    ("scene_selftest", "自主招生题"),
-    ("scene_foreign", "外国题"),
-)
-SCENE_NAMES = tuple(name for _id, name in SCENE_SEED)
-SCENE_BY_NAME = {name: scene_id for scene_id, name in SCENE_SEED}
-
-# 交叉标签的初始权重：场景专属权重排前面，全局权重垫底。
-# 「外国题」优先 AMC / A-Level / IB；「校考题」优先 9月月考 / 一模；
-# 输入「模」要能把零到七模一次带出来。
-EXAM_SEED = (
-    ("AMC", "外国题", 100),
-    ("A-Level", "外国题", 90),
-    ("IB", "外国题", 80),
-    ("9月月考", "校考题", 100),
-    ("一模", "校考题", 90),
-    ("零模", "校考题", 80),
-    ("二模", "校考题", 70),
-    ("三模", "校考题", 60),
-    ("四模", "校考题", 50),
-    ("五模", "校考题", 40),
-    ("六模", "校考题", 30),
-    ("七模", "校考题", 20),
-    ("AMC", "竞赛题", 100),
-    ("全国高中数学联赛", "竞赛题", 90),
-    ("零模", "", 10),
-    ("一模", "", 10),
-    ("二模", "", 10),
-    ("三模", "", 10),
-    ("四模", "", 10),
-    ("五模", "", 10),
-    ("六模", "", 10),
-    ("七模", "", 10),
-    ("百日誓师考", "", 5),
-)
+# 旧字典表 scene_types / exam_types 的表结构保留（禁止删表），本版不再播种、也不再读写。
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS batches (
@@ -436,7 +391,6 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         _migrate_v9_scan_batch(con)
     if version < 11:
         _migrate_v10_route_json(con)
-    _seed_dictionary(con)
     # 次序号的索引必须等迁移把列补上再建：
     # 老库里还没有 seq 这一列，先建索引就是一句「no such column: seq」，
     # 整个服务起不来。
@@ -449,27 +403,6 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
     con.commit()
 
 
-def _seed_dictionary(con: sqlite3.Connection) -> None:
-    """字典基线：11 个主场景与带权重的交叉标签只补不删。
-
-    每次连接都``INSERT OR IGNORE``——老师删过的标签不会复活，老师新增的标签
-    也不会被冲掉；种子只在缺行时填上。
-    """
-    now = questions.now_iso()
-    for order, (scene_id, name) in enumerate(SCENE_SEED, start=1):
-        con.execute(
-            "INSERT OR IGNORE INTO scene_types (id, name, sort_order, created_at)"
-            " VALUES (?, ?, ?, ?)",
-            (scene_id, name, order, now),
-        )
-    for name, scene, weight in EXAM_SEED:
-        con.execute(
-            "INSERT OR IGNORE INTO exam_types (name, scene, weight, pinyin, updated_at)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (name, scene, weight, pinyin.initials(name), now),
-        )
-
-
 def _school_id_for_name(name: str) -> str:
     """迁移与旧客户端按名字建档时的稳定 ID：同一名字在哪台机器上都得到同一号。"""
     return "sch_" + hashlib.sha256(("school:" + name).encode("utf-8")).hexdigest()[:11]
@@ -480,12 +413,13 @@ def _migrate_v4_dictionary(con: sqlite3.Connection) -> None:
 
     旧 ``meta_json`` 的 ``schools`` 是校名数组。迁移时按名字建字典行（全称先按
     简称占位，老师之后可补全），再把 meta 改写成 ``school_ids``。老批次的
-    标准名与可见标签都不动——升级不替老师改题。
+    标准名与题面一个字都不动——升级不替老师改题。
     """
     now = questions.now_iso()
-    from .meta.rules import build_standard_name  # 元数据层建在本库之上，只能就地取
 
-    rows = con.execute("SELECT batch_id, meta_json FROM batches").fetchall()
+    rows = con.execute(
+        "SELECT batch_id, source_name, meta_json FROM batches"
+    ).fetchall()
     for row in rows:
         try:
             meta = wire.loads(row["meta_json"] or "{}")
@@ -494,33 +428,36 @@ def _migrate_v4_dictionary(con: sqlite3.Connection) -> None:
         if not isinstance(meta, dict):
             continue
         names = meta.pop("schools", None)
-        if not isinstance(names, list):
-            continue
-        ids: list[str] = []
-        for raw in names:
-            name = str(raw or "").strip()[:120]
-            if not name:
-                continue
-            existing = con.execute(
-                "SELECT id FROM schools WHERE full_name = ? OR short_name = ? LIMIT 1",
-                (name, name),
-            ).fetchone()
-            if existing is not None:
-                school_id = str(existing["id"])
-            else:
-                school_id = _school_id_for_name(name)
-                con.execute(
-                    "INSERT OR IGNORE INTO schools"
-                    " (id, full_name, short_name, created_at, updated_at)"
-                    " VALUES (?, ?, ?, ?, ?)",
-                    (school_id, name, name[:60], now, now),
-                )
-            if school_id not in ids:
-                ids.append(school_id)
-        meta["school_ids"] = ids
-        meta.setdefault("name_mode", "auto")
-        if not meta.get("standard_name"):
-            meta["standard_name"] = build_standard_name(meta)
+        if isinstance(names, list) and names:
+            ids = [str(item) for item in (meta.get("school_ids") or []) if str(item)]
+            for raw in names:
+                name = str(raw or "").strip()[:120]
+                if not name:
+                    continue
+                existing = con.execute(
+                    "SELECT id FROM schools WHERE full_name = ? OR short_name = ? LIMIT 1",
+                    (name, name),
+                ).fetchone()
+                if existing is not None:
+                    school_id = str(existing["id"])
+                else:
+                    school_id = _school_id_for_name(name)
+                    con.execute(
+                        "INSERT OR IGNORE INTO schools"
+                        " (id, full_name, short_name, created_at, updated_at)"
+                        " VALUES (?, ?, ?, ?, ?)",
+                        (school_id, name, name[:60], now, now),
+                    )
+                if school_id not in ids:
+                    ids.append(school_id)
+            meta["school_ids"] = ids
+        # 卷名不再按元数据拼：老批次从原文件名列补底档与默认卷名。
+        original = str(row["source_name"] or "").strip()[:120]
+        if original:
+            meta.setdefault("source_name", original)
+            meta.setdefault("display_name", meta["source_name"])
+        meta.pop("standard_name", None)
+        meta.pop("name_mode", None)
         con.execute(
             "UPDATE batches SET meta_json = ? WHERE batch_id = ?",
             (wire.dumps(meta, ensure_ascii=False, separators=(",", ":")), row["batch_id"]),
@@ -528,10 +465,10 @@ def _migrate_v4_dictionary(con: sqlite3.Connection) -> None:
 
 
 def _migrate_v5_pinyin(con: sqlite3.Connection) -> None:
-    """v5 → v6：交叉标签补一列拼音首字母。
+    """v5 → v6：旧字典表补一列拼音首字母。
 
-    老库只有标签原文，敲「J」找不到「集合」——补一列拼音首字母后，
-    首字母就能当检索键用。已存在的标签按原文重算一遍，不动权重。
+    老库只有名称原文，敲「J」找不到「集合」——补一列拼音首字母后，
+    首字母就能当检索键用。已存在的行按原文重算一遍，不动权重。
     """
     columns = {str(row["name"]) for row in con.execute("PRAGMA table_info(exam_types)")}
     if "pinyin" not in columns:
@@ -645,7 +582,7 @@ def local_now() -> datetime:
 
 
 def batch_label(moment: Any) -> str:
-    """批次的时间标签：``2026-11-01-星期日-15:30``。"""
+    """批次的时间戳：``2026-11-01-星期日-15:30``。"""
     if isinstance(moment, str):
         try:
             moment = datetime.fromisoformat(moment)

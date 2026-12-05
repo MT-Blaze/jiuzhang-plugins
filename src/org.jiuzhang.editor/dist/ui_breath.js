@@ -47,32 +47,18 @@
       }
     }
 
+    /**
+     * 批次公共元数据（2026-12-04 用户拍板）不再折叠、不再吸顶：整块就是普通平铺。
+     * 本函数只留工具栏那一条吸顶线的量算——公共层与题目层都已随内容一起滚，
+     * 不再需要知道彼此的高度，所以这里不再写 --ep-meta-sticky。
+     */
     function paintFold() {
-      if (ctx.panelMetaSecEl) {
-        if (ui.foldOpen) ctx.panelMetaSecEl.setAttribute("data-fold", "open");
-        else ctx.panelMetaSecEl.setAttribute("data-fold", "closed");
-      }
-      if (ctx.panelMetaFoldEl) {
-        ctx.panelMetaFoldEl.setAttribute("aria-expanded", ui.foldOpen ? "true" : "false");
-      }
-      if (ctx.panelMetaSummaryEl) {
-        ctx.panelMetaSummaryEl.textContent = ui.summary;
-        ctx.panelMetaSummaryEl.title = ui.summary === "—" ? "" : ui.summary;
-      }
-      // 题目层与公共层的吸顶线都要避开顶部工具栏：工具栏高多少由这里量。
-      // 公共层展开时归零，收起时量一次。
       window.requestAnimationFrame(function () {
         if (!ctx.panelRoot) return;
         var tools = ctx.panelToolsEl ? ctx.panelToolsEl.offsetHeight : 0;
-        if (tools !== lastToolsOffset) {
-          lastToolsOffset = tools;
-          ctx.panelRoot.style.setProperty("--ep-tools-sticky", tools + "px");
-        }
-        if (!ctx.panelMetaSecEl) return;
-        var offset = ui.foldOpen ? 0 : ctx.panelMetaSecEl.offsetHeight;
-        if (offset === lastStickyOffset) return;
-        lastStickyOffset = offset;
-        ctx.panelRoot.style.setProperty("--ep-meta-sticky", offset + "px");
+        if (tools === lastToolsOffset) return;
+        lastToolsOffset = tools;
+        ctx.panelRoot.style.setProperty("--ep-tools-sticky", tools + "px");
       });
     }
 
@@ -141,13 +127,10 @@
       if (ctx.publish) ctx.publish("editor.canvas_state", { scroll: true });
     }
 
-    function collapseMetaSection() {
-      ui.foldOpen = false;
-    }
+    // 折叠已取消（用户拍板）：入口保留成空动作，别处的既有调用不必逐条拆。
+    function collapseMetaSection() {}
 
-    function expandMetaSection() {
-      ui.foldOpen = true;
-    }
+    function expandMetaSection() {}
 
     function renderFoldSummary(text) {
       var value = String(text == null ? "" : text).trim();
@@ -155,7 +138,7 @@
     }
 
     function isFoldOpen() {
-      return ui.foldOpen;
+      return true;
     }
 
     return {

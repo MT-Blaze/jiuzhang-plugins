@@ -30,13 +30,10 @@
     var expandMetaSection = deps.expandMetaSection;
     var fillSelect = deps.fillSelect;
     var hideSchoolMenu = deps.hideSchoolMenu;
-    var hideTagMenu = deps.hideTagMenu;
     var hostCall = deps.hostCall;
     var loadEngineMeta = deps.loadEngineMeta;
     var loadMetaDraft = deps.loadMetaDraft;
     var loadMetaHistory = deps.loadMetaHistory;
-    var loadScenes = deps.loadScenes;
-    var loadTags = deps.loadTags;
     var onAiApply = deps.onAiApply;
     var onAiDiscard = deps.onAiDiscard;
     var onAiSend = deps.onAiSend;
@@ -47,14 +44,12 @@
     var onDeleteConfirm = deps.onDeleteConfirm;
     var onSchoolEnter = deps.onSchoolEnter;
     var onStash = deps.onStash;
-    var onTagEnter = deps.onTagEnter;
     var bindFields = deps.bindFields;
     var refreshDicts = deps.refreshDicts;
     var panel = coreState.panel;
     var renderAi = deps.renderAi;
     var renderBatchMeta = deps.renderBatchMeta;
     var renderMounted = deps.renderMounted;
-    var renderTags = deps.renderTags;
     var scheduleSchoolConflict = deps.scheduleSchoolConflict;
     var searchSchools = deps.searchSchools;
     var setAiFold = deps.setAiFold;
@@ -65,7 +60,7 @@
     var wireGhost = deps.wireGhost;
     var wireGhostCell = deps.wireGhostCell;
     var wireIntake = deps.wireIntake;
-    // 重题池辅助栏与【全部入库】那颗钮（军令 #32 · 判据 5.3/5.4/43）：都只在辅助栏这帧接活。
+    // 重题池辅助栏与【全部保存】那颗钮（军令 #32 · 判据 5.3/5.4/43）：都只在辅助栏这帧接活。
     var wireAmber = deps.wireAmber;
     var wirePoolPanel = deps.wirePoolPanel;
     var wireDupJudge = deps.wireDupJudge;
@@ -119,21 +114,10 @@
     fillSelect(panelDifficultyEl, DIFFICULTY_VALUES, DIFFICULTY_LABELS, "—");
     bindFormChanges();
     bindFields();
-    renderTags();
     renderMounted();
-    wireGhostCell("tag");
-    wireGhostCell("examPoint");
     wireGhostCell("knowledge");
     loadEngineMeta().then(function () { refreshDicts(); renderBatchMeta(); });
-    // 批次公共元数据：画布一滚动就收成矮标题；标题只认点击展开/收起，
-    // 不再用悬停自动弹开——老师正在填的字段不许被鼠标路过抢走。
-    if (panelMetaFoldEl) {
-      panelMetaFoldEl.addEventListener("click", function () {
-        var open = panelMetaSecEl && panelMetaSecEl.getAttribute("data-fold") === "open";
-        if (open) collapseMetaSection();
-        else expandMetaSection();
-      });
-    }
+    // 批次公共元数据（2026-12-04 用户拍板）：不再折叠、不再吸顶，也就没有折叠头可接。
     if (panelMetaConfirmEl) {
       panelMetaConfirmEl.addEventListener("click", confirmMetaSection);
     }
@@ -217,7 +201,6 @@
     if (wireDupJudge) wireDupJudge();
     if (wireAmber) wireAmber();
     if (wireAiCopilot) wireAiCopilot();
-    loadScenes().then(refreshDicts);
     loadMetaHistory().then(refreshDicts);
     renderBatchMeta();
     renderAi();

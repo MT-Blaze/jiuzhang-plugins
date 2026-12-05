@@ -61,7 +61,7 @@ from .batch.bank_batches import (
     BatchPurgeError,
     _page_entries,
     _settle_batch,
-    create_batch,
+    create_batch as _create_batch_impl,
     delete_batch,
     purge_batch_duplicates,
     set_batch_pages,
@@ -103,6 +103,7 @@ from .dedupe.engine import (
     find_duplicate,
     similarity_report,
 )
+from .meta import autofill_store
 from .meta.rules import (
     apply_meta_to_document,
     clean_text,
@@ -115,6 +116,24 @@ from .meta.rules import (
     sync_batch_sources,
     sync_dictionary_schools,
 )
+
+
+def create_batch(*, source_backup: Any = "", source_name: Any = "",
+                 scan: bool = False) -> dict[str, Any]:
+    """立批次后立刻按原文件名预填公共元数据（值 + 字典 ID + 每个字段的来源）。
+
+    预填是**加法**：失败一个字都不写，绝不把已经立好的批次带崩；
+    幂等与「不覆盖手填」的规矩全在 ``meta/autofill_store.prefill_batch`` 里。
+    """
+    result = _create_batch_impl(source_backup=source_backup,
+                                source_name=source_name, scan=scan)
+    from .meta import autofill_store
+
+    try:
+        autofill_store.prefill_batch(result.get("batch_id"), source_name)
+    except Exception:  # noqa: BLE001 - 预填失败不许拦住立批
+        pass
+    return result
 
 
 def _page_no(item: Any) -> int | None:
@@ -164,6 +183,7 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
         prepared.append((document, stored, pending_id, _page_no(item)))
 
     now = questions.now_iso()
+    created_now = not str(batch_id or "").strip()
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -191,8 +211,11 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
             )
         current = batch_row(con, target_batch)
         # 公共元数据是这一批的「共同出处」：每次暂存都按批次上的那一份重写，
-        # 插件只报自己看得见的字段也抹不掉场景、学校 ID 与标准名。
+        # 插件只报自己看得见的字段也抹不掉学校 ID 与标准名。
         batch_meta = read_meta(current) if current is not None else {}
+        if batch_meta:
+            # 库里只存主键：规则层要名字，读出来先按字典反查。
+            batch_meta = autofill_store.hydrate_names(batch_meta, con=con)
         if batch_meta:
             for document, _stored, _pending_id, _page in prepared:
                 ok, reason, _notes = apply_meta_to_document(document, batch_meta)
@@ -267,6 +290,13 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
         raise
     finally:
         con.close()
+    if created_now:
+        # 新批次第一次落题：按原文件名把公共元数据预填好（值与字典 ID 一起），
+        # 老师点进这一批时面板直接读现成的值。失败一个字都不写，不许拦住落池。
+        try:
+            autofill_store.prefill_batch(target_batch, name_text)
+        except Exception:  # noqa: BLE001 - 预填失败不许拦住落池
+            pass
     # 落池即扫（军令 #31 · 3.1a）：事务已提交、连接已关，才起后台线程——导入的
     # HTTP 时长与主库行数解耦，老师不需要点任何查重按钮。
     # 拖拽两段式的**占位轮不挂任务**：那次池里只有「（待识别：…）」占位题，扫了
@@ -404,9 +434,14 @@ def set_batch_meta(batch_id: str, payload: Any) -> dict[str, Any]:
         if row is None:
             raise PendingNotFound("中转站里没有这个批次")
         previous = read_meta(row)
+        if previous:
+            # 库里只有主键：读出来先反查名字，规则层才拼得出标准名、写得出题面出处。
+            previous = autofill_store.hydrate_names(previous, con=con)
     finally:
         con.close()
     meta = normalize_batch_meta(payload, previous)
+    # 老师改过哪个字段，就在这里记一笔 source=manual：以后的自动预填永不再碰它。
+    meta = autofill_store.mark_manual(previous, meta)
 
     con = connect()
     try:
@@ -415,17 +450,19 @@ def set_batch_meta(batch_id: str, payload: Any) -> dict[str, Any]:
             raise PendingNotFound("中转站里没有这个批次")
         con.execute(
             "UPDATE batches SET meta_json = ?, updated_at = ? WHERE batch_id = ?",
-            (wire.dumps(meta, ensure_ascii=False, separators=(",", ":")),
+            # 关系型口径：名称字符串不进库，只落主键 + 数值 + 派生标准名。
+            (wire.dumps(autofill_store.strip_names(meta), ensure_ascii=False,
+                        separators=(",", ":")),
              questions.now_iso(), batch_id),
         )
-        # 原文件名在面板顶部可手改：带了就一并封存，空串表示恢复批次的既有名字。
-        if isinstance(payload, dict) and "source_name" in payload:
-            source_name = clean_text(payload.get("source_name"), 120)
-            if source_name:
-                con.execute(
-                    "UPDATE batches SET source_name = ? WHERE batch_id = ?",
-                    (source_name, batch_id),
-                )
+        # 批次卡片一直读 source_name 这一列做标题：卷名变了就跟着更新。
+        # 原文件名底档在 meta.source_name，不在这里写，改卷名不会把它覆盖掉。
+        display_name = clean_text(meta.get("display_name"), 120)
+        if display_name:
+            con.execute(
+                "UPDATE batches SET source_name = ? WHERE batch_id = ?",
+                (display_name, batch_id),
+            )
         synced, skipped, warnings = sync_batch_sources(con, batch_id, meta)
         remember_meta(con, meta)
         refresh_batch(con, batch_id)
@@ -448,7 +485,7 @@ def set_batch_meta(batch_id: str, payload: Any) -> dict[str, Any]:
     return {
         "batch_id": batch_id,
         "batch": card,
-        "meta": dictionary.decorate_meta(meta),
+        "meta": dictionary.decorate_meta(autofill_store.hydrate_names(meta)),
         "synced": synced,
         "skipped": skipped,
         "patched": patched,
