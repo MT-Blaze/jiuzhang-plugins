@@ -286,6 +286,9 @@ class Region:
     level: int
     parent_id: int | None
     sort_order: int
+    # v23：拼音落库，读侧直接取列；旧行是 NULL 时由 dict_pinyin 回退现算并记 warning。
+    initials: str | None = None
+    pinyin: str | None = None
 
 
 @dataclass(frozen=True)
@@ -320,6 +323,11 @@ class School:
     region: str | None
     region_id: int | None
     textbook_id: int | None
+    # v23：全称与简称各一份拼音，建校 / 改名时落库，读侧直接取列。
+    initials: str | None = None
+    pinyin: str | None = None
+    short_initials: str | None = None
+    short_pinyin: str | None = None
 
 
 @dataclass(frozen=True)

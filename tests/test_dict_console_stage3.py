@@ -37,9 +37,11 @@ from backend.bank_engine import (  # noqa: E402
     migrate_v12,
     migrate_v13,
     migrate_v14,
+    migrate_v22,
     migrate_v7,
     migrate_v8,
     migrate_v9,
+    paths,
     seeding,
     service,
 )
@@ -73,8 +75,9 @@ class MigrationTest(unittest.TestCase):
         with service.session(self.db_path) as conn:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
-    def test_fresh_build_is_v21_with_versions(self) -> None:
-        self.assertEqual(self._version(), 21)
+    def test_fresh_build_is_current_version_with_versions(self) -> None:
+        # 结构版本单源在 paths.SCHEMA_VERSION（v23 起不在这里写死数字）。
+        self.assertEqual(self._version(), paths.SCHEMA_VERSION)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))
@@ -101,6 +104,9 @@ class MigrationTest(unittest.TestCase):
         if backup.exists():
             backup.unlink()
         with service.session(self.db_path) as conn:
+            # v22 的 rollback 先删县级行并把 dim_regions 退回只允许 level 0..2 的老 CHECK：
+            # 真实的 v6 库本来就没有 level=3，不先退这一步，v14 的重建会撞上新 CHECK 的数据。
+            migrate_v22.rollback(conn)
             migrate_v14.rollback(conn)
             migrate_v13.rollback(conn)
             migrate_v12.rollback(conn)
@@ -116,7 +122,7 @@ class MigrationTest(unittest.TestCase):
         self.assertNotIn("version_id", self._columns("dim_textbooks"))
         report = builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.assertFalse(report.created)
-        self.assertEqual(self._version(), 21)
+        self.assertEqual(self._version(), paths.SCHEMA_VERSION)
         for table, _, _ in migrate_v7.ORDERED_MAPS:
             self.assertIn("sort_order", self._columns(table))
         self.assertIn("tikz_code", self._columns("question_images"))

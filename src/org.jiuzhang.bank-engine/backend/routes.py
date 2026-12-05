@@ -20,7 +20,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from jzo_plugin_sdk import EntryRejected, require_write_token
 from jzo_plugin_sdk.media import resolve_image
 
-from .bank_engine import console_catalog, dao_console, dict_pinyin, service
+from .bank_engine import (console_catalog, dao_console, dict_cache, meta_payload,
+                         service)
 from .compat_routes import router as compat_router
 from .console_routes import router as console_router
 from .focus_routes import router as focus_router
@@ -71,27 +72,19 @@ def engine_status() -> dict[str, Any]:
         ) from exc
 
 
+def _meta_payload() -> dict[str, Any]:
+    """整份录题下拉载荷：只在缓存未命中时算一次（组装在 meta_payload 兄弟文件）。
+
+    2026-12-05 性能军令：县区扩到 3214 行后，拼音全量一次约 290ms、asdict 56ms，
+    每个请求都现算会把 /meta 从 50ms 抬到 360ms。现在整份载荷走 dict_cache
+    （与 bank.provider.dictionaries 同一套 60 秒缓存、同一个失效钩子）。
+    """
+    return meta_payload.build()
+
+
 @router.get("/api/bank/engine/meta", summary="录题下拉框的全部字典：基础五表 + 考试类型/层级/主体 + 区划")
 def engine_meta() -> dict[str, Any]:
-    dictionaries = service.dictionaries()
-    return {
-        "subjects": [asdict(item) for item in dictionaries.subjects],
-        "grades": [asdict(item) for item in dictionaries.grades],
-        "question_types": [asdict(item) for item in dictionaries.question_types],
-        "difficulties": [asdict(item) for item in dictionaries.difficulties],
-        "qualities": [asdict(item) for item in dictionaries.qualities],
-        # 类型 / 层级 / 地区多带 initials（首字母）与 pinyin（全拼，服务端一次算好）：
-        # 录题端的选择器据此支持「xxtk / xuexiaotongkao → 学校统考」这类纯字母检索。
-        "exam_types": dict_pinyin.with_pinyin(
-            [asdict(item) for item in dictionaries.exam_types]),
-        "exam_levels": dict_pinyin.with_pinyin(
-            [asdict(item) for item in dictionaries.exam_levels]),
-        "exam_orgs": [asdict(item) for item in dictionaries.exam_orgs],
-        # v18 模块字典：录题端按 module_code 挂题干，缺了会退回本地兜底清单。
-        "modules": [asdict(item) for item in service.modules()],
-        "regions": dict_pinyin.with_pinyin(
-            [asdict(item) for item in service.regions()]),
-    }
+    return dict_cache.cached(_meta_payload, key=dict_cache.META_KEY)
 
 
 @router.get("/api/bank/engine/textbook-versions", summary="教材版本清单：只出纯净版本名，供全局设置下拉")
@@ -231,6 +224,7 @@ def engine_dict_import(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
             detail={"code": "bad_request", "message": "缺少 TOML 文本（content 字段）"},
         )
     report = _guard(lambda: service.console_import(text))
+    dict_cache.invalidate()
     return asdict(report)
 
 
@@ -280,7 +274,10 @@ def engine_dict_row(table: str, row_id: int) -> dict[str, Any]:
     dependencies=[Depends(require_write_token)],
 )
 def engine_dict_insert(table: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    return asdict(_guard(lambda: service.console_insert(table, payload)))
+    row = _guard(lambda: service.console_insert(table, payload))
+    # 新增 / 改名 / 删除都换了字典内容：两份缓存立刻作废，别让老师等 60 秒。
+    dict_cache.invalidate()
+    return asdict(row)
 
 
 @router.put(
@@ -291,7 +288,9 @@ def engine_dict_insert(table: str, payload: dict[str, Any] = Body(...)) -> dict[
 def engine_dict_update(
     table: str, row_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    return asdict(_guard(lambda: service.console_update(table, row_id, payload)))
+    row = _guard(lambda: service.console_update(table, row_id, payload))
+    dict_cache.invalidate()
+    return asdict(row)
 
 
 @router.delete(
@@ -301,6 +300,7 @@ def engine_dict_update(
 )
 def engine_dict_delete(table: str, row_id: int) -> dict[str, Any]:
     _guard(lambda: service.console_delete(table, row_id))
+    dict_cache.invalidate()
     return {"deleted": True, "id": row_id}
 
 

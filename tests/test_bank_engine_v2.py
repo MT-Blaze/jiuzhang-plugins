@@ -133,7 +133,8 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dim_knowledge_points"], 0)
         self.assertEqual(self.report.counts["dim_textbook_chapters"], 3519)
         self.assertEqual(self.report.counts["dim_schools"], 347)
-        self.assertEqual(self.report.counts["dim_regions"], 370)
+        # v22：370 行省 / 地 / 宏观 + 2844 行县级行政区划。
+        self.assertEqual(self.report.counts["dim_regions"], 3214)
         # 2026-12-04 干净发版：考点数据下线，出厂库三张考点表恒为 0 行。
         self.assertEqual(self.report.counts["dim_exam_points"], 0)
         self.assertEqual(self.report.counts["knowledge_exam_map"], 0)
@@ -168,7 +169,7 @@ class EngineBuildTest(unittest.TestCase):
 
     def test_region_dictionary_feeds_meta_search(self) -> None:
         regions = service.regions(db_path=self.db_path)
-        self.assertEqual(len(regions), 370)
+        self.assertEqual(len(regions), 3214)
         hits = service.regions(keyword="哈尔滨", db_path=self.db_path)
         self.assertTrue(hits, "参考地区要支持按关键字模糊查")
         self.assertTrue(all("哈尔滨" in item.name for item in hits))
@@ -176,6 +177,9 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(len(provinces), 34)
         macro = service.regions(level=0, db_path=self.db_path)
         self.assertEqual({item.name for item in macro}, {"全国", "东三省"})
+        # v22：县级也进字典，老师按「肇州县」能直接搜到。
+        counties = service.regions(level=3, keyword="肇州", db_path=self.db_path)
+        self.assertEqual([(item.code, item.name) for item in counties], [("230621", "肇州县")])
 
     def test_regions_are_two_levels_and_schools_are_linked(self) -> None:
         conn = sqlite3.connect(self.db_path)
@@ -185,7 +189,7 @@ class EngineBuildTest(unittest.TestCase):
                     "SELECT level, COUNT(*) FROM dim_regions GROUP BY level"
                 ).fetchall()
             )
-            self.assertEqual(levels, {0: 2, 1: 34, 2: 334})
+            self.assertEqual(levels, {0: 2, 1: 34, 2: 334, 3: 2844})
             self.assertEqual(
                 conn.execute(
                     "SELECT COUNT(*) FROM dim_schools WHERE region_id IS NULL"
@@ -565,7 +569,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
         self.assertEqual(len(builder.BASE_TABLES), 46)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 21)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 23)
         for table in (
             "stems",
             "stem_options",

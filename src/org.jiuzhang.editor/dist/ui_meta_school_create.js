@@ -11,8 +11,9 @@
  *
  * 预填（认得出就填，认不出才让老师选，绝不猜）：
  * - 全称 = 搜索框里当前那段字；简称 = 另一个框里老师亲手敲过、且与全称不同的字；
- * - 省 + 市 / 县 = 拿 dim_regions 的 level1 / level2 名字（连同去后缀写法）在全称里认，
- *   认到第二级就以它为最细一级、省取它的 parent_id；**两级都直接选中**，不是只填省。
+ * - 省 + 市 + 区县 = 拿 dim_regions 的 level1/2/3 名字（连同去后缀写法）在全称里认，
+ *   认到哪一级就选到哪一级，**认出的几级都直接选中**，不是只填省；
+ * - 第三级（2026-12-05）：县区也进字典，学校可以落在县里；直辖市的区落在第二格。
  */
 (function (global) {
   "use strict";
@@ -45,11 +46,13 @@
     var shortInput = null;
     var provinceInput = null;
     var cityInput = null;
+    var countyInput = null;
     var errorEl = null;
     var submitBtn = null;
     var cancelBtn = null;
     var provinceCombo = null;
     var cityCombo = null;
+    var countyCombo = null;
     var busy = false;
     var regionTouched = false;
     var checkTimer = 0;
@@ -73,8 +76,16 @@
       return rowsOf().filter(function (row) { return Number(row.level) === 1; }).sort(orderBySort);
     }
 
-    function citiesOf(province) {
-      return (Region ? Region.citiesOf(province, rowsOf()) : []).sort(orderBySort);
+    /** 省下面那一格的可选行：有地级市就给市，没有就直接给县区（北京 → 东城区）。 */
+    function secondOf(province) {
+      if (!Region) return { rows: [], level: 0 };
+      var found = Region.secondLevelOf(province, rowsOf());
+      return { rows: (found.rows || []).slice().sort(orderBySort), level: found.level };
+    }
+
+    /** 市下面那一格：level3 的县 / 区 / 县级市。 */
+    function countiesOf(city) {
+      return (Region ? Region.countiesOf(city, rowsOf()) : []).sort(orderBySort);
     }
 
     function toItems(rows) {
@@ -129,17 +140,19 @@
 
       var note = document.createElement("p");
       note.className = "ep-school-dialog-note";
-      note.textContent = "全称必填；省份与市 / 县从区划字典里选。认不出的两级留空，由老师自己挑。";
+      note.textContent = "全称必填；省份 / 市 / 区县从区划字典里选。认不出的几级留空，由老师自己挑。";
       card.appendChild(note);
 
       nameInput = makeInput(120, "学校全称", "学校全称（必填）");
       shortInput = makeInput(60, "学校简称（可不填）", "学校简称（选填）");
       provinceInput = makeInput(64, "省份", "省份（区划字典第一级）");
       cityInput = makeInput(64, "市 / 县", "市 / 县（区划字典第二级）");
+      countyInput = makeInput(64, "区县", "区县（区划字典第三级，可不选）");
       nameInput.id = "epSchoolCreateName";
       shortInput.id = "epSchoolCreateShort";
       provinceInput.id = "epSchoolCreateProvince";
       cityInput.id = "epSchoolCreateCity";
+      countyInput.id = "epSchoolCreateCounty";
       card.appendChild(makeField("学校全称 *", nameInput));
       card.appendChild(makeField("学校简称", shortInput));
 
@@ -147,6 +160,7 @@
       cascade.className = "ep-school-cascade";
       cascade.appendChild(makeField("省份", provinceInput));
       cascade.appendChild(makeField("市 / 县", cityInput));
+      cascade.appendChild(makeField("区县", countyInput));
       card.appendChild(cascade);
 
       errorEl = document.createElement("p");
@@ -172,30 +186,37 @@
       document.body.appendChild(modal);
 
       // 省 → 市 / 县 级联：两级都用面板同款无箭头候选框，点一下摊开、打字过滤。
-      if (comboFactory) {
-        provinceCombo = comboFactory.create({
-          input: provinceInput,
+      // 三格同一套规矩：只能从字典里选、点一下摊开、选中后重排下一格。
+      function regionCombo(input, setup) {
+        var rules = setup || {};
+        return comboFactory.create({
+          input: input,
           strict: true,
           allowFreeText: false,
           openOnClick: true,
-          emptyText: "省份要从字典里选",
+          locked: Boolean(rules.locked),
+          emptyText: rules.emptyText,
           onAccept: function (item) {
             regionTouched = true;
-            syncCities(item);
+            if (typeof rules.after === "function") rules.after(item);
             scheduleCheck();
           }
         });
-        cityCombo = comboFactory.create({
-          input: cityInput,
-          strict: true,
-          allowFreeText: false,
-          openOnClick: true,
+      }
+
+      if (comboFactory) {
+        provinceCombo = regionCombo(provinceInput, {
+          emptyText: "省份要从字典里选",
+          after: function (item) { syncCities(item); }
+        });
+        cityCombo = regionCombo(cityInput, {
           locked: true,
           emptyText: "先选省份，再选市 / 县",
-          onAccept: function () {
-            regionTouched = true;
-            scheduleCheck();
-          }
+          after: function (item) { syncCounties(item); }
+        });
+        countyCombo = regionCombo(countyInput, {
+          locked: true,
+          emptyText: "先选市 / 县，再选区县"
         });
       }
 
@@ -250,39 +271,65 @@
 
     // ---------------------------------------------------------------- 预填与级联
 
-    /** 省一换：市 / 县候选整批换掉，没有下级就锁住并清空（北京这类直辖市就落在省一级）。 */
-    function syncCities(province) {
+    /** 省一换：第二格整批换掉；没有地级市（直辖市 / 省直管县）就直接给区县。 */
+    function syncCities(province, picks) {
       if (!cityCombo) return;
-      var list = citiesOf(province);
-      cityCombo.setItems(toItems(list));
-      cityCombo.setLocked(!list.length);
-      cityCombo.setValue("", null);
+      var chosen = picks || {};
+      var second = secondOf(province);
+      cityCombo.setItems(toItems(second.rows));
+      cityCombo.setLocked(!second.rows.length);
       if (cityInput) {
-        cityInput.placeholder = list.length ? "市 / 县" : "该省没有下一级区划";
+        cityInput.placeholder = !second.rows.length ? "该省没有下一级区划"
+          : (second.level === 3 ? "区 / 县（可不选）" : "市（可不选）");
       }
+      cityCombo.setValue(text((chosen.city || {}).name), chosen.city ? chosen.city.id : null);
+      // 直辖市的区就落在第二格：它是县区，不给第三格。
+      syncCounties(second.level === 3 ? null : chosen.city, chosen.county);
     }
 
-    /** 按全称把省 + 市 / 县摆回去：两级都直接选中，认不出就都留空。 */
+    /** 市一换：第三格候选跟着换；这一级没有县区就锁住并清空。 */
+    function syncCounties(city, county) {
+      if (!countyCombo) return;
+      var list = countiesOf(city);
+      countyCombo.setItems(toItems(list));
+      countyCombo.setLocked(!list.length);
+      if (countyInput) countyInput.placeholder = list.length ? "区县（可不选）" : "这一级没有区县";
+      countyCombo.setValue(text((county || {}).name), county ? county.id : null);
+    }
+
+    /** 按全称把省 / 市 / 区县摆回去：认到哪一级就选到哪一级，认不出就留空。 */
     function applyRegion(fullName) {
       if (!provinceCombo || !cityCombo || !Region) return;
       var hit = Region.recognize(fullName, rowsOf());
+      var direct = secondOf(hit.province).level === 3;
       provinceCombo.setItems(toItems(provinces()));
-      provinceCombo.setValue(hit.province ? text(hit.province.name) : "", hit.province ? hit.province.id : null);
-      var list = citiesOf(hit.province);
-      cityCombo.setItems(toItems(list));
-      cityCombo.setLocked(!list.length);
-      if (cityInput) {
-        cityInput.placeholder = list.length ? "市 / 县" : "该省没有下一级区划";
-      }
-      cityCombo.setValue(hit.city && list.length ? text(hit.city.name) : "",
-        hit.city && list.length ? hit.city.id : null);
+      provinceCombo.setValue(text((hit.province || {}).name), hit.province ? hit.province.id : null);
+      syncCities(hit.province, {
+        city: direct ? hit.county : hit.city,
+        county: direct ? null : hit.county
+      });
     }
 
+    /** 最细一级那一条：区县 → 市 → 省。保存的 region_id 就是它。 */
     function selectedRegion() {
-      var city = cityCombo ? cityCombo.getItem() : null;
-      if (city && text(city.id)) return city;
+      var chain = [countyCombo, cityCombo, provinceCombo];
+      for (var index = 0; index < chain.length; index += 1) {
+        var item = chain[index] ? chain[index].getItem() : null;
+        if (item && text(item.id)) return item;
+      }
+      return null;
+    }
+
+    /** 拼 region 文本用的三级：直辖市的区落在第二格，它是县区、不是市。 */
+    function selectedChain() {
       var province = provinceCombo ? provinceCombo.getItem() : null;
-      return province && text(province.id) ? province : null;
+      var second = cityCombo ? cityCombo.getItem() : null;
+      var direct = secondOf(province).level === 3;
+      return {
+        province: province,
+        city: direct ? null : second,
+        county: direct ? second : (countyCombo ? countyCombo.getItem() : null)
+      };
     }
 
     // ---------------------------------------------------------------- 窗内校验
@@ -379,13 +426,19 @@
         cityInput.focus();
         return;
       }
+      if (countyCombo && text(countyCombo.getValue()) && !countyCombo.getItem()) {
+        showError("区县要从字典里选：请在候选里点一个。");
+        countyInput.focus();
+        return;
+      }
       if (conflict) {
         showError(conflict);
         return;
       }
+      // region 文本 = 省核心名 + 最深一级核心名（「黑龙江肇州」），与 upsert_school 同口径。
+      var chain = selectedChain();
       var region = Region
-        ? Region.regionText(provinceCombo ? provinceCombo.getItem() : null,
-          cityCombo ? cityCombo.getItem() : null)
+        ? Region.regionText(chain.province, chain.city, chain.county)
         : "";
       var regionId = selectedRegion() ? selectedRegion().id : "";
       busy = true;
@@ -442,6 +495,10 @@
         cityCombo.setItems([]);
         cityCombo.setLocked(true);
       }
+      if (countyCombo) {
+        countyCombo.setItems([]);
+        countyCombo.setLocked(true);
+      }
       applyRegion(typedFull);
       restoreFocus = document.activeElement;
       modal.hidden = false;
@@ -458,6 +515,7 @@
       checkSeq += 1;
       if (provinceCombo) provinceCombo.close();
       if (cityCombo) cityCombo.close();
+      if (countyCombo) countyCombo.close();
       modal.hidden = true;
       anyOpen = false;
       busy = false;

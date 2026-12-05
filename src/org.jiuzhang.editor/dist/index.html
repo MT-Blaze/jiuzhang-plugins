@@ -436,23 +436,21 @@
           </div>
 
           <!-- 第一行：学科 | 年级 | 学期（学期按类型出现；月份能推出学期时自动预填，可改）。
-               三等分并排：窄面板（207px 内容宽）里也不许折行，三格永远同一行。 -->
+               三等分并排：窄面板（207px 内容宽）里也不许折行，三格永远同一行。
+               2026-12-05 用户拍板：外置标签整排撤掉，字段名改当占位提示——
+               有值时占位自然消失，空着才靠它认格；无障碍名改由 aria-label 给。 -->
           <div class="ep-row ep-row-thirds">
             <label class="ep-field ep-field-narrow">
-              <span class="ep-label">学科</span>
               <input id="epMetaSubject" class="ep-input" type="text" maxlength="40"
-                     autocomplete="off" placeholder="数学">
+                     autocomplete="off" placeholder="学科" aria-label="学科">
             </label>
             <label class="ep-field ep-field-narrow">
-              <span class="ep-label">年级</span>
               <input id="epMetaGrade" class="ep-input" type="text" maxlength="20"
-                     autocomplete="off" placeholder="高一">
+                     autocomplete="off" placeholder="年级" aria-label="年级">
             </label>
             <label class="ep-field ep-field-narrow" id="epSemesterField">
-              <span class="ep-label">学期</span>
               <input id="epMetaSemester" class="ep-input" type="text" maxlength="8"
-                     autocomplete="off" placeholder="上学期">
-              <span class="ep-hint" id="epSemesterHint" hidden>按月份推算，可改</span>
+                     autocomplete="off" placeholder="学期" aria-label="学期">
             </label>
           </div>
           <!-- 第二行：学年 | 年份 | 月份（2026-12-05 用户拍板：三格等分并排，学年在最前）。
@@ -460,20 +458,20 @@
                改学年会反推年份，两格永远自洽。月份仍按类型出现（显隐矩阵在 ui_meta_hist）。 -->
           <div class="ep-row ep-row-thirds">
             <label class="ep-field ep-field-narrow">
-              <span class="ep-label">学年</span>
               <input id="epMetaAcademicYear" class="ep-input" type="text" maxlength="9"
-                     inputmode="numeric" autocomplete="off" placeholder="2024-2025"
+                     inputmode="numeric" autocomplete="off" placeholder="学年"
                      aria-label="学年（由年份与学期推导，可改）">
             </label>
             <label class="ep-field ep-field-narrow">
-              <span class="ep-label">年份</span>
               <input id="epMetaYear" class="ep-input" type="text" inputmode="numeric" maxlength="4"
-                     placeholder="2024">
+                     placeholder="年份" aria-label="年份">
             </label>
+            <!-- 月份：格子里只存数字（落库仍是整数），右边那枚「月」是纯显示后缀，
+                 空着时连它一起收走，空格子里只剩「月份」这一个占位（见 panel_meta.css）。 -->
             <label class="ep-field ep-field-narrow" id="epMonthField" hidden>
-              <span class="ep-label">月份</span>
               <input id="epMetaMonth" class="ep-input" type="text" inputmode="numeric" maxlength="2"
-                     placeholder="9">
+                     placeholder="月份" aria-label="月份">
+              <span class="ep-month-unit" aria-hidden="true">月</span>
             </label>
           </div>
           <!-- 第三行：考试层级（字典）、考试类型（搜索选）、轮次（只在模拟考出现）。
@@ -510,13 +508,14 @@
               </div>
             </div>
           </div>
-          <!-- 第五行：考试主体（2026-12-05 用户拍板：机构整个下线，只留学校一所）。
+          <!-- 第五行：学校那一格（2026-12-05 用户拍板：机构整个下线，只留学校一所）。
                没有二选一：这一格就是「一所学校」，搜不到就换一所，绝不并排两套来源。
-               简称（搜字典）/ 全称（选中后自动带出、只读）/ 所在地区（只读回显）三行；
-               每个输入框都吃满可用宽度，窄面板（360px）不许挤压。 -->
+               两行：简称（搜字典）/ 全称（选中后自动带出、只读）。
+               「考试主体」这个外置小标题与「所在地区 长春 / 吉林」那行只读回显
+               同批撤掉（纯占地方，字段一个没少）；每个输入框都吃满可用宽度，
+               窄面板（360px）不许挤压。 -->
           <div class="ep-row ep-row-body">
             <div class="ep-field ep-field-body" id="epBodyField">
-              <span class="ep-label">考试主体</span>
               <div class="ep-body-pane">
                 <label class="ep-body-line">
                   <span class="ep-body-line-label">学校简称</span>
@@ -528,10 +527,6 @@
                   <input id="epMetaBodyFull" class="ep-input" type="text" maxlength="120"
                          autocomplete="off" placeholder="搜全称也能找到；选中后只读">
                 </label>
-                <p class="ep-body-region" id="epMetaBodyRegion" hidden>
-                  <span class="ep-body-line-label">所在地区</span>
-                  <span class="ep-body-region-text" id="epMetaBodyRegionText"></span>
-                </p>
                 <p class="ep-body-hint" id="epMetaBodyHint" role="status" hidden></p>
                 <div class="ep-body-swap">
                   <!-- 常驻入口：不做「字典里有没有」的自动判定，点它直接开浮动表单。 -->
@@ -544,12 +539,16 @@
           </div>
           <p class="ep-error" id="epMetaError" role="alert" hidden></p>
           <!-- 明细学校（多选）整块删除（2026-12-05 用户拍板）：考试主体只许一所学校，
-               界面上没有「再加一所」的入口，题目里也只带一个 school_id。 -->
-          <p class="ep-hint" id="epMetaNote">改这几个字段，这一批的题立刻同步；考试主体只存一所学校的字典 ID，按简称或全称都能搜到。</p>
+               界面上没有「再加一所」的入口，题目里也只带一个 school_id。
+               底部那两行说明（「改这几个字段，这一批的题立刻同步…」与「核对完点确定，
+               字段立刻存到后台」）同批删除——纯占地方，点一下【确定】就知道。
+               #epMetaConfirmNote 这个槽保留、初始为空：它现在还担着「已封存」
+               与「考试层级还没选」的当场回执（ui_panel_glue / ui_std_name 写它，
+               tools/editor_probe.py 也读它），删节点会连真机探针一起打掉。 -->
           <!-- 确定：把当前面板所有字段立刻封存到后台，并收起公共层；
                切题保持折叠，不再自动弹开。 -->
           <div class="ep-meta-confirm">
-            <span class="ep-meta-confirm-note" id="epMetaConfirmNote">核对完点确定，字段立刻存到后台</span>
+            <span class="ep-meta-confirm-note" id="epMetaConfirmNote"></span>
             <button type="button" class="ep-btn ep-btn-primary ep-mini-btn"
                     id="epMetaConfirm">确定</button>
           </div>

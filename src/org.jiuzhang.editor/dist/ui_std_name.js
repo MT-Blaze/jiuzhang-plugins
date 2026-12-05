@@ -42,11 +42,11 @@
 
     /** 类型 × 字段矩阵与月份推学期：规则在 ui_meta_hist，这里只把字段读写交给它。 */
     function fieldRules() {
+      // 「按月份推算，可改」那行小字已删（2026-12-05）：不再把 hintEl 交给 ui_meta_hist。
       return metaRules || (metaRules = window.JzoEditorMetaHist.fieldRules({
         fields: fields,
         dom: dom,
-        panel: panel,
-        hintEl: document.getElementById("epSemesterHint")
+        panel: panel
       }));
     }
 
@@ -174,8 +174,9 @@
       if (examLevelOf()) {
         fields.clearError();
         flagExamLevel(false);
+        // 底部常驻说明已删：这个槽只当场写「已封存 / 层级还没选」，补齐后就把错误话术收回。
         if (dom.panelMetaConfirmNoteEl) {
-          dom.panelMetaConfirmNoteEl.textContent = "核对完点确定，字段立刻存到后台";
+          dom.panelMetaConfirmNoteEl.textContent = "";
         }
         if (examLevelBlocked) {
           examLevelBlocked = false;
@@ -187,7 +188,7 @@
       toggleExamFields();
       dropHiddenValues();
       fieldRules().syncFromMonth();
-      // 年份 / 学期 / 地区一变：学年跟着重算，主体那块只读的地区回显也跟着换。
+      // 年份 / 学期一变：学年跟着重算（学校那块只读的地区回显已随那一行一起删掉）。
       fields.syncAcademicYear();
       fields.renderBodyRegion();
       renderTopLines();

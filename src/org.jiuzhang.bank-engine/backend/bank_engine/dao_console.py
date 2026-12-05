@@ -15,6 +15,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any
 
+from . import pinyin_store
 from .dict_stage import STAGE_ALL, STAGE_VALUES, clean_stage
 from .models import (
     Chapter, CoreCompetency, Difficulty, ExamPoint, ExamLevel, ExamOrg,
@@ -391,10 +392,13 @@ def insert_row(conn: sqlite3.Connection, table: str, values: dict[str, Any]) -> 
     )
     try:
         cursor = conn.execute(sql, [clean[col] for col in cols])
+        row_id = int(cursor.lastrowid)
+        # v23：区划 / 学校新增时把拼音一起算好写进这一行（其它表是空操作）。
+        pinyin_store.refresh_row(conn, table, row_id)
     except sqlite3.IntegrityError as exc:
         raise _conflict(exc) from exc
     conn.commit()
-    return get_row(conn, table, int(cursor.lastrowid))
+    return get_row(conn, table, row_id)
 
 
 def update_row(
@@ -412,6 +416,8 @@ def update_row(
     )
     try:
         conn.execute(sql, [clean[col] for col in cols] + [row_id])
+        # v23：改名 / 改简称后立刻重算拼音，绝不让旧拼音留在行上。
+        pinyin_store.refresh_row(conn, table, row_id)
     except sqlite3.IntegrityError as exc:
         raise _conflict(exc) from exc
     conn.commit()

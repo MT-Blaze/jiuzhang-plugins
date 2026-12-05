@@ -21,10 +21,6 @@ from .bank_engine import (
 )
 from .routes import router
 
-# 学校字典一页取多少条：与 bank_engine.service.MAX_LIMIT（200）同一个口，
-# 超出就翻页——这是 console_list 的上限，不是这里另立的规矩。
-SCHOOL_PAGE_LIMIT = 200
-
 
 class BankEngineService:
     """后端对象：路由由底座挂载，能力 ``bank.provider`` 由底座登记。"""
@@ -44,8 +40,8 @@ class BankEngineService:
         """幂等自举：已有合法库直接复用，首次启动建 35 表并落种子。"""
         report = builder.build_engine()
         self.ready = True
-        # 拼音字典一次全量要 200ms 上下（读库只要 20ms）：启动时就先算一遍塞进缓存。
-        # 录题端预填只有 100ms 软预算，首算绝不能留给第一个请求去撞。
+        # v23 起拼音是库里的列，载荷首算只剩「读库 + 搬 dataclass」（十几毫秒）；
+        # 启动时仍然先热一遍，把这点成本挪出第一个请求——录题端预填只有 100ms 软预算。
         spent = dict_cache.warm(self._dictionary_payload)
         self.context.logger.info(
             "题库引擎 v2 就绪：%s（本次新建=%s；字典载荷预热 %.0f ms）",
@@ -92,7 +88,8 @@ class BankEngineService:
         引擎没起来或还没建库时回空结构——调用方（录题端预填）不许因为字典缺席
         把上传流程带崩，拿不到 ID 就留空，绝不猜。
 
-        整份载荷走 dict_cache：拼音是贵的（一次全量 200ms），命中缓存必须 <5ms。
+        整份载荷走 dict_cache：命中缓存必须 <5ms；v23 起未命中也不再现算拼音，
+        只花读库与拼载荷的钱（区划 3214 行 + 学校 347 行）。
         """
         return dict_cache.cached(self._dictionary_payload)
 
@@ -111,39 +108,41 @@ class BankEngineService:
         return {
             "grades": [asdict(item) for item in found.grades],
             "subjects": [asdict(item) for item in found.subjects],
-            # 考试类型 / 层级 / 地区 / 学校都多两个字段：initials（首字母）与 pinyin（全拼）。
-            # 在服务端一次算好、跟着 60 秒缓存走，前端只拿它们做匹配，绝不在浏览器里现算。
+            # 每一行都带 initials（首字母）与 pinyin（全拼）。
+            # 地区 / 学校的拼音 v23 起直接取库里的列（写入与迁移时算好），这里只搬字段；
+            # 考试类型 / 层级行数太少（7 + 11），仍按老口径现算。
             "exam_types": dict_pinyin.with_pinyin(
                 [asdict(item) for item in found.exam_types]),
             "exam_levels": dict_pinyin.with_pinyin(
                 [asdict(item) for item in found.exam_levels]),
-            "regions": dict_pinyin.with_pinyin([asdict(item) for item in regions]),
+            "regions": dict_pinyin.with_stored_pinyin(
+                [asdict(item) for item in regions], label="regions"),
             # 学校字典只出预填要的几列：认名字、落主键、顺手带出地区与全称/简称拼音。
-            "schools": dict_pinyin.with_school_pinyin(schools),
+            "schools": dict_pinyin.with_stored_school_pinyin(schools, label="schools"),
         }
 
     @staticmethod
     def _school_dict() -> list[dict[str, Any]]:
-        """学校字典：搬 dim_schools 的现成只读查询，按 200 一页取全。
+        """学校字典：一条单表查询取全，拼音直接取库里的四列。
 
-        不新写 SQL：走字典控制台的同一支 console_list（与学校字典页签同一个出口），
-        只把需要的几列搬成可序列化结构。出厂 347 行、超出单页上限时要接着翻页——
-        少一行就可能少认一所学校。
+        v23 起不再借分页取全（出厂 347 行、超过一页要翻页，少翻一次就少认一所学校），
+        也不现算拼音：service.school_dict() 一次读完，行上带的 initials / pinyin /
+        short_initials / short_pinyin 就是写库时算好的那四列。
         """
-        rows: list[dict[str, Any]] = []
-        while True:
-            page, total = engine_service.console_list(
-                "dim_schools", limit=SCHOOL_PAGE_LIMIT, offset=len(rows))
-            for item in page:
-                rows.append({
-                    "id": int(item.id),
-                    "name": str(item.name),
-                    "short_name": str(item.short_name),
-                    "code": str(item.code),
-                    "region_id": None if item.region_id is None else int(item.region_id),
-                })
-            if not page or len(rows) >= int(total):
-                return rows
+        return [
+            {
+                "id": int(item.id),
+                "name": str(item.name),
+                "short_name": str(item.short_name),
+                "code": str(item.code),
+                "region_id": None if item.region_id is None else int(item.region_id),
+                "initials": item.initials,
+                "pinyin": item.pinyin,
+                "short_initials": item.short_initials,
+                "short_pinyin": item.short_pinyin,
+            }
+            for item in engine_service.school_dict()
+        ]
 
     def metadata(self) -> Any:
         return compat_api.metadata()

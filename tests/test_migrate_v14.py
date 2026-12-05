@@ -17,7 +17,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.bank_engine import builder, migrate_v14
+from backend.bank_engine import builder, migrate_v14, migrate_v22
 from tests._bootstrap import SCHEMA  # noqa: E402
 
 
@@ -28,6 +28,9 @@ class MigrateV14Test(unittest.TestCase):
         builder.build_engine(db_path=self.db_path, schema=SCHEMA)
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
+        # 先把 v22 的县级行退掉、把 dim_regions 还原成只允许 level 0..2 的老结构：
+        # 真实的 v13 库没有 level=3，不先退这一步，v14 的重建会撞在新 CHECK 上。
+        migrate_v22.rollback(self.conn)
         migrate_v14.rollback(self.conn)
         self.addCleanup(self._cleanup)
         self._seed_dirty_rows()

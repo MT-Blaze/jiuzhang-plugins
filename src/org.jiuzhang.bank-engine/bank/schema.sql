@@ -102,28 +102,34 @@ CREATE TABLE dict_exam_orgs (
     -- [字段注释] 主体是具体学校时回挂学校外键，联盟 / 教育局等组织为空
     school_id  INTEGER REFERENCES dim_schools(id) ON DELETE RESTRICT
 );
--- [功能注释] 行政区划字典：按国标 GB/T 2260 存省、地两级行政区划，外加全国 / 东三省两个宏观叶子节点
+-- [功能注释] 行政区划字典：按国标 GB/T 2260 存省、地、县三级行政区划，外加全国 / 东三省两个宏观叶子节点
 CREATE TABLE dim_regions (
     id         INTEGER PRIMARY KEY,
-    -- [字段注释] 行政区划名称，只填核心地名（如“黑龙江”“哈尔滨”），不带省/市/自治区/地区后缀
+    -- [字段注释] 行政区划名称；省 / 地两级只留核心地名（如“黑龙江”“哈尔滨”），县级用原行政区划名（如“肇州县”）
     name       TEXT NOT NULL,
     -- [字段注释] 国标 GB/T 2260 行政区划代码，六位数字，全局唯一；宏观节点用 000000 / 000001
     code       TEXT NOT NULL UNIQUE,
-    -- [字段注释] 区划层级，0 表示全国 / 东三省等宏观叶子，1 表示省级，2 表示地级
-    level      INTEGER NOT NULL CHECK (level IN (0, 1, 2)),
-    -- [字段注释] 父级区划外键，省级与宏观节点为空，地级指向所属省级
+    -- [字段注释] 区划层级，0 表示全国 / 东三省等宏观叶子，1 表示省级，2 表示地级，3 表示县级
+    level      INTEGER NOT NULL CHECK (level IN (0, 1, 2, 3)),
+    -- [字段注释] 父级区划外键；省级与宏观节点为空，地级指向所属省级，县级指向地级（直辖市下辖区与省直管县级市指向省级）
     parent_id  INTEGER REFERENCES dim_regions(id) ON DELETE RESTRICT,
     -- [字段注释] 排序序号，同一父级内按行政顺序排列，数值越小越靠前
     sort_order INTEGER NOT NULL DEFAULT 0,
+    -- [字段注释] 名称的拼音首字母串（小写、无声调），建库 / 迁移时一次算好落库，运行时只读
+    initials   TEXT,
+    -- [字段注释] 名称的全拼串（小写、无声调），建库 / 迁移时一次算好落库，运行时只读
+    pinyin     TEXT,
     CHECK (
         (level IN (0, 1) AND parent_id IS NULL)
-        OR (level = 2 AND parent_id IS NOT NULL)
+        OR (level IN (2, 3) AND parent_id IS NOT NULL)
     )
 );
 
 CREATE UNIQUE INDEX ux_dim_regions_sibling_name
     ON dim_regions (COALESCE(parent_id, 0), name);
 CREATE INDEX ix_dim_regions_parent ON dim_regions (parent_id);
+-- v23：拼音落库后按前缀查（老师打字母找区划），普通索引足够。
+CREATE INDEX ix_dim_regions_pinyin ON dim_regions (pinyin);
 -- 学校字典：textbook_id 表示该校主用教材版本，与题目来源章节版本互通
 -- [功能注释] 学校字典：存学校全称、简称、地区及主用教材版本，供题目来源标注学校
 CREATE TABLE dim_schools (
@@ -139,6 +145,14 @@ CREATE TABLE dim_schools (
     -- [字段注释] 所属行政区划外键，指向 dim_regions，旧数据未匹配时可为空
     region_id   INTEGER REFERENCES dim_regions(id) ON DELETE RESTRICT,
     textbook_id INTEGER REFERENCES dim_textbooks(id) ON DELETE RESTRICT,
+    -- [字段注释] 学校全称的拼音首字母串（小写、无声调），建校 / 改名时算一次落库
+    initials        TEXT,
+    -- [字段注释] 学校全称的全拼串（小写、无声调），建校 / 改名时算一次落库
+    pinyin          TEXT,
+    -- [字段注释] 学校简称的拼音首字母串（小写、无声调），改简称时同步更新
+    short_initials  TEXT,
+    -- [字段注释] 学校简称的全拼串（小写、无声调），改简称时同步更新
+    short_pinyin    TEXT,
     UNIQUE (region, short_name)
 );
 -- [功能注释] 教材版本字典：只存纯净版本名（人教A版/统编版），严禁把册次拼进版本名
@@ -646,6 +660,8 @@ CREATE INDEX ix_dim_textbook_chapters_textbook
     ON dim_textbook_chapters (textbook_id);
 CREATE INDEX ix_dim_textbook_chapters_parent ON dim_textbook_chapters (parent_id);
 CREATE INDEX ix_dim_schools_short ON dim_schools (short_name);
+-- v23：学校拼音落库（前缀查询用），与区划同一套口径。
+CREATE INDEX ix_dim_schools_pinyin ON dim_schools (pinyin);
 CREATE INDEX ix_dim_schools_region ON dim_schools (region_id);
 CREATE INDEX ix_dim_schools_textbook ON dim_schools (textbook_id);
 CREATE INDEX ix_exams_lookup
@@ -812,6 +828,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 21;
+PRAGMA user_version = 23;
 
 COMMIT;

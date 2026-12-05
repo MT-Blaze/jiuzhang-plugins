@@ -45,6 +45,7 @@ from .models import (
     QuestionRecord,
     ReferenceHit,
     Region,
+    School,
     Textbook,
     TextbookTree,
     TextbookVersion,
@@ -254,6 +255,16 @@ def regions(
     """参考地区的模糊搜索字典：省 / 市两级行政区划。"""
     with session(db_path) as conn:
         return dao_dimensions.list_regions(conn, keyword=keyword, level=level)
+
+
+def school_dict(*, db_path: Path | None = None) -> tuple[School, ...]:
+    """学校字典（录题端预填用）：整份一把读完，拼音直接取库里的列。
+
+    与控制台的 console_list 分开：预填不需要分页，更不能漏行；v23 起
+    拼音是行上的列，这里只读不算。
+    """
+    with session(db_path) as conn:
+        return dao_dimensions.list_school_dict(conn)
 
 
 def create_question(document: Any, *, db_path: Path | None = None) -> CreatedQuestion:

@@ -9,7 +9,7 @@ import re
 import zipfile
 from typing import Any
 
-from . import boundaries, exam_zh, math_wrap, solutions
+from . import boundaries, exam_zh, math_wrap, notation, solutions
 from .answer_apply import apply_entry, match_choice_keys
 from .docx_extract import DocxExtract, extract_docx_document_full
 from jzo_plugin_sdk.content import dollar_number, question_parser, question_text, unit_norm
@@ -204,12 +204,14 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
               warnings: list[str] | None = None) -> dict[str, Any]:
     """按解析结果拼一道**契约口径**的题目文档。"""
     warnings = warnings if warnings is not None else []
-    stem = question_parser.normalize_latex(stem)
+    # 静态写法表（normalize_latex）之后紧跟记号标准（只读、不登记 unknown）：
+    # 整份文档的题干/选项/答案/解析都走这一处，保证同一文本只洗一遍。
+    stem = notation.clean(question_parser.normalize_latex(stem))
     stem = dollar_number.unwrap_bare_number_dollars(stem)[0]
     clean_options = [
         {"key": option["key"],
          "content": dollar_number.unwrap_bare_number_dollars(
-             question_parser.normalize_latex(option["content"]))[0]}
+             notation.clean(question_parser.normalize_latex(option["content"])))[0]}
         for option in options
     ]
     if clean_options:
@@ -245,11 +247,15 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     else:
         document["type"] = kind
         if answer_text:
-            document["answer"] = {"kind": "text", "content": answer_text, "final": answer_text}
+            # 答案不重跑 normalize_latex（旧链路也没有），只按记号标准洗一遍。
+            answer_clean = notation.clean(answer_text)
+            document["answer"] = {"kind": "text", "content": answer_clean,
+                                  "final": answer_clean}
     if solution:
         polished = question_text.clean_recognized_text(solution, "", "解析")
         warnings.extend(polished["warnings"])
-        document["solution"] = question_parser.normalize_latex(polished["text"])
+        document["solution"] = notation.clean(
+            question_parser.normalize_latex(polished["text"]))
     if question_no:
         document["source"] = {"question_no": question_no}
     # 裸数学保守包 $...$：只处理题干与选项，在单位归一之前补一次。

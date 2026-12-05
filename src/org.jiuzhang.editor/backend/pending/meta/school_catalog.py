@@ -8,11 +8,14 @@
 - **读**：只看 bank.provider.dictionaries() 的现成只读快照（不新写 SQL、
   不碰题库库文件），进程内缓存 30 秒，写完字典立刻失效；
 - **频次**：学校被选中的次数住录题端自己的 ``pending.db``（``school_pick_stats``），
-  只用来把常用的学校排到前面；它**不参与命中判定**，搜不到的学校仍然搜不到；
+  只用来排**同一档**内的次序；它**不参与命中判定**，搜不到的学校仍然搜不到；
+- **排序**：精确 / 前缀命中（0 档）永远压在其余命中（1 档）之上，档内才看频次、
+  命中分、短名、全拼与编号——常用的模糊命中绝不盖过冷门的精确命中；
 - **写**：简称回写走 bank.provider.upsert_school（code 与工作区 ID 同一个），
   真去动 dim_schools 的只有这一条既有写路径；
-- **匹配**：包含即命中，前缀优先；空格与「市 / 省 / 区 / 县」、序数「第」在比较时
-  一律抹平——「哈尔滨三中」要认得出「哈尔滨市第三中学校」；
+- **匹配**：包含即命中；精确 / 前缀（≥2 字）先成档，其余命中再按命中分排；
+  空格与「市 / 省 / 区 / 县」、序数「第」在比较时一律抹平——
+  「哈尔滨三中」要认得出「哈尔滨市第三中学校」；
 - **拼音**：查询是纯字母时，再比一遍引擎给的四个串——`initials` / `pinyin`（全称）
   与 `short_initials` / `short_pinyin`（简称）。「hsz」「hasanzhong」「ha」都要认得出
   「哈三中」，「daqingshiyan」要认得出「大庆实验中学」。拼音由题库引擎在字典载荷里算好
@@ -274,19 +277,41 @@ def _score(row: dict[str, Any], needle: str) -> int:
     return best
 
 
+def _match_tier(row: dict[str, Any], needle: str) -> int:
+    """命中档：0 = 精确 / 前缀（长度 ≥2），1 = 其余命中。
+
+    只看名字与四个拼音串：输入与其中任一个**完全相等**（大小写已由 ``_norm`` /
+    ``_letters`` 抹平），或输入是它的前缀且够两个字，就算 0 档。
+    单字前缀不升级：「哈」这种一字查询命中面太宽，抬进 0 档等于把整档都当精确，
+    仍旧留在 1 档，由命中分自己排前后。
+    """
+    for column in ("full_name", "short_name", "initials", "pinyin",
+                   "short_initials", "short_pinyin"):
+        if column in ("full_name", "short_name"):
+            value = _norm(row.get(column))
+        else:
+            value = _letters(row.get(column))
+        if not value:
+            continue
+        if value == needle or (len(needle) >= 2 and value.startswith(needle)):
+            return 0
+    return 1
+
+
 def rank(rows: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
     """按规范形检索并排序；空查询原样放行（工作区在前，引擎在后）。
 
-    排序第一关键字是**被选中的次数**（降序）：常用的大庆实验中学、哈三中
-    自动靠前；次数相同才回到原来的「命中分 → 短名 → 全拼 → 编号」规则。
-    频次只在命中集合内部换次序，绝不把搜不到的学校放进来。
+    排序第一关键字是**命中档**：精确 / 前缀命中压过子串与模糊命中；同一档里才看
+    **被选中的次数**（降序），次数相同再回到「命中分 → 短名 → 全拼 → 编号」。
+    频次只在命中集合内部、且只在同档内换次序：它既不扩大命中面，也不能把
+    一所模糊命中的常用学校抬到精确命中的学校前面。
     """
     needle = _norm(query)
     size = max(1, min(int(limit or 30), 100))
     if not needle:
         return rows[:size]
     counts = pick_counts()
-    scored: list[tuple[int, int, int, str, str, dict[str, Any]]] = []
+    scored: list[tuple[int, int, int, int, str, str, dict[str, Any]]] = []
     for row in rows:
         score = _score(row, needle)
         if not score:
@@ -296,12 +321,12 @@ def rank(rows: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, A
         # 再按简称的**全拼**定先后：「哈三中」与「哈四中」的首字母都是 hsz（撞车是
         # 数据本身的常态），hasanzhong < hasizhong 让三中排在四中前面——这不是猜，
         # 只是给同分候选一个稳定、可解释的先手，绝不用它筛掉任何一条命中。
-        scored.append((int(counts.get(ident, 0)), score,
+        scored.append((_match_tier(row, needle), int(counts.get(ident, 0)), score,
                        len(_norm(row.get("full_name"))),
                        _letters(row.get("short_pinyin")), ident, row))
-    scored.sort(key=lambda item: (-item[0], -item[1], item[2], item[3], item[4]))
+    scored.sort(key=lambda item: (item[0], -item[1], -item[2], item[3], item[4], item[5]))
     out: list[dict[str, Any]] = []
-    for picks, _score_value, _length, _spell, _ident, row in scored[:size]:
+    for _tier, picks, _score_value, _length, _spell, _ident, row in scored[:size]:
         item = dict(row)
         item["pick_count"] = picks
         out.append(item)

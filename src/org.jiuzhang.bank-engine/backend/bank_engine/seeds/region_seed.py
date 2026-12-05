@@ -1,15 +1,21 @@
-"""全国行政区划国标种子：34 个省级 + 334 个地级 + 2 个宏观节点，共 370 条。
+"""全国行政区划国标种子：34 个省级 + 334 个地级 + 2 个宏观节点 + 县级，共 3214 条。
 
-代码取自 GB/T 2260 行政区划代码；名称一般只保留核心地名（如“黑龙江”“哈尔滨”），
+代码取自 GB/T 2260 行政区划代码；前 370 行的名称只保留核心地名（如“黑龙江”“哈尔滨”），
 与 dim_schools.region 的文本口径一致，便于逐字匹配回填 region_id；
 省直管县级市保留规范全称（如“梅河口市”），匹配时按前缀兜底。
 省级 id 1-34，地级 id 35-367；省直管县级市按地级节点追加在末尾（id 368），
 不改动既有 id，避免存量库里学校的 region_id 整体错位。
 id 369「全国」、370「东三省」是 level=0 的宏观叶子节点，只供跨省/全国卷选地区，
 不再往下挂子级，原有省 / 市两级树原样保留。
+
+v22 起追加 level=3 的县级行政区划（市辖区 / 县 / 县级市 / 旗），id 从 371 起连续编号，
+数据来自同目录 region_county_seed.py 派生的县级快照；父级优先挂地级，直辖市下辖区与
+省直管县级市挂省级。省 / 市两级 370 行的 id、code、名称、顺序一个都没动。
 """
 
 from __future__ import annotations
+
+from .region_county_seed import build_county_rows
 
 # (省级名称, 省级国标代码, ((地级名称, 地级国标代码), ...))
 PROVINCE_TREE: tuple[tuple[str, str, tuple[tuple[str, str], ...]], ...] = (
@@ -284,4 +290,8 @@ def _build_rows() -> tuple[tuple[int, str, str, int, int | None, int], ...]:
     return tuple(rows)
 
 
-REGION_ROWS = _build_rows()
+# 省 / 市 / 宏观节点两级半的出厂基线（370 行，id 与 code 是历史契约，永不重排）。
+BASE_REGION_ROWS = _build_rows()
+# level=3 县级行：id 371 起连续，父级按代码现查。
+COUNTY_ROWS = build_county_rows(BASE_REGION_ROWS)
+REGION_ROWS = BASE_REGION_ROWS + COUNTY_ROWS

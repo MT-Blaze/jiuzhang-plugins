@@ -5,12 +5,14 @@
  *
  * 这里**没有**「学校 / 机构」二段控件：来源只有一档，也就不需要选中态与 aria-checked。
  * 2026-12-05 之前那份二段控件的样式（.ep-body-seg / .ep-body-opt*）整块删除。
+ * 同一天再瘦一圈：外置小标题「考试主体」与只读回显那一行「所在地区」都撤了
+ * （.ep-body-region / .ep-body-region-text 随之删除），这一块只剩两行输入框 + 两颗钮。
  */
 .ep-row-body {
   margin-top: 2px;
 }
 
-/* 主体那一格独占一行：三行（简称 / 全称 / 地区）要的是横向空间。 */
+/* 主体那一格独占一行：两行（简称 / 全称）要的是横向空间。 */
 .ep-row .ep-field.ep-field-body {
   flex: 1 1 100%;
   min-width: 0;
@@ -47,29 +49,6 @@
 .ep-body-line input {
   width: 100%;
   min-width: 0;
-}
-
-/* 所在地区：只读回显，按学校的 region_id 带出来（省由级联显示，这里给市）。 */
-.ep-body-region {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--ink);
-}
-
-.ep-body-region[hidden] {
-  display: none;
-}
-
-.ep-body-region-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 /* 学校候选：一行画全「全称 · 简称 · 地区」，已选中的打勾。

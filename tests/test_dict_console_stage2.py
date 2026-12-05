@@ -76,7 +76,8 @@ class ConsoleServiceTest(unittest.TestCase):
         self.assertEqual(total, 347)
         self.assertTrue(all(isinstance(item, School) for item in schools))
         regions, rtotal = service.console_list("dim_regions", limit=200, db_path=self.db_path)
-        self.assertEqual(rtotal, 370)
+        # v22：370 行省 / 地 / 宏观 + 2844 行县级行政区划。
+        self.assertEqual(rtotal, 3214)
         self.assertTrue(all(isinstance(item, Region) for item in regions))
 
     def test_keyword_search_filters(self) -> None:

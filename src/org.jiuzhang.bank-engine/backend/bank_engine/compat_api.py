@@ -15,6 +15,7 @@ from . import (
     compat_query,
     compat_stats,
     compat_store,
+    pinyin_store,
     regions,
 )
 
@@ -170,6 +171,9 @@ def upsert_school(school: dict[str, Any], region: str = "") -> dict[str, Any]:
         raise ValueError("学校记录缺少 id 或全称")
     region_text = str(region or school.get("region") or "").strip()[:64] or None
     region_id = regions.match_region_id(region_text) if region_text else None
+    # v23：拼音在建校这一刻算一次落库，读侧（预填字典 / meta）只取列不现算。
+    # 口径与列宽同写库一致：全称截 120、简称截 60，拼音算的就是真正存进去的那两个串。
+    spellings = pinyin_store.school_values(full_name[:120], short_name[:60])
     with compat_store._session() as conn:
         row = conn.execute(
             "SELECT id FROM dim_schools WHERE code = ?", (school_id,)
@@ -181,28 +185,35 @@ def upsert_school(school: dict[str, Any], region: str = "") -> dict[str, Any]:
             if clash is None:
                 conn.execute(
                     "INSERT INTO dim_schools "
-                    "(name, short_name, code, region, region_id) VALUES (?, ?, ?, ?, ?)",
+                    "(name, short_name, code, region, region_id, "
+                    "initials, pinyin, short_initials, short_pinyin) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         full_name[:120],
                         short_name[:60],
                         school_id,
                         region_text,
                         region_id,
+                        *spellings,
                     ),
                 )
             else:
                 conn.execute(
                     "UPDATE dim_schools SET short_name = ?, code = ?, "
-                    "region = COALESCE(?, region), region_id = COALESCE(?, region_id) "
+                    "region = COALESCE(?, region), region_id = COALESCE(?, region_id), "
+                    "initials = ?, pinyin = ?, short_initials = ?, short_pinyin = ? "
                     "WHERE id = ?",
-                    (short_name[:60], school_id, region_text, region_id, int(clash[0])),
+                    (short_name[:60], school_id, region_text, region_id,
+                     *spellings, int(clash[0])),
                 )
         else:
             conn.execute(
                 "UPDATE dim_schools SET name = ?, short_name = ?, "
-                "region = COALESCE(?, region), region_id = COALESCE(?, region_id) "
+                "region = COALESCE(?, region), region_id = COALESCE(?, region_id), "
+                "initials = ?, pinyin = ?, short_initials = ?, short_pinyin = ? "
                 "WHERE id = ?",
-                (full_name[:120], short_name[:60], region_text, region_id, int(row[0])),
+                (full_name[:120], short_name[:60], region_text, region_id,
+                 *spellings, int(row[0])),
             )
         conn.commit()
     return {"id": school_id, "region_id": region_id}

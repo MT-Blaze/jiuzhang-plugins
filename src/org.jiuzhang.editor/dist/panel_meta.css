@@ -148,23 +148,7 @@
   font-size: 11.5px;
 }
 
-/* 明细学校胶囊 */
-.ep-schools {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ep-schools[hidden] {
-  display: none;
-}
-
-.ep-school-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
+/* 学校胶囊（字典面板用）：容器样式已随「明细学校（多选）」整块下线（2026-12-05）。 */
 .ep-school {
   display: inline-flex;
   align-items: center;
@@ -201,12 +185,7 @@
   color: var(--danger);
 }
 
-/* 组合框：输入框下面挂一列候选（学校字典用）。 */
-.ep-combo {
-  position: relative;
-  min-width: 0;
-}
-
+/* 候选菜单（学校字典用）：旧的绝对定位组合框 .ep-combo 已无引用，随同下线。 */
 .ep-menu {
   position: absolute;
   top: calc(100% + 2px);
@@ -272,41 +251,8 @@
   white-space: nowrap;
 }
 
-/* 新学校确认：AI 补全的全称可见可改，确认后才建档。 */
-.ep-school-confirm {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border: 1px solid #c8922a;
-  border-radius: 8px;
-  background: #fffbf2;
-}
-
-.ep-school-confirm[hidden] {
-  display: none;
-}
-
-.ep-school-confirm-text {
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ink);
-}
-
-.ep-school-confirm-field {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  font-size: 11px;
-  color: var(--ink-soft);
-}
-
-.ep-school-confirm-actions {
-  display: flex;
-  gap: 6px;
-}
-
+/* 「新学校确认」那套 .ep-school-confirm* 已整块下线（2026-12-05：改成浮动表单，
+   样式在 panel_school_create.css），死样式删掉给月份后缀腾位置。 */
 .ep-error {
   margin: 0;
   padding: 5px 8px;
@@ -504,6 +450,41 @@
 .ep-row.ep-row-thirds > .ep-field > input {
   padding-left: 6px;
   padding-right: 6px;
+}
+
+/* ---------- 月份：值显示成「9月」，格子里只存数字（2026-12-05 用户拍板） ----------
+   「月」是纯显示后缀，不是值的一部分：输入框里永远只有老师敲的数字（落库仍是整数 9），
+   所以不能用 JS 把 "9月" 写进 value。空着时后缀整枚收走（:placeholder-shown），
+   空格子里只留「月份」这一个占位，不会串成「月份月」。 */
+#epMonthField {
+  position: relative;
+}
+
+#epMonthField > input {
+  /* 给右边那枚「月」让出位置：三等分格子窄，不能靠内边距慢慢挤。 */
+  padding-right: 20px;
+  /* 数字靠右收，才与右边那枚「月」贴成「9月」，而不是隔着一整格遥遥相望。 */
+  text-align: right;
+}
+
+/* 空着时占位「月份」照旧靠左，跟上一行三格同一根线。 */
+#epMonthField > input:placeholder-shown {
+  text-align: left;
+}
+
+#epMonthField > input:placeholder-shown + .ep-month-unit {
+  display: none;
+}
+
+.ep-month-unit {
+  position: absolute;
+  top: 50%;
+  right: 7px;
+  transform: translateY(-50%);
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--ink-soft);
+  pointer-events: none;
 }
 
 /* 必填星号：层级是 7 条字典行之一，空着不许保存。 */

@@ -14,13 +14,19 @@ from .models import (
     KnowledgePoint,
     Module,
     Region,
+    School,
     Textbook,
     TextbookVersion,
 )
 
 EXAM_POINT_COLUMNS = "id, name, code, sort_order, subject_id, chapter_id, description"
 POINT_COLUMNS = "id, name, code, sort_order, subject_id, parent_id"
-REGION_COLUMNS = "id, name, code, level, parent_id, sort_order"
+# v23：拼音两列跟着行一起读出来，读侧不再现算。
+REGION_COLUMNS = "id, name, code, level, parent_id, sort_order, initials, pinyin"
+SCHOOL_DICT_COLUMNS = (
+    "id, name, short_name, code, region_id, "
+    "initials, pinyin, short_initials, short_pinyin"
+)
 TEXTBOOK_COLUMNS = (
     "id, name, code, sort_order, publisher, subject_id, grade_id, version_id, volume_name"
 )
@@ -394,8 +400,41 @@ def list_regions(
             level=int(row["level"]),
             parent_id=None if row["parent_id"] is None else int(row["parent_id"]),
             sort_order=int(row["sort_order"]),
+            initials=None if row["initials"] is None else str(row["initials"]),
+            pinyin=None if row["pinyin"] is None else str(row["pinyin"]),
         )
         for row in conn.execute(sql, params)
+    )
+
+
+def list_school_dict(conn: sqlite3.Connection) -> tuple[School, ...]:
+    """学校字典（录题端预填用）：单表一把读完，拼音直接取库里的列。
+
+    与字典控制台的 list_rows 刻意分开：控制台要分页、要按全局设置过滤，
+    预填要的是「一所不漏 + 带拼音」，整份缓存着读，不分页。出厂 347 行，
+    单表顺序读一次就够，少一次翻页循环也就少一次漏学校的可能。
+    """
+    return tuple(
+        School(
+            id=int(row["id"]),
+            name=str(row["name"]),
+            short_name=str(row["short_name"]),
+            code=str(row["code"]),
+            region=None,
+            region_id=None if row["region_id"] is None else int(row["region_id"]),
+            textbook_id=None,
+            initials=None if row["initials"] is None else str(row["initials"]),
+            pinyin=None if row["pinyin"] is None else str(row["pinyin"]),
+            short_initials=(
+                None if row["short_initials"] is None else str(row["short_initials"])
+            ),
+            short_pinyin=(
+                None if row["short_pinyin"] is None else str(row["short_pinyin"])
+            ),
+        )
+        for row in conn.execute(
+            "SELECT " + SCHOOL_DICT_COLUMNS + " FROM dim_schools ORDER BY id"
+        )
     )
 
 

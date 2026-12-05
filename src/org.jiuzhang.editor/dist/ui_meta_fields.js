@@ -33,6 +33,10 @@
     var uniqueNames = MetaCombo ? MetaCombo.uniqueNames : function () { return []; };
     var combos = {};
     var cascade = null;
+    // 最近一次**本机发出去**的地区主键（连批次一起记）：回执只是慢半拍的旧账，
+    // 它带着的若正是本机刚发的那一条，就不要再推回级联——否则老师连着选
+    // 省 → 市 → 县区时，省那一版的回执会把刚选好的市 / 县区当场抹掉。
+    var sentRegion = { batch: "", id: null };
     // 考试主体只有一个来源：一所学校。机构（dict_exam_orgs）2026-12-05 整块下线，
     // 这里**不再有 bodyMode 这类两处维护的状态**——那正是「点机构闪一下又跳回学校」的根：
     // 一次点击改了 state，下一次回执重绘 syncBodyFromMeta 又把来源重置回 school。
@@ -47,8 +51,11 @@
 
     function valueOf(name) {
       if (name === "body") return combos.body ? combos.body.getValue() : "";
-      // 参考地区对外只有一个值：选了市就是市（更细），只选到省就是省。
       if (name === "region") {
+        // 地区这一格对外只有一个值：三级里最深的那一级。选到县区时由级联拼成
+        // 「省 + 县」（黑龙江肇州），与 upsert_school 的 region 反查口径一致；
+        // 级联没建起来（脚本缺一支）时退回省 / 市两根输入框的老读法。
+        if (cascade) return cascade.regionText();
         var city = combos.region_city ? combos.region_city.getValue() : "";
         if (city) return city;
         return combos.region ? combos.region.getValue() : "";
@@ -248,8 +255,13 @@
       setValue("semester", meta.semester);
       setValue("exam_level", text(meta.exam_level) || dictName("exam_levels", meta.exam_level_id), meta.exam_level_id);
       setValue("exam_type", normalizeExamType(text(meta.exam_type) || dictName("exam_types", meta.exam_type_id)), meta.exam_type_id);
-      // 地区：先认省，再认市；老草稿里可能只有「哈尔滨」这种市级名字。
-      cascade && cascade.setByName(text(meta.region) || dictName("regions", meta.region_id));
+      // 地区：先认省，再认市，再认县区；老草稿里可能只有「哈尔滨」这种市级名字。
+      // 回执若是本机刚发出去的那一版（主键对得上），级联里已经是它，不再回推。
+      var incoming = Number(meta.region_id) || null;
+      var mine = sentRegion.batch === text(panel.batchId) ? sentRegion.id : null;
+      if (cascade && !(incoming && mine && incoming === mine)) {
+        cascade.setByName(text(meta.region) || dictName("regions", meta.region_id));
+      }
       syncBodyFromMeta(meta);
     }
     function syncBodyFromMeta(meta) {
@@ -335,10 +347,12 @@
         emptyText: "字典里没有这个省",
         onAccept: function () { if (cascade) cascade.onProvinceAccept(); }
       });
+      // 第二格选中后要重排第三格（区县）：省有地级市时第三格才开。
       makeCombo("region_city", cityInput, {
         strict: true,
         allowFreeText: false,
-        emptyText: "这个省下面没有可选城市"
+        emptyText: "这个省下面没有可选城市",
+        onAccept: function () { if (cascade) cascade.onCityAccept(); }
       });
       if (MetaRegion) {
         cascade = MetaRegion.create({
@@ -400,7 +414,9 @@
 
     /** 提交体里的字典主键；没选中字典行就是空串，后端据此回退到名字。 */
     function metaIds() {
-      var regionId = idOf("region_city") || idOf("region");
+      // 地区主键同样取最深一级：区县 → 市 → 省。
+      var regionId = cascade ? cascade.getId() : (idOf("region_city") || idOf("region"));
+      sentRegion = { batch: text(panel.batchId), id: regionId || null };
       return {
         region_id: regionId || "",
         exam_level_id: idOf("exam_level") || "",
