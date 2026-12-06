@@ -20,7 +20,7 @@ import sqlite3
 
 from .pinyin import pinyin_pair
 
-# 两张表的拼音列：顺序与 SQL 的 SET / INSERT 列表一一对应，别改顺序。
+# 三张表的拼音列：顺序与 SQL 的 SET / INSERT 列表一一对应，别改顺序。
 REGION_COLUMNS: tuple[str, ...] = ("initials", "pinyin")
 SCHOOL_COLUMNS: tuple[str, ...] = (
     "initials",
