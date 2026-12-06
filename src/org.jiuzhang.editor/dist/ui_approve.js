@@ -143,6 +143,8 @@
     }
     return hostCall("pending.duplicate", { pending_id: pendingId }).then(function (report) {
       if (!stillCurrent(pendingId)) return null;
+      // 池子里那一份完整文档随报告一起回来（incoming）：入库要拿它当底合并，见 poolDoc。
+      rememberPoolDoc(pendingId, report && report.incoming);
       if (!report || !report.hit) {
         clearDupWarning();
         return null;
@@ -255,10 +257,39 @@
   // ---------- 单题两钮：保存 / 单题删除 ----------
   // 2026-12-04 用户拍板：这两颗从底部动作带搬进题目面板最底下；【存为待审】整颗撤除
   // （待审是新题的默认状态，不需要一颗钮去确认它）。onStash 留着——静默暂存还在用它。
-  /** 当前题 → 契约里的题目文档（源码解析 + 表单元数据），顺带把该说的话说了。 */
-  function documentFor(item, meta, creating) {
+  /**
+   * 池子里那一份旧文档：入库与存为待审都以它为底。
+   *
+   * 辅助栏只拿到选区的稀疏快照（题号、配图、扩展、原卷两格），tags / meta /
+   * taxonomy.knowledge_names / source.school_id 这些只在池子里。不先把它读回来当底，
+   * 入库那一刻等于拿白名单重建整份文档，字段就跟着没了。
+   * 这一份随查重报告一起回来（`pending.duplicate` 的 `incoming` 就是池内文档），
+   * 不额外多跑一趟网络；查重没跑过或失败时回 null，退回选区快照当底。
+   */
+  var poolDoc = { pendingId: "", doc: null };
+
+  function rememberPoolDoc(pendingId, doc) {
+    var id = String(pendingId || "");
+    if (!id) return;
+    poolDoc.pendingId = id;
+    poolDoc.doc = doc && typeof doc === "object" && !Array.isArray(doc) ? doc : null;
+  }
+
+  function poolBaseFor(item) {
+    var pendingId = item && item.pendingId ? String(item.pendingId) : "";
+    if (pendingId && poolDoc.doc && poolDoc.pendingId === pendingId) return poolDoc.doc;
+    return null;
+  }
+
+  /** 当前题 → 契约里的题目文档（在旧文档上覆盖源码解析 + 表单元数据），顺带把该说的话说了。 */
+  function documentFor(item, meta, creating, base) {
     var parsed = parseExamSource(item.source);
-    var doc = questionFromParsed(item, parsed, meta || {});
+    // 重建的那一半也得拿旧文档当素材：配图、扩展、原卷两格都从底里取，
+    // 否则 extensions 是对象子树，会整棵被「当前题没带扩展」的空重建覆盖掉。
+    var material = base ? Object.assign({}, item, { question: base }) : item;
+    var doc = global.JzoEditorDocMerge.mergeDoc(
+      base || item.question, questionFromParsed(material, parsed, meta || {}));
+    global.JzoEditorDocMerge.alignLevelAlias(doc);
     return {
       doc: doc,
       parsed: parsed,
@@ -281,7 +312,8 @@
     batchNote("正在存入主库…", "running");
     var payload = { pending_id: item.pendingId, engine: true };
     // 引擎分支收的是契约文档：学科缺省数学，年级/知识点都在 taxonomy 里。
-    if (entry) payload.question = documentFor(item, entry, true).doc;
+    // 底是池子里那一份旧文档，只覆盖受管字段——入库不再是一门「白名单重建」。
+    if (entry) payload.question = documentFor(item, entry, true, poolBaseFor(item)).doc;
     return hostCall("pending.approve", payload).then(function (result) {
       panel.saving = false;
       approveBusy(false);
@@ -390,7 +422,7 @@
     var entry = readForm();
     panel.currentEntry = entry;
     panel.meta[item.key] = entry;
-    var built = documentFor(item, entry);
+    var built = documentFor(item, entry, false, poolBaseFor(item));
     if (built.problems.length) {
       panelSay("这一题还存不进去：" + built.problems.slice(0, 3).join("；"), "warn", "invalid");
       return;

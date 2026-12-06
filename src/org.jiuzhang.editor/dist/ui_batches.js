@@ -615,61 +615,11 @@
   }
 
   // 自动暂存只该覆盖「元数据/题面」：以池子里的旧文档为底，逐字保留
-  // questionFromParsed 不认识、但底座照收的字段（tags / quality / level / ...）。
-  // 直接拿它的返回值当整份文档，等于用白名单重建，字段会静默消失。
-  var STASH_OWNED_KEYS = ["schema_version", "type", "stem", "stem_key", "prompt",
-    "ordinal", "options", "answer", "solution", "difficulty", "grade",
-    "taxonomy", "source", "images", "extensions"];
-  var STASH_TAXONOMY_KEYS = ["textbook", "chapter", "section", "knowledge_point_ids"];
-  var STASH_SOURCE_KEYS = ["paper_title", "question_no", "exam_type", "year"];
-
-  function cloneDoc(value) {
-    return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
-  }
-
-  function hasDocKey(object, key) {
-    return Boolean(object) && Object.prototype.hasOwnProperty.call(object, key);
-  }
-
-  /** 只让 rebuilt 里列出的子键覆盖 base；其余子键（knowledge_names / school_id …）原样留着。 */
-  function overlayDocPart(base, rebuilt, ownedKeys) {
-    var out = base && typeof base === "object" && !Array.isArray(base) ? cloneDoc(base) : {};
-    ownedKeys.forEach(function (key) {
-      if (hasDocKey(rebuilt, key)) out[key] = cloneDoc(rebuilt[key]);
-      else delete out[key];
-    });
-    return out;
-  }
-
-  /** 在现有文档上覆盖元数据，而不是用元数据重建文档：非元数据字段逐字保留。 */
+  // questionFromParsed 不认识、但底座照收的字段（tags / meta / level / ...）。
+  // 合并口径住在 core_doc_merge.js：主保存链（core_save）、单题入库（ui_approve）
+  // 与本模块用的是同一份实现，三处各写一份早晚有一处先长出毛病。
   function mergeStashDoc(base, rebuilt) {
-    var doc = base && typeof base === "object" && !Array.isArray(base) ? cloneDoc(base) : {};
-    if (!rebuilt || typeof rebuilt !== "object") return doc;
-    STASH_OWNED_KEYS.forEach(function (key) {
-      if (key === "taxonomy") {
-        // 受管子键（教材/章/节/知识点 ID）按本次输入增删；knowledge_names 等非受管
-        // 子键原样留着，别让一次自动暂存把胶囊的中文名抹掉。
-        var taxonomy = overlayDocPart(base.taxonomy, rebuilt.taxonomy, STASH_TAXONOMY_KEYS);
-        if (Object.keys(taxonomy).length) doc.taxonomy = taxonomy;
-        else delete doc.taxonomy;
-        return;
-      }
-      if (key === "source") {
-        // 受管子键（卷名/题号/类型/年份）清空时真删；school_id / exam_level 等
-        // 非受管键仍逐字保留。
-        var source = overlayDocPart(base.source, rebuilt.source, STASH_SOURCE_KEYS);
-        if (Object.keys(source).length) doc.source = source;
-        else delete doc.source;
-        return;
-      }
-      if (hasDocKey(rebuilt, key)) doc[key] = cloneDoc(rebuilt[key]);
-      else delete doc[key];
-    });
-    // 将来 questionFromParsed 长出新的顶层字段：照样覆盖，不因白名单没列而丢。
-    Object.keys(rebuilt).forEach(function (key) {
-      if (STASH_OWNED_KEYS.indexOf(key) < 0) doc[key] = cloneDoc(rebuilt[key]);
-    });
-    return doc;
+    return global.JzoEditorDocMerge.mergeDoc(base, rebuilt);
   }
 
   /**

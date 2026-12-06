@@ -328,7 +328,12 @@
 
   function saveItem(item, meta, mode) {
     var parsed = parseExamSource(item.source);
-    var doc = questionFromParsed(item, parsed, meta || {});
+    // 以现有文档为底合并：questionFromParsed 只认题面与表单能改的那几个键，
+    // 直接拿它当整份文档，就是把 tags / meta / taxonomy.knowledge_names /
+    // source.school_id 这些非受管字段静默抹掉。新建题目没有底，行为与纯重建一致。
+    var doc = global.JzoEditorDocMerge.mergeDoc(item.question, questionFromParsed(item, parsed, meta || {}));
+    // 难度别名对齐：并进来的旧 level 不跟着本次难度变，契约会判「与 difficulty 不一致」。
+    global.JzoEditorDocMerge.alignLevelAlias(doc);
     var updating = mode !== "variant" && item.savedId && item.status === "stored";
     var problems = validateForSave(doc, parsed, meta || {}, { creating: !updating });
     if (problems.length) {
