@@ -197,6 +197,42 @@ def school_hit(flat: str, schools: Any) -> tuple[dict[str, Any], str, str] | Non
     return best[2], best[3], best[4]
 
 
+# 校名的俗写：城市名 + 特征词（「大庆铁人」就是大庆铁人中学，文件名把「中学」省了）。
+# 全称 / 简称 / 缩略子序列三种认法都在上面；这一种要城市名做前缀，得连区划字典一起看，
+# 所以调用方要把 regions 一并传进来（别的认法不需要）。
+_ALIAS_TAILS = ("高级中学", "实验中学", "中学校", "中学", "附中", "小学", "学校", "高中", "中")
+
+
+def school_alias_hit(flat: str, schools: Any,
+                     regions: Any) -> tuple[dict[str, Any], str, str] | None:
+    """城市名 + 特征词 → dim_schools 的一行：「大庆铁人」→ 大庆铁人中学。
+
+    三条判据缺一不可：特征词（校名去掉「中学 / 高中 / 中」这类尾巴）≥2 字、城市名是
+    这所学校自己的市级区划（dim_schools.region_id 那一行）、拼出来的整段原样出现在
+    文件名里；特征词自己已经带城市名的（「大庆实验」「哈三中」）不再拼，免得拼出怪串。
+    认不出回 None，绝不按相近字猜。
+    """
+    if not flat:
+        return None
+    cities = {str(row.get("id")): str(row.get("name") or "")
+              for row in (regions or [])
+              if isinstance(row, dict) and int(row.get("level") or 0) == 2}
+    best: tuple[dict[str, Any], str, str] | None = None
+    for row in schools or []:
+        if not isinstance(row, dict):
+            continue
+        area = cities.get(str(row.get("region_id") or ""), "")
+        for column in ("short_name", "name"):
+            name = str(row.get(column) or "").strip()
+            core = next((name[: -len(tail)] for tail in _ALIAS_TAILS
+                         if name.endswith(tail) and len(name) >= len(tail) + 2), "")
+            form = area + core
+            if (len(area) >= 2 and len(core) >= 2 and not core.startswith(area)
+                    and form in flat and (best is None or len(form) > len(best[1]))):
+                best = (row, form, column)
+    return best
+
+
 def school_region(school: Any, regions: Any) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """学校 → (市级区划行, 省级父级行)：参考地区取学校所在地，省级联动到父级。"""
     rows = [row for row in (regions or []) if isinstance(row, dict)]
@@ -452,6 +488,7 @@ __all__ = [
     "region_hit",
     "is_subsequence",
     "region_forms",
+    "school_alias_hit",
     "school_hit",
     "school_name_canonical",
     "school_name_forms",

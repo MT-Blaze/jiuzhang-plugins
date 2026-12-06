@@ -15,6 +15,14 @@ from . import solutions
 
 __all__ = ["apply_entry", "match_choice_keys"]
 
+_CHOICE_TYPES = ("single_choice", "multiple_choice")
+_TYPE_LABELS = {"solution": "解答题", "proof": "证明题", "fill_blank": "填空题"}
+
+
+def _type_label(document: dict[str, Any]) -> str:
+    kind = str(document.get("type") or "")
+    return _TYPE_LABELS.get(kind, kind or "未知题型")
+
 
 def match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[str]:
     """把答案文字对上选项字母：对不上就返回空（**绝不猜**）。"""
@@ -60,8 +68,9 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
                 warnings: list[str]) -> None:
     """把答案区的一条记录原地补进题目文档：**只填空**，已有内容一律不覆盖。
 
-    有选项按选项字母回填，≥2 个字母判多选；缺选项但速查表标明选择题时只记答案、
-    不改题型也不造选项；填空题写 text 答案；解答题不写答案。解析只在题目原本
+    有选项按选项字母回填，≥2 个字母判多选；缺选项时只有选择题记 choice 答案、
+    不改题型也不造选项，解答/填空/证明题则答案留空只给警示（硬落 choice 会被
+    契约整题拒收）；填空题写 text 答案；解答题不写答案。解析只在题目原本
     没有解析时补，清洗走与单题识别同一套 ``clean_recognized_text``。
     """
     label = "第 %d 题" % entry.no
@@ -91,6 +100,18 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         old_keys = _existing_keys(existing)
         if not keys:
             warnings.append("%s：答案区「%s」不像选项字母，留空" % (label, incoming))
+        elif str(document.get("type") or "") not in _CHOICE_TYPES:
+            # 缺选项的解答/填空/证明题落 choice 答案会被契约整题拒收
+            # （解答/证明只收 text/expression/proof），题干也跟着丢。这里只警示、
+            # 答案留空，题干原样保留，等选项补齐或人工改题型后再回填。
+            if old_keys or _existing_final(existing):
+                warnings.append("%s：答案区「%s」是选项字母，但本题是%s且没有选项，"
+                                "保留已有答案，未按选项回填"
+                                % (label, "".join(keys), _type_label(document)))
+            else:
+                warnings.append("%s：答案区「%s」是选项字母，但本题是%s且没有选项，"
+                                "答案留空；补上选项后才会按选择答案回填"
+                                % (label, "".join(keys), _type_label(document)))
         elif old_keys or _existing_final(existing):
             warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
                             % (label, "".join(keys), _existing_final(existing)))

@@ -6,12 +6,17 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ...ai.recognition import type_guard
 from ...pending import assets
 
+logger = logging.getLogger(__name__)
+
 _URI_PREFIXES = ("/static/pending/", "/static/uploads/")
+# 失败详情只抄契约字段错误的前几条：够定位，又不把整段校验输出灌进批次账。
+_MAX_DETAIL_ERRORS = 3
 
 
 def first_image_uri(item: dict[str, Any]) -> str:
@@ -105,9 +110,29 @@ def merge_local(incoming: dict[str, Any], local: dict[str, Any]) -> dict[str, An
     return incoming
 
 
+def _failure_text(error: BaseException) -> str:
+    """异常转一句人话成因：契约拒收抄前几条字段错误，其余只留类型与文本。
+
+    不带堆栈：堆栈里的路径与噪声对老师没用，还会把批次失败账撑爆。
+    """
+    errors = getattr(error, "errors", None)
+    if isinstance(errors, (list, tuple)) and errors:
+        kept = "；".join(str(item)[:200] for item in errors[:_MAX_DETAIL_ERRORS])
+        extra = len(errors) - _MAX_DETAIL_ERRORS
+        if extra > 0:
+            kept += "（另有 %d 条）" % extra
+        return "%s: %s" % (type(error).__name__, kept)
+    text = str(error).strip() or "无异常文本"
+    return "%s: %s" % (type(error).__name__, text[:200])
+
+
 def save_back(item: dict[str, Any], document: dict[str, Any], batch_id: str,
-              origin: str) -> bool:
-    """单题回填；失败只丢这一道，不拖垮整批。"""
+              origin: str, failure: list[str] | None = None) -> bool:
+    """单题回填；失败只丢这一道，不拖垮整批。
+
+    failure 传一个空列表时，失败会把成因（契约字段错误前几条）追加进去，
+    调用方据此写进 route 失败清单的 detail；不传就仍是纯布尔判断。
+    """
     from ...pending import service
 
     try:
@@ -118,7 +143,11 @@ def save_back(item: dict[str, Any], document: dict[str, Any], batch_id: str,
             origin=origin,
         )
         return True
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001 - 单题失败只丢这一道，不拖垮整批
+        detail = _failure_text(exc)
+        logger.warning("识别结果回填失败（批次 %s）：%s", batch_id, detail)
+        if failure is not None:
+            failure.append(detail)
         return False
 
 

@@ -350,7 +350,7 @@ def strip_names(meta: Any) -> dict[str, Any]:
                 "exam_org_name"):
         record = records.get(key) if isinstance(records.get(key), dict) else None
         source = str((record or {}).get("source") or "")
-        if source in ("filename", "filename-guess", "file-time"):
+        if source in ("filename", "filename-guess", "file-time", "school"):
             data.pop(key, None)
     # 展示用的学校明细是回执临时查出来的，不落库。
     data.pop("schools", None)

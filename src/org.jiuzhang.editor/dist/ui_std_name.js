@@ -24,6 +24,9 @@
     var panelMetaMonthEl = dom.panelMetaMonthEl;
     var panelMetaMockRoundEl = dom.panelMetaMockRoundEl;
     var metaSyncTimer = 0;
+    // 面板里现在摆着的是哪一批的 meta（2026-12-06 现场事故的守卫）：切批途中、这一批
+    // 还没加载完时，任何自动同步都不许发——上一批排队的同步曾经把 B-001 的地区写进 B-002。
+    var metaBatchId = "";
     var metaRules = null;
     var panelMetaFillNoteEl = dom.panelMetaFillNoteEl;
     // 降级补全的短轮询：字典慢过 100ms 预算时，后台补写可能比这一帧晚到。
@@ -357,6 +360,10 @@
       fields.clearError();
       flagExamLevel(false);
       if (!panel.batchId) return Promise.resolve(null);
+      // 切批 / 这一批的 meta 还没加载好：一个字节都不发（见 metaBatchId 的注释）。
+      if (panel.metaLoading || text(metaBatchId) !== text(panel.batchId)) {
+        return Promise.resolve(null);
+      }
       window.clearTimeout(metaSyncTimer);
       return sendMeta(metaPayload(examLevel));
     }
@@ -367,6 +374,10 @@
      */
     function applyNameSync() {
       if (!panel.batchId) return Promise.resolve(null);
+      // 同 applyMetaSync：meta 还没属于这一批时，改名也只会把上一批的整份字段带过去。
+      if (panel.metaLoading || text(metaBatchId) !== text(panel.batchId)) {
+        return Promise.resolve(null);
+      }
       window.clearTimeout(metaSyncTimer);
       return sendMeta(metaPayload(examLevelOf())).then(function (result) {
         // 批次列表那一行一直读卡片上的 source_name：名字落了库就让它立刻重画。
@@ -583,6 +594,12 @@
     function loadBatchMeta(batchId, options) {
       var silent = Boolean(options && options.silent);
       var id = text(batchId);
+      if (id !== text(panel.batchId)) {
+        // 切批：上一批排队的自动同步当场作废，并标明「这一批的 meta 还没到手」。
+        window.clearTimeout(metaSyncTimer);
+        metaSyncTimer = 0;
+        metaBatchId = "";
+      }
       // 同一批回执 + 光标在这一屏里：绝不整段 hidden（焦点当场丢，就是「闪」的根）。
       var typing = id === text(panel.schoolBatchId) && focusInsideMeta();
       panel.batchId = id;
@@ -590,6 +607,7 @@
         panel.batchCard = null;
         panel.batchMeta = {};
         panel.schools = [];
+        metaBatchId = "";
         setMetaLoading(false);
         stopFillPoll();
         renderBatchMeta();
@@ -608,6 +626,8 @@
         if (text(panel.batchId) !== id) return null;
         panel.batchCard = card;
         panel.batchMeta = (card.meta && typeof card.meta === "object") ? card.meta : {};
+        // 从这一刻起，面板上的值与自动同步都只属于这一批。
+        metaBatchId = id;
         if (!typing && !silent) setMetaLoading(false);
         // 一次画好：值、字典 ID、卷名全来自 meta_json，不再现场解析。
         renderBatchMeta();

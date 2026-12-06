@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import os
 import sqlite3
-import threading
 from typing import Any, Callable
 
 from jzo_plugin_sdk import BackendUnavailable
@@ -39,15 +38,12 @@ from .compare import (
     LEVEL_LABELS_TEXT,
     MAX_COMPARE,
     _bank_entry,
-    _bank_image_hashes,
     _better,
     _candidate_entry,
-    _fingerprint,
     _pair_confidence,
-    _text_key,
-    _upload_asset_path,
     answers_agree,
 )
+from .fingerprintcache import keys_for_row, reset_fingerprints, row_stamp  # noqa: F401
 from .groups import _pool_entry, group_duplicates
 
 # 一批读多少行：500 是「一次库读 + 归一 + 比较」在老师机器上不卡手感的量级。
@@ -57,8 +53,6 @@ MAX_BATCH_SIZE = 5000
 BATCH_SIZE_ENV = "JZO_DEDUPE_BATCH"
 # 单次扫描最多翻多少页：防「分页读永远读不完」把后台线程钉死。
 MAX_PAGES = 200000
-# 指纹缓存上限：超过就整库丢掉重来——宁可重算一轮，也不许无界长胖。
-MAX_CACHE_ENTRIES = 200000
 # 候选上限：一批最多回投这么多条（按题号 + 档位成序截断），truncated 如实报截了多少。
 MAX_CANDIDATES = 200
 # 主库插件没实现分页读时的退化路径标记（client.py 的原话，见 BackendUnavailable）。
@@ -174,7 +168,7 @@ def _page_row(document: Any) -> dict[str, Any]:
         "answer": _answer_text(doc.get("answer"), doc.get("type")),
         "solution": str(doc.get("solution") or ""),
         "difficulty": str(doc.get("difficulty") or ""),
-        "stamp": _row_stamp(doc),
+        "stamp": row_stamp(doc),
     }
 
 
@@ -186,70 +180,6 @@ def _answer_text(answer: Any, question_type: Any) -> str:
             return ",".join(keys)
         return str(answer.get("content") or answer.get("final") or "")
     return str(answer or "")
-
-
-def _row_stamp(document: dict[str, Any]) -> str:
-    """增量指纹的版本号：updated_at ＋ revision ＋ 每张配图的 (size, mtime)。
-
-    只读文件元数据、不读字节——图被原地换掉（题面没改）也照样能发现。
-    """
-    meta = document.get("meta") if isinstance(document.get("meta"), dict) else {}
-    parts = [str(meta.get("updated_at") or ""), str(meta.get("revision") or "")]
-    for uri in _image_uris(document.get("images")):
-        parts.append(_file_stamp(uri))
-    return "|".join(parts)
-
-
-def _image_uris(images: Any) -> list[str]:
-    if not isinstance(images, list):
-        return []
-    uris: list[str] = []
-    for image in images:
-        uri = str(image.get("uri") or "") if isinstance(image, dict) else str(image or "")
-        if uri:
-            uris.append(uri)
-    return uris
-
-
-def _file_stamp(uri: str) -> str:
-    path = _upload_asset_path(uri)
-    if path is None:
-        return "bad:" + uri
-    try:
-        stat = path.stat()
-    except OSError:
-        return "missing"
-    return str(stat.st_size) + ":" + str(stat.st_mtime_ns)
-
-
-# ---------------------------------------------------------------- 增量指纹缓存
-
-
-_fp_lock = threading.Lock()
-_fp_cache: dict[str, dict[str, dict[str, Any]]] = {}
-
-
-def reset_fingerprints(provider_id: Any = None) -> None:
-    """丢指纹缓存（测试与「题库换了」时用）：只丢指定题库，不传就全丢。"""
-    with _fp_lock:
-        if provider_id:
-            _fp_cache.pop(str(provider_id), None)
-            return
-        _fp_cache.clear()
-
-
-def _cache_get(provider_id: str, question_id: str) -> dict[str, Any] | None:
-    with _fp_lock:
-        bucket = _fp_cache.get(provider_id)
-        return bucket.get(question_id) if bucket else None
-
-
-def _cache_put(provider_id: str, question_id: str, entry: dict[str, Any]) -> None:
-    with _fp_lock:
-        bucket = _fp_cache.setdefault(provider_id, {})
-        if len(bucket) > MAX_CACHE_ENTRIES:
-            bucket.clear()
-        bucket[question_id] = entry
 
 
 def _int_or(value: Any, fallback: int) -> int:
@@ -379,7 +309,7 @@ def scan_batch(pool_rows: list[Any], provider_id: str, *,
                 skip_until = ""
             processed += 1
             page_last_id = row_id
-            _text_key_of, fingerprint = _row_keys(provider, row, pool_keys, stats)
+            _text_key_of, fingerprint = keys_for_row(provider, row, pool_keys, stats)
             if fingerprint:
                 main_hits.setdefault(fingerprint, set()).add(row_id)
             if not pending or compared >= MAX_COMPARE:
@@ -444,39 +374,6 @@ def _seed_candidate(item: Any, main_hits: dict[str, set[str]],
         bank_best[item_id] = dict(item)
     else:
         peer_best[item_id] = dict(item)
-
-
-def _row_keys(provider: str, row: dict[str, Any], pool_keys: set[Any],
-              stats: dict[str, int]) -> tuple[Any, str]:
-    """一行主库题的（文字键, 指纹）；指纹为空串表示「文字键不命中池内题，图不用算」。
-
-    增量口径：stamp 没变就整行跳过归一，命中缓存；stamp 变了才重算文字键，
-    图哈希也只在文字键命中池内题时才算。
-    """
-    row_id = str(row.get("id") or "")
-    stamp = str(row.get("stamp") or "")
-    entry = _cache_get(provider, row_id) if stamp else None
-    if entry is not None and entry.get("stamp") == stamp:
-        stats["text_reused"] += 1
-        text_key = entry.get("text_key")
-    else:
-        text_key = _text_key(row["type"], row["stem"], row["options"])
-        stats["text_recomputed"] += 1
-        entry = None
-        if stamp:
-            entry = {"stamp": stamp, "text_key": text_key, "fingerprint": ""}
-            _cache_put(provider, row_id, entry)
-    if text_key not in pool_keys:
-        return text_key, ""
-    fingerprint = str((entry or {}).get("fingerprint") or "")
-    if fingerprint:
-        stats["fp_reused"] += 1
-        return text_key, fingerprint
-    fingerprint = _fingerprint(text_key, _bank_image_hashes(row["extensions"]))
-    stats["fp_recomputed"] += 1
-    if entry is not None:
-        entry["fingerprint"] = fingerprint
-    return text_key, fingerprint
 
 
 def _certain_ids(batch_groups: list[dict[str, Any]], batch_drops: set[str],

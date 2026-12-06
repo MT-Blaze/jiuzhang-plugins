@@ -10,7 +10,8 @@
 ① 学年区间 → **考试实际发生的自然年**（下学期跨年取结束年）；
 ② 月份 / 学期 / 年份三者必须自洽，冲突时以月份为准、学期降级成「猜」；
 ③ 文件名没写的年份与月份按源文件时间兜底（标 ``file-time``），拿不到就留空；
-④ 每个字段留 ``source``：``filename`` / ``filename-guess`` / ``file-time`` / ``unmatched`` / ``manual``。
+④ 每个字段留 ``source``：``filename`` / ``filename-guess`` / ``file-time`` / ``unmatched`` /
+   ``manual`` / ``school``（地区取学校所在地时的来源；优先级 学校 > 文件名）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from .autofill_school import (
     org_of,
     region_display_of as _region_display_of,
     region_hit as _region_hit,
+    school_alias_hit,
     school_hit,
     school_of,
     school_region,
@@ -68,6 +70,9 @@ VALUE_FIELDS = ("year", "region", "grade", "body", "exam_type", "exam_level",
 # 名字 → 引擎字典主键：连 ID 一起落，前端打开批次就有现成的值。
 ID_FIELDS = {"region": "region_id", "grade": "grade_id", "subject": "subject_id",
              "exam_type": "exam_type_id", "exam_level": "exam_level_id"}
+# 地区的来源多一档（2026-12-06 主公定稿）：学校命中时地区取 dim_schools.region_id，
+# 标 source=school；文件名字面认出的地区仍是 source=filename。优先级：学校 > 文件名。
+SCHOOL_REGION_SOURCE = "school"
 
 
 # ---------------------------------------------------------------- 文本清洗
@@ -401,6 +406,9 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
     school_row: dict[str, Any] | None = None
     school_form = ""
     hit_school = school_hit(flat, found.get("schools")) if flat else None
+    if hit_school is None:
+        # 俗写（「大庆铁人」）要连区划一起看才认得出；认得的走与全称命中同一条路。
+        hit_school = school_alias_hit(flat, found.get("schools"), found.get("regions"))
     if isinstance(school_record, dict):
         if hit_school is not None:
             school_row, school_form = hit_school[0], hit_school[1]
@@ -428,8 +436,12 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
         school_record["source"] = "filename"
         school_record["id"] = code
         school_record["id_source"] = "dictionary" if code else "unmatched"
-        school_record["note"] = ("学校全称：" + str(school_row.get("name") or "")
-                                  + "；dim_schools " + str(school_row.get("id") or ""))
+        full_name = str(school_row.get("name") or "")
+        school_note = ("学校全称：" + full_name
+                       + "；dim_schools " + str(school_row.get("id") or ""))
+        if school_form and school_form != full_name:
+            school_note += "；文件名里写作「" + school_form + "」"
+        school_record["note"] = school_note
         # 落库那一步要按全称／简称把工作区字典对齐（_trace 只留白名单里的键，不进 meta）。
         school_record["full_name"] = str(school_row.get("name") or "")
         school_record["short_name"] = str(school_row.get("short_name") or "")
@@ -437,20 +449,28 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
     region_record = fields.get("region")
     school_city, school_province = school_region(school_row, found.get("regions"))
     if school_city is not None:
-        # 学校所在地说话：参考地区就是这一格市级区划，省级由父级联动出来。
+        # 学校所在地说话（2026-12-06 定稿：学校 > 文件名）：参考地区就是学校那一行区划，
+        # 省级由父级联动出来。region 文本与 region_id 永远取自同一行，绝不各说各话；
+        # 文件名里写的地名与它不一致时，只在 note 里留一句原话，值一律按学校。
         city_name = str(school_city.get("name") or "")
         if not isinstance(region_record, dict):
-            region_record = _field(city_name, "filename")
+            region_record = _field(city_name, SCHOOL_REGION_SOURCE)
             fields["region"] = region_record
         displayed = str(region_record.get("value") or "")
         region_record["value"] = city_name
-        region_record["source"] = "filename"
+        region_record["source"] = SCHOOL_REGION_SOURCE
         region_record["id"] = int(school_city["id"])
         region_record["id_source"] = "dictionary"
-        note = "学校所在地：市级区划 " + str(school_city.get("name") or "") + "（" + str(int(school_city["id"])) + "）"
+        level = int(school_city.get("level") or 0)
+        kind = "市级区划" if level == 2 else ("省级区划" if level == 1 else "区划")
+        note = ("来自学校 " + str(school_row.get("name") or school_form)
+                + " 的所在地：" + kind + " " + city_name
+                + "（" + str(int(school_city["id"])) + "）")
         if school_province is not None:
-            note += "；省级联动到父级 " + str(school_province.get("name") or "")
-            note += "（" + str(int(school_province["id"])) + "）"
+            note += ("；省级联动到父级 " + str(school_province.get("name") or "")
+                     + "（" + str(int(school_province["id"])) + "）")
+        elif level <= 1:
+            note += "；这一格本身就是省级区划，不再往下编"
         if displayed and canonical_region(displayed) != canonical_region(city_name):
             note += "；文件名写的是「" + displayed + "」，按学校所在地算"
         region_record["note"] = note
@@ -499,6 +519,7 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
 
 __all__ = [
     "ID_FIELDS",
+    "SCHOOL_REGION_SOURCE",
     "VALUE_FIELDS",
     "clean_name",
     "display_name_of",

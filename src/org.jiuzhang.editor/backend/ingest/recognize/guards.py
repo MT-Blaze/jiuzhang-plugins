@@ -1,8 +1,9 @@
-"""题号链信任门禁：跨页回跳与整卷密度下限（台账:141 欠账，2026-11-18 实测定标）。
+"""题号链信任门禁：跨页题号链与整卷密度下限（台账:141 欠账，2026-11-18 实测定标）。
 
 两条机械不变量，只判「链可不可信」，不判答案区从哪行开始（T7 仍欠）：
-- 跨页回跳：本页最小题号 ≤ 上一页已切最大题号 ⇒ 答案区重复编号冒充题号，
-  该页不自动切，逐页记失败（定位原卷页据此点亮），老师可框选。
+- 跨页题号链：本页最小题号 ≤ 上一页已切最大题号 是回跳；本页最小题号
+  > 上一页已切最大题号 + 本页块数 + 1 是向前跳。两者都是答案区编号冒充题号
+  （如答案页的「68.45」被当成题号 68），该页不自动切，逐页记 info。
 - 密度下限：整卷切出块数 / 页数 低于 MIN_QUESTION_DENSITY ⇒ 链基本拿不到，
   整份不自动切，只留页图＋框选。实测见 biz 记录 20261118_a2-image-ingest。
 """
@@ -35,7 +36,7 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
     notes: list[str] = []
     lines_by_page = lines_by_page or {}
     previous_max = 0
-    past_backward = False
+    past_skip = False
     for entry in sorted(page_images or [], key=lambda e: int(e.get("page") or 0)):
         try:
             page_no = int(entry.get("page") or 0)
@@ -44,7 +45,7 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
         numbers = _numbers(entry.get("regions") or [])
         if not numbers:
             if lines_by_page.get(page_no) and ledger is not None:
-                if past_backward:
+                if past_skip:
                     reason = ("本页 OCR 认出 %d 行但题号链没命中，疑似解析页续页，"
                               "已跳过自动切题" % len(lines_by_page[page_no]))
                 else:
@@ -52,13 +53,28 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
                               % len(lines_by_page[page_no]))
                 ledger_failure(ledger, file=file, page_no=page_no,
                                step=f"自动切题·P{page_no}", reason=reason, detail=reason,
-                               severity="info" if past_backward else "error")
+                               severity="info" if past_skip else "error")
             continue
         if previous_max and min(numbers) <= previous_max:
             reason = ("本页题号从 %d 回跳（上一页已切到 %d），疑似答案/解析页，"
                       "已跳过自动切题" % (min(numbers), previous_max))
             entry["regions"] = []
-            past_backward = True
+            past_skip = True
+            if ledger is not None:
+                ledger_failure(ledger, file=file, page_no=page_no,
+                               step=f"自动切题·P{page_no}", reason=reason, detail=reason,
+                               severity="info")
+            continue
+        # 答案页的「68.45」被 OCR 读成题号 68 时是向前跳，回跳门禁拦不住。
+        # 续页的第一个题号最远只到「上一页最大题号 + 本页块数 + 1」（中间允许漏号）；
+        # 第一个就超线的页只能是答案/解析页：整页跳过，previous_max 不被它带高。
+        ceiling = previous_max + len(numbers) + 1
+        if previous_max and min(numbers) > ceiling:
+            reason = ("本页最小题号跳到 %d，超出续页上限 %d（上一页已切到 %d、本页 %d 块），"
+                      "疑似答案/解析页，已跳过自动切题"
+                      % (min(numbers), ceiling, previous_max, len(numbers)))
+            entry["regions"] = []
+            past_skip = True
             if ledger is not None:
                 ledger_failure(ledger, file=file, page_no=page_no,
                                step=f"自动切题·P{page_no}", reason=reason, detail=reason,

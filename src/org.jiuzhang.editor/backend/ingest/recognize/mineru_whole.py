@@ -407,12 +407,15 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                 from ..intake import text as intake_text
 
                 intake_text.apply_entry(document, entry, backfill_notes)
+            failure: list[str] = []
             if recognize_shared.save_back(items[index], document, batch_id,
-                                          "ingest.mineru"):
+                                          "ingest.mineru", failure):
                 filled_indexes.append(index)
             else:
+                # 契约拒收原文交给失败账：只写「池子写入被拒」等于把可修的原因吞掉。
                 _append_failure(route, WHOLE_STEP,
-                                "第 %d 题回填失败（池子写入被拒）" % number)
+                                "第 %d 题回填失败（池子写入被拒）" % number,
+                                detail=failure[0] if failure else "")
         _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
              % (position, len(parsed)), position, len(parsed))
     for number, waiting in queues.items():
@@ -444,10 +447,11 @@ def _record_failure(route: dict[str, Any], reason: str, detail: str) -> None:
     route["failures"].append(entry)
 
 def _append_failure(route: dict[str, Any], step: str, reason: str, *,
-                    page_no: int = 0, severity: str = "error") -> None:
+                    page_no: int = 0, severity: str = "error",
+                    detail: str = "") -> None:
     route.setdefault("failures", []).append(
         {"file": "", "page_no": int(page_no or 0), "step": step,
-         "reason": str(reason)[:400], "detail": "", "retryable": True,
+         "reason": str(reason)[:400], "detail": str(detail)[:4000], "retryable": True,
          "severity": severity})
 
 def _say(route: dict[str, Any], callback: Callable[[dict[str, Any]], None] | None,
