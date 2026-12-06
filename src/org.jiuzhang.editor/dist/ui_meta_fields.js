@@ -33,6 +33,10 @@
     var uniqueNames = MetaCombo ? MetaCombo.uniqueNames : function () { return []; };
     var combos = {};
     var cascade = null;
+    // 参考地区的使用频次（只影响候选排序）：实现住在 ui_meta_rank.js。
+    var regionPicks = window.JzoEditorMetaRank
+      ? window.JzoEditorMetaRank.createRegionPicks({ hostCall: hostCall })
+      : null;
     // 最近一次**本机发出去**的地区主键（连批次一起记）：回执只是慢半拍的旧账，
     // 它带着的若正是本机刚发的那一条，就不要再推回级联——否则老师连着选
     // 省 → 市 → 县区时，省那一版的回执会把刚选好的市 / 县区当场抹掉。
@@ -48,6 +52,12 @@
     var academicYearInput = document.getElementById("epMetaAcademicYear");
 
     function text(value) { return String(value == null ? "" : value).trim(); }
+
+    // ---------- 参考地区频次：只影响排序（读写实现在 ui_meta_rank.js） ----------
+
+    function regionPickOf(item) { return regionPicks ? regionPicks.countOf(item) : 0; }
+    function noteRegionPick(item) { if (regionPicks) regionPicks.note(item); }
+    function loadRegionPicks() { if (regionPicks) regionPicks.load(); }
 
     function valueOf(name) {
       if (name === "body") return combos.body ? combos.body.getValue() : "";
@@ -332,6 +342,10 @@
         dedupeBy: settings.dedupeBy,
         pickFirstOnSpace: Boolean(settings.pickFirstOnSpace),
         autoPickFirstOnBlur: Boolean(settings.autoPickFirstOnBlur),
+        // 地区三格的排序（精确优先 + 使用频次）与选中回执；别的字段不传就不变。
+        rankByPick: Boolean(settings.rankByPick),
+        pickCount: settings.pickCount,
+        onPick: settings.onPick,
         allowCreate: Boolean(settings.allowCreate),
         emptyText: settings.emptyText,
         // 只有「主体·学校」连学校字典：否则市候选里会混进同名的学校行。
@@ -378,6 +392,9 @@
         dedupeBy: "id",
         pickFirstOnSpace: true,
         autoPickFirstOnBlur: true,
+        rankByPick: true,
+        pickCount: regionPickOf,
+        onPick: noteRegionPick,
         emptyText: "字典里没有这个省",
         onAccept: function () { if (cascade) cascade.onProvinceAccept(); }
       });
@@ -390,6 +407,9 @@
         dedupeBy: "id",
         pickFirstOnSpace: true,
         autoPickFirstOnBlur: true,
+        rankByPick: true,
+        pickCount: regionPickOf,
+        onPick: noteRegionPick,
         emptyText: "该省下无地市",
         onAccept: function () { if (cascade) cascade.onCityAccept(); }
       });
@@ -398,9 +418,13 @@
           province: combos.region,
           city: combos.region_city,
           rows: function () { return dictRows("regions"); },
+          // 第三格（就地建）也走同一套排序与频次记账。
+          picks: regionPickOf,
+          onPicked: noteRegionPick,
           onChanged: function () { deps.onChange(); }
         });
       }
+      loadRegionPicks();
       // 主体·学校：两个输入框（全称 / 简称）都能搜，候选、键盘与只读回显都在
       // ui_meta_school.js；这里只把这一格注册进 combos，字段读写的口径一条不变。
       // 机构那一格（dict_exam_orgs + 手打新机构）已整块删除：主体只许一所学校。

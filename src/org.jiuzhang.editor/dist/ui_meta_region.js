@@ -1,26 +1,13 @@
 /**
  * ui_meta_region.js —— 公共元数据「参考地区」的 省 → 市 → 区县 三级级联。
+ * 从 ui_meta_fields.js 拆出的兄弟文件：那一半管「字段怎么来」，这一半只管地区级联；数据源是 dim_regions。
  *
- * 从 ui_meta_fields.js 拆出的同目录兄弟文件（550 行红线）：
- * 那一半管「字段怎么来」，这一半只管「地区这一格的上下级怎么联动」。
+ * 2026-12-05 第三级：县区扩到 2844 行；直辖市的区与省直管县直接挂在省级下
+ * （北京 → 东城区），第二格就是区县、第三格锁住；第三格输入框由本模块就地克隆第二格。
  *
- * 数据源是 dim_regions 的同一份字典：level0（全国 / 东三省）与 level1（省）进省列表，
- * level2（市）按 parent_id 挂到省下面，level3（县 / 区 / 县级市）挂到市下面。
- * 只选到省也合法（记省 ID），选了市记市 ID，选了区县记区县 ID。
- *
- * 2026-12-05 第三级：
- * - 县区扩到 2844 行后，最细一级可以点到县（黑龙江 → 大庆 → 肇州县）；
- * - 直辖市的区与省直管县**直接挂在省级下**（北京 → 东城区），这时第二格就是区县、
- *   第三格锁住——「省 → 县区」两级照样走得通；
- * - 第三格输入框由本模块**就地建**（克隆第二格的样式与无障碍属性），不动 index.html
- *   与 ui_dom：面板来源里没有第三个槽位，而这个模块本来就管「这一格怎么联动」。
- *
- * 2026-12-06 交互（用户拍板）：三格「点开即全列」——省 36 / 市 334 / 县区 2844，
- * 只渲染前 200 条 + 一行「继续输入缩小范围」；选了上级就按 parent_id 过滤下级，
- * 直辖市的区落在第二格、第三格锁住；空格 / 失焦落第一个候选（输入法口径）。
- *
- * 对外只暴露读的那几个（getValue / getId / setByName / sync / items）：
- * 字段层据此拿「最深一级」的值与主键，本模块不碰别的字段。
+ * 2026-12-06 交互：三格「点开即全列」（省 36 / 市 334 / 县区 2844，只渲染前 200 条 +
+ * 一行「继续输入缩小范围」）；空格选中当前高亮项（没高亮才落第一个）、失焦落第一个；
+ * 排序与学校同一套两档（精确 / 前缀优先 + 使用频次），实现在 ui_meta_rank.js。
  */
 (function (global) {
   "use strict";
@@ -57,6 +44,9 @@
     var city = options.city;
     var rows = options.rows || function () { return []; };
     var onChanged = options.onChanged || function () {};
+    // 使用频次与「选中记一笔」都由字段层交进来：本模块只管把级别联动排好。
+    var picks = options.picks || function () { return 0; };
+    var onPicked = options.onPicked || function () {};
     var county = options.county || buildCounty();
     // 上一轮确认过的省 / 市：只有真的换了才清下游，重选同一项不动下面。
     var lastProvince = "";
@@ -83,8 +73,7 @@
           name: text(row.name),
           kind: "region"
         };
-        // 拼音跟着字典行走（库里算好的一份）：有了它，「hlj」与「heilongjiang」
-        // 才都搜得到「黑龙江」。
+        // 拼音跟着字典行走（库里算好的一份）：「hlj」与「heilongjiang」都搜得到黑龙江。
         ["initials", "pinyin"].forEach(function (key) {
           var value = text(row[key]).toLowerCase();
           if (value) item[key] = value;
@@ -97,8 +86,7 @@
       }).filter(Boolean);
     }
 
-    // ---------- 父子关系：只认 parent_id，不按名字猜 ----------
-    // 3214 行区划先把「主键 → 行」「父键 → 子行」建好（字典换一份才重建）；判据不变。
+    // ---------- 父子关系：只认 parent_id（主键 → 行、父键 → 子行，字典换一份才重建） ----------
 
     var index = { source: null, byId: {}, children: {}, levels: {} };
 
@@ -147,10 +135,7 @@
       return list[0] || null;
     }
 
-    /**
-     * 省下面那一级：有地级市给市，没有（直辖市 / 省直管县）直接给区县。
-     * 还没选省时给全部 level2：点开市框就能看到 334 条，不必先选省。
-     */
+    /** 省下面那一级：有地级市给市，没有（直辖市 / 省直管县）直接给区县；无省给全部 level2。 */
     function secondOf(provinceRow) {
       if (!provinceRow) return { rows: allOfLevel(2), level: 2 };
       var cities = childrenOf(provinceRow, 2);
@@ -178,7 +163,7 @@
 
     // ---------- 省列表 ----------
 
-    /** 省列表：level0 的「全国 / 东三省」永远排在最前，再按字典顺序排各省。 */
+    /** 省列表：level0（全国 / 东三省）排最前，再按字典顺序排各省；频次排序由 combo 做。 */
     function provinceItems() {
       var list = pool().filter(function (row) { return levelOf(row) <= 1; });
       list.sort(function (a, b) {
@@ -232,10 +217,7 @@
 
     // ---------- 第三格输入框：就地建 ----------
 
-    /**
-     * 克隆第二格的输入框当第三格：类名、触控高度、校验态样式全都跟着第二格走，
-     * 面板的 .ep-cascade 是 flex 行，三格自动三等分，不用改 HTML / CSS。
-     */
+    /** 克隆第二格的输入框当第三格：类名 / 触控高度 / 校验态样式全跟着第二格，三格自动三等分。 */
     function buildCounty() {
       var Combo = global.JzoEditorMetaCombo;
       if (!city || !city.input || !city.input.parentNode || !Combo) return null;
@@ -253,12 +235,15 @@
         strict: true,
         allowFreeText: false,
         locked: true,
-        // 与省 / 市两格同一套：点开即全列（2844 条只渲染前 200）、空格 / 失焦落第一个。
+        // 与省 / 市两格同一套：点开即全列、空格选高亮项（没高亮落第一个）、精确优先 + 频次。
         openOnClick: true,
         maxAll: 200,
         dedupeBy: "id",
         pickFirstOnSpace: true,
         autoPickFirstOnBlur: true,
+        rankByPick: true,
+        pickCount: picks,
+        onPick: onPicked,
         emptyText: "字典里没有这个区县",
         onChange: onChanged,
         onAccept: function () { onCountyAccept(); }
@@ -281,10 +266,7 @@
       return second;
     }
 
-    /**
-     * 第二格一换：只重排第三格（直辖市的区落在第二格，这里就没有第三级）。
-     * 还没选市时给「该省全部县区」；连省也没选就给全国县区（点开即全列）。
-     */
+    /** 第二格一换：只重排第三格；没选市给该省全部县区，连省没选则给全国县区（点开即全列）。 */
     function syncCounties() {
       if (!county) return;
       var second = secondOf(provinceOf(province ? province.getValue() : ""));
@@ -336,12 +318,7 @@
       return province ? rowOf((province.getItem() || {}).id) : null;
     }
 
-    /**
-     * 这一格对外的文字：
-     * - 选到第三级（县区）→「省核心名 + 县区核心名」，如「黑龙江肇州」「北京东城」，
-     *   与 upsert_school 的反查口径一致（题库靠这段字反查 region_id）；
-     * - 只选到市 / 省 → 原样回那一级的名字（「大庆」「黑龙江」），口径一个字都不动。
-     */
+    /** 这一格对外的文字：县区拼「省核心名 + 县区核心名」（黑龙江肇州），市 / 省原样。 */
     function regionText() {
       var leaf = deepest();
       if (!leaf || levelOf(leaf) !== 3) return getValue();
@@ -374,10 +351,7 @@
       lastCity = city ? city.getValue() : "";
     }
 
-    /**
-     * 一段文字 → { province, second, county } 三行。
-     * 先按原样认名字（省 / 市 / 县区都试），再认「省 + 县区」这种拼法（黑龙江肇州）。
-     */
+    /** 一段文字 → { province, second, county }：先按原样认名字，再认「省 + 县区」拼法。 */
     function resolve(value) {
       var empty = { province: null, second: null, county: null };
       var wanted = text(value);
@@ -457,10 +431,7 @@
       onChanged();
     }
 
-    /**
-     * 还没选省就直接点了市 / 直辖市辖区：按这一行的父链把省补上，
-     * 再把该省的市候选换过来。名字与主键都照字典行写，不靠输入框的字面猜。
-     */
+    /** 还没选省就直接点了市 / 辖区：按父链把省补上，再换市候选（名字与主键照字典行）。 */
     function adoptCity() {
       if (!city || !province) return null;
       var item = city.getItem();

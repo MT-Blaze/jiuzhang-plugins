@@ -7,7 +7,14 @@
  *
  * 2026-12-05 用户拍板：短字典（层级 7 / 类型 11）点一下输入框就全列，打字只做过滤。
  * 2026-12-06：地区三级同一条路（省 36 / 市 334 / 县区 2844，上限 200 + 一行缩小提示）；
- * 空格 / 失焦落第一个候选（输入法口径），候选为空时这两个动作都什么都不选。
+ * 空格选中**当前高亮项**（用户 ↑↓ 停在哪就选哪），还没有任何高亮时才落第一个候选；
+ * 候选为空时空格 / 失焦都什么都不选。
+ *
+ * 2026-12-06 第二轮（地区排序）：与学校同一套两档规则——输入与名字 / 拼音 / 首字母
+ * 完全相等、或输入是它们的前缀且长度 ≥2 的算 0 档，其余命中算 1 档；档内先按
+ * 使用频次降序，频次相同再回到命中分 / 短名 / 拼音 / 编号。没有输入（点开全列表）时
+ * 按频次降序、再按拼音升序。只有显式开 rankByPick 的字段（地区三格）走这一套，
+ * 别的候选框一行不动。
  */
 (function (global) {
   "use strict";
@@ -67,6 +74,17 @@
     var dedupeBy = String(options.dedupeBy || "name");
     var pickFirstOnSpace = Boolean(options.pickFirstOnSpace);
     var autoPickFirstOnBlur = Boolean(options.autoPickFirstOnBlur);
+    // 地区三格的「精确优先 + 使用频次」排序：只有显式开了才换次序。
+    var rankByPick = Boolean(options.rankByPick);
+    var pickCountOf = typeof options.pickCount === "function"
+      ? options.pickCount
+      : function () { return 0; };
+    // 两档排序的实现住在 ui_meta_rank.js（createRank）：本文件只在开了 rankByPick
+    // 的字段上调用它，别的候选框一行不动；模块缺席时退回老次序。
+    var rank = null;
+    if (rankByPick && global.JzoEditorMetaRank) {
+      rank = global.JzoEditorMetaRank.createRank({ norm: norm, initialsOf: initialsOf });
+    }
     // 列表底部那一行「新建「XXX」」：只有允许手填新值的字段（考试类型）才要它。
     var allowCreate = Boolean(options.allowCreate);
     var seq = ++SEQ;
@@ -205,6 +223,12 @@
         if (score > 0) scored.push({ item: item, score: score });
       });
       scored.sort(function (a, b) {
+        if (rank) {
+          // 第一关键字是命中档：冷门的精确命中永远压过常用的模糊命中。
+          var tier = rank.tierOf(a.item, needle) - rank.tierOf(b.item, needle);
+          if (tier) return tier;
+          return rank.compare(a, b, needle, pickCountOf);
+        }
         if (b.score !== a.score) return b.score - a.score;
         if (a.item.name.length !== b.item.name.length) {
           return a.item.name.length - b.item.name.length;
@@ -398,11 +422,13 @@
         return;
       }
       if (key === " " || key === "Spacebar") {
-        // 空格 = 选中第一个候选；列表没开或没有候选时什么都不选（绝不落空值）。
+        // 空格 = 选中**当前高亮项**：老师用 ↑↓ 停在哪一行就选哪一行（输入法口径）。
+        // 还没有任何高亮（active < 0，例如候选刚清空）时才退化为第一个候选；
+        // 列表没开或没有候选时什么都不选（绝不落空值）。
         if (!pickFirstOnSpace || !open) return;
         event.preventDefault();
-        var first = firstPickOf(matches);
-        if (first) pick(first);
+        var chosen = active >= 0 && matches[active] ? matches[active] : firstPickOf(matches);
+        if (chosen) pick(chosen);
         return;
       }
       if (key === "Escape") {
@@ -495,56 +521,19 @@
     };
   }
 
-  function textOf(value) { return String(value == null ? "" : value).trim(); }
-
-  /**
-   * 字典行 → 候选项：ID 一律用字典主键，名字只当文案。
-   * 抽到这里是因为好几个字段共用同一条转换，各写一份迟早会走形。
-   */
-  function rowsToItems(rows, hint, kind) {
-    return (rows || []).map(function (row) {
-      if (typeof row === "string") {
-        return { id: textOf(row), name: textOf(row), hint: hint || "" };
-      }
-      if (!row || !textOf(row.name)) return null;
-      var item = {
-        id: row.id == null ? textOf(row.name) : row.id,
-        name: textOf(row.name),
-        hint: hint || "",
-        kind: kind || ""
-      };
-      // 字典行自带的拼音原样带进候选项：有了它，「xxtk」与「xuexiaotongkao」
-      // 才都搜得到「学校统考」。
-      SPELL_KEYS.forEach(function (key) {
-        var value = textOf(row[key]).toLowerCase();
-        if (value) item[key] = value;
-      });
-      return item;
-    }).filter(Boolean);
-  }
-
-  function namesOf(rows) {
-    return (rows || []).map(function (row) {
-      return textOf(typeof row === "string" ? row : (row && row.name));
-    }).filter(Boolean);
-  }
-
-  function uniqueNames(groups) {
-    var seen = {};
-    var out = [];
-    (groups || []).forEach(function (group) {
-      namesOf(group).forEach(function (name) {
-        if (seen[name]) return;
-        seen[name] = true;
-        out.push(name);
-      });
-    });
-    return out;
-  }
-
   global.JzoEditorMetaCombo = { create: create };
   global.JzoEditorMetaCombo.initialsOf = initialsOf;
-  global.JzoEditorMetaCombo.rowsToItems = rowsToItems;
-  global.JzoEditorMetaCombo.namesOf = namesOf;
-  global.JzoEditorMetaCombo.uniqueNames = uniqueNames;
+  // 字典行转换与两档排序的实现住在 ui_meta_rank.js（550 行红线下的拆分）。
+  // 本文件先于它加载，所以这里只留转发函数：调用发生时再取真实实现。
+  function throughRank(name, fallback) {
+    return function () {
+      var rank = global.JzoEditorMetaRank;
+      return rank && typeof rank[name] === "function"
+        ? rank[name].apply(rank, arguments)
+        : fallback;
+    };
+  }
+  global.JzoEditorMetaCombo.rowsToItems = throughRank("rowsToItems", []);
+  global.JzoEditorMetaCombo.namesOf = throughRank("namesOf", []);
+  global.JzoEditorMetaCombo.uniqueNames = throughRank("uniqueNames", []);
 })(window);

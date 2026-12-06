@@ -1,8 +1,8 @@
-"""全域数据字典 Host API：学校。
+"""全域数据字典 Host API：学校与参考地区频次。
 
 插件跑在沙箱里，摸不到 ``pending.db``（AGENTS §2）；字典表的读写全部收在
 底座：读开放、写带一次性令牌。学校简称冲突按主公裁定的原话回 409，
-AI 补全只给建议，老师确认后才建档。
+AI 补全只给建议，老师确认后才建档。地区频次只影响候选排序，不认识就静默忽略。
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 
-from ..pending.meta import dictionary
+from ..pending.meta import dictionary, region_stats
 from ..pending import service
 from ..ai.platform import usage as ai_usage
 from jzo_plugin_sdk.security import require_write_token
@@ -84,6 +84,36 @@ def meta_school_pick(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
     return dictionary.record_pick(payload.get("code"))
+
+
+@router.get(
+    "/api/meta/regions/picks",
+    summary="参考地区使用频次（稀疏表，只影响候选排序）",
+)
+def meta_region_picks() -> dict[str, Any]:
+    """一次回全部记录过的地区频次：只读、不做命中过滤。
+
+    区划有 3214 条，但老师真正选过的只会是几十个，回稀疏表就够；
+    键一律是字符串，前端按 item.id 直接取。
+    """
+    picks = region_stats.pick_counts()
+    return {"picks": {str(ident): int(count) for ident, count in picks.items()}}
+
+
+@router.post(
+    "/api/meta/regions/pick",
+    summary="记一次参考地区使用频次（只影响候选排序，不改区划字典）",
+    dependencies=[Depends(require_write_token)],
+)
+def meta_region_pick(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """老师选中一个地区时记一笔：pick_count + 1、last_used_at 更新。
+
+    编号不合法 / 字典里没有这个区划 / 频次表暂时写不进去，一律回 200 +
+    recorded=false，由后端记日志——频次失败绝不能变成老师选不中地区的理由。
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    return region_stats.record_pick(payload.get("region_id"))
 
 
 @router.post(

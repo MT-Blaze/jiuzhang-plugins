@@ -48,7 +48,7 @@ POOL_ASSET_PREFIX = "cimg_"
 POOL_ASSET_RE = re.compile(r"^cimg_[0-9a-f]{16}\.(?:png|jpg|webp)$")
 POOL_ASSET_URI_PREFIX = "/static/pool/"
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 MAX_BATCH_QUESTIONS = 500
 
 # 配图的口径与 uploads 那条通道保持一致：只认 PNG / JPEG / WebP 的魔数，
@@ -86,6 +86,18 @@ CREATE TABLE IF NOT EXISTS school_pick_stats (
 );
 CREATE INDEX IF NOT EXISTS idx_school_pick_stats_count
     ON school_pick_stats (pick_count DESC);
+"""
+
+# 参考地区的使用频次（2026-12-06 用户拍板）：与学校频次同一套规矩，只影响候选
+# 排序。region_id 与 dim_regions.id 同号，区划字典一个字节不动。
+_REGION_PICK_STATS_DDL = """
+CREATE TABLE IF NOT EXISTS region_pick_stats (
+    region_id    INTEGER PRIMARY KEY,
+    pick_count   INTEGER NOT NULL DEFAULT 0,
+    last_used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_region_pick_stats_count
+    ON region_pick_stats (pick_count DESC);
 """
 
 _SCHEMA = """
@@ -223,7 +235,7 @@ CREATE TABLE IF NOT EXISTS pool_actions (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pool_actions_item ON pool_actions (item_id, created_at);
-""" + _PICK_STATS_DDL
+""" + _PICK_STATS_DDL + _REGION_PICK_STATS_DDL
 
 
 class PendingError(Exception):
@@ -332,8 +344,9 @@ _DEDUPE_TABLES = ("dedupe_scans", "dedupe_findings")
 # 重题池两张表（军令 #32 · S4）与上面两张同属「本轮新长出来的表」：
 # 版本号已是最新、表却还没建的半成品库，靠同一个补建分支收口。
 _POOL_TABLES = ("duplicate_pool", "pool_actions")
-# 学校频次表（v12）：与上面几张同属「本轮新长出来的表」，半成品库靠同一个补建分支收口。
-_PICK_STATS_TABLES = ("school_pick_stats",)
+# 频次表（v12 学校 / v13 地区）：与上面几张同属「本轮新长出来的表」，
+# 半成品库靠同一个补建分支收口。
+_PICK_STATS_TABLES = ("school_pick_stats", "region_pick_stats")
 
 
 def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
@@ -407,6 +420,8 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         _migrate_v10_route_json(con)
     if version < 12:
         _migrate_v11_school_pick_stats(con)
+    if version < 13:
+        _migrate_v12_region_pick_stats(con)
     # 次序号的索引必须等迁移把列补上再建：
     # 老库里还没有 seq 这一列，先建索引就是一句「no such column: seq」，
     # 整个服务起不来。
@@ -554,6 +569,18 @@ def _migrate_v11_school_pick_stats(con: sqlite3.Connection) -> None:
     原来的拼音 / 长度规则排。
     """
     for statement in _PICK_STATS_DDL.strip().split(";"):
+        text = statement.strip()
+        if text:
+            con.execute(text)
+
+
+def _migrate_v12_region_pick_stats(con: sqlite3.Connection) -> None:
+    """v12 → v13：新增参考地区的使用频次表（只影响候选排序，不动题库引擎 schema）。
+
+    与学校频次那张表一样是纯增量：老库一行不用改，连上就补一张空表；
+    没选过的地区一律算 0 次。
+    """
+    for statement in _REGION_PICK_STATS_DDL.strip().split(";"):
         text = statement.strip()
         if text:
             con.execute(text)
