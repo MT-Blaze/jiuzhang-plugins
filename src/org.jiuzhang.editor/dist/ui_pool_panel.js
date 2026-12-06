@@ -52,6 +52,11 @@
     // 档位与选中都是**本会话内存态**：插件不许碰浏览器本地存储，也不进宿主草稿。
     var tier = "loose";
     var entries = [];
+    // 分页（任务卡「查重结果列表分页」）：一次只拉 POOL_PAGE 条，池子再大也不把整库
+    // 灌进界面；poolTotal 是底座算的**过滤后总条数**，与已拉到的条数一比就知道还剩几页。
+    var POOL_PAGE = 20;
+    var poolTotal = 0;
+    var loadingMore = false;
     var selectedId = "";
     var selectedEntry = null;
     var busy = false;
@@ -218,21 +223,69 @@
       if (poolStateListener) poolStateListener(entries.length, selectedEntry);
       if (!entries.length) return;
       if (countEl) {
-        countEl.textContent = entries.length + " 条";
-        countEl.setAttribute("data-total", String(entries.length));
+        // 分页之后「已显示 / 总数」只在这一行口径里说清楚：总数永远是底座的 total，
+        // 已显示就是手上这几页——两个数都不许拿 entries.length 代替另一个。
+        countEl.textContent = entries.length >= poolTotal
+          ? entries.length + " 条"
+          : "已显示 " + entries.length + " / " + poolTotal + " 条";
+        countEl.setAttribute("data-total", String(poolTotal));
       }
       if (listEl) {
         listEl.textContent = "";
         entries.forEach(function (entry) { listEl.appendChild(renderRow(entry)); });
+        if (entries.length < poolTotal) listEl.appendChild(renderMore());
       }
       paintActions();
     }
 
-    /** 重取池子：档位每次现传，不落盘；排序与过滤都以底座为准。 */
+    /** 分页读一段：offset 是已经拉到的条数，limit 是固定页大小。 */
+    function fetchPage(offset) {
+      return hostCall("pending.pool_list", { tier: tier, limit: POOL_PAGE, offset: offset });
+    }
+
+    /** 「还有 N 条」那颗钮：分页的续拉口，一次只多拉一页。 */
+    function renderMore() {
+      var node = el("button", "ep-btn ep-mini-btn ep-pool-more");
+      node.type = "button";
+      node.textContent = "还有 " + (poolTotal - entries.length) + " 条（已显示 "
+        + entries.length + " / " + poolTotal + "）";
+      node.disabled = loadingMore;
+      if (loadingMore) node.setAttribute("aria-busy", "true");
+      node.addEventListener("click", function () { loadMore(); });
+      return node;
+    }
+
+    /** 续拉下一页：按 pool_id 去重后追加（同一页重复到达时列表不翻倍）。 */
+    function loadMore() {
+      if (loadingMore || entries.length >= poolTotal) return Promise.resolve([]);
+      loadingMore = true;
+      render();
+      return fetchPage(entries.length).then(function (result) {
+        var rows = (result && Array.isArray(result.items)) ? result.items : [];
+        poolTotal = Number(result && result.total) || poolTotal;
+        var seen = {};
+        entries.forEach(function (entry) { seen[String(entry.pool_id)] = true; });
+        rows.forEach(function (entry) {
+          if (!seen[String(entry.pool_id)]) entries.push(entry);
+        });
+        loadingMore = false;
+        render();
+        return rows;
+      }, function (error) {
+        loadingMore = false;
+        render();
+        dockWarn("重题池的下一段没读回来：" + ((error && error.message) || "未知原因"), errorDetail(error));
+        return [];
+      });
+    }
+
+    /** 重取池子：档位每次现传，不落盘；排序与过滤都以底座为准；**只拉第一页**。 */
     function refresh() {
-      return hostCall("pending.pool_list", { tier: tier }).then(function (result) {
+      return fetchPage(0).then(function (result) {
         var rows = (result && Array.isArray(result.items)) ? result.items : [];
         entries = rows;
+        poolTotal = Number(result && result.total);
+        if (!Number.isFinite(poolTotal) || poolTotal < rows.length) poolTotal = rows.length;
         // 选中的那条可能刚被别处裁决掉：列表里没有就退场，不许留着画一张不存在的对比。
         if (selectedId && !rows.some(function (entry) { return String(entry.pool_id) === selectedId; })) {
           selectedId = "";

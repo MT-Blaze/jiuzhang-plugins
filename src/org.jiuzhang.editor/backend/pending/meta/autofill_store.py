@@ -35,11 +35,32 @@ from .manual import (
 DICT_BUDGET_SECONDS = 0.1
 # 字典快照在进程里留多久：老师改字典后最多一分钟就对上，上传路径不再查库。
 DICT_TTL_SECONDS = 60.0
+# 取字典失败后的冷却：引擎没装 / 回空载荷时不在每一次调用上反复冷启（防惊群）。
+DICT_RETRY_SECONDS = 0.2
 
 _DICT_LOCK = threading.Lock()
 _DICT_DATA: dict[str, Any] | None = None
 _DICT_AT = 0.0
 _DICT_MS = 0.0
+# single-flight：同一时刻只允许一个构建线程。它跑完把结果写进上面的缓存，
+# 所有等它的请求（包括预算超时先返回的那些）下一次直接命中——不会各自冷启，
+# 也不会把已经取到的结果丢在某个调用自己的临时盒子里。
+_DICT_JOB: threading.Thread | None = None
+_DICT_DONE: threading.Event | None = None
+_DICT_FAILED_AT = 0.0
+# 作废代数：invalidate 之后，先前在飞的构建就算跑完也不许回填旧字典。
+_DICT_GEN = 0
+
+
+def _usable_dicts(found: Any) -> bool:
+    """六类字典至少有一类非空才算「字典到了」。
+
+    引擎没建库 / 读库失败时回的是六键全空的结构；那不是可用快照。把它当成功
+    缓存 60 秒，后面每一批都会「不降级、但一个 ID 都认不出」——比超时更坏。
+    """
+    if not isinstance(found, dict) or not found:
+        return False
+    return any(isinstance(value, list) and value for value in found.values())
 
 
 def _fetch_dicts() -> dict[str, Any] | None:
@@ -56,46 +77,83 @@ def _fetch_dicts() -> dict[str, Any] | None:
     return found if isinstance(found, dict) else None
 
 
-def dict_snapshot(*, force: bool = False) -> tuple[dict[str, Any] | None, float]:
+def _start_dict_job_locked() -> threading.Event:
+    """按 single-flight 起一个构建线程（调用方必须持有 _DICT_LOCK）。"""
+    global _DICT_JOB, _DICT_DONE
+    done = threading.Event()
+    _DICT_DONE = done
+    generation = _DICT_GEN
+
+    def _work() -> None:
+        global _DICT_DATA, _DICT_AT, _DICT_MS, _DICT_FAILED_AT, _DICT_JOB
+        started = time.monotonic()
+        found = _fetch_dicts()
+        spent = time.monotonic() - started
+        worker = threading.current_thread()
+        with _DICT_LOCK:
+            if generation == _DICT_GEN and _usable_dicts(found):
+                _DICT_DATA = found
+                _DICT_AT = time.monotonic()
+                _DICT_MS = spent
+            elif generation == _DICT_GEN:
+                _DICT_FAILED_AT = time.monotonic()
+            # 只收自己那一格：invalidate 之后可能已经起了新一代的构建线程，
+            # 旧线程收尾时不许把新线程的引用抹掉。
+            if _DICT_JOB is worker:
+                _DICT_JOB = None
+            done.set()
+
+    _DICT_JOB = threading.Thread(target=_work, name="jzo-meta-dict", daemon=True)
+    _DICT_JOB.start()
+    return done
+
+
+def dict_snapshot(*, force: bool = False,
+                  allow_stale: bool = False) -> tuple[dict[str, Any] | None, float]:
     """进程内缓存的字典快照；冷启动最多等 DICT_BUDGET_SECONDS 秒。
 
-    返回 (字典, 本次实际耗时秒)。超时返回 (None, 耗时)，工作线程继续取，
-    取到就进缓存，下一批直接命中——上传路径不为字典排队。
+    返回 (字典, 本次实际耗时秒)。超时返回 (None, 耗时)，但**构建线程继续跑**，
+    跑完就进缓存：下一批预填与后台补写直接命中，不会各自冷启、各自超时。
+    allow_stale=True 只给读回路径（反查名字）：宁可拿一份刚过期的快照，
+    也不让面板首帧把已有主键显示成空白；预填路径不传，只认新鲜字典。
     """
     global _DICT_DATA, _DICT_AT, _DICT_MS
-    now = time.monotonic()
-    if not force and _DICT_DATA is not None and now - _DICT_AT < DICT_TTL_SECONDS:
-        return _DICT_DATA, _DICT_MS
+    started = time.monotonic()
     with _DICT_LOCK:
-        if not force and _DICT_DATA is not None:
-            if time.monotonic() - _DICT_AT < DICT_TTL_SECONDS:
+        if not force and _DICT_DATA is not None and started - _DICT_AT < DICT_TTL_SECONDS:
+            return _DICT_DATA, _DICT_MS
+        before = _DICT_AT
+        done = _DICT_DONE if _DICT_JOB is not None and _DICT_JOB.is_alive() else None
+        if done is None:
+            if not force and time.monotonic() - _DICT_FAILED_AT < DICT_RETRY_SECONDS:
+                if allow_stale and _DICT_DATA is not None:
+                    return _DICT_DATA, _DICT_MS
+                return None, time.monotonic() - started
+            done = _start_dict_job_locked()
+    # 等的时候不能拿着 _DICT_LOCK：构建线程收尾也要那把锁。
+    remaining = max(0.0, DICT_BUDGET_SECONDS - (time.monotonic() - started))
+    finished = done.wait(remaining)
+    with _DICT_LOCK:
+        if _DICT_DATA is not None:
+            fresh = time.monotonic() - _DICT_AT < DICT_TTL_SECONDS
+            rebuilt = force and _DICT_AT > before
+            if finished or rebuilt or (not force and (fresh or allow_stale)):
                 return _DICT_DATA, _DICT_MS
-        box: dict[str, Any] = {}
-        started = time.monotonic()
-
-        def _work() -> None:
-            found = _fetch_dicts()
-            if found is not None:
-                box["data"] = found
-
-        worker = threading.Thread(target=_work, name="jzo-meta-dict", daemon=True)
-        worker.start()
-        worker.join(DICT_BUDGET_SECONDS)
-        spent = time.monotonic() - started
-        if "data" in box:
-            _DICT_DATA = box["data"]
-            _DICT_AT = time.monotonic()
-            _DICT_MS = spent
-            return _DICT_DATA, spent
-        return None, spent
+    return None, time.monotonic() - started
 
 
 def invalidate_dict_snapshot() -> None:
     """字典写完立刻作废旧快照：下一批预填必须按新简称认学校，不能等 60 秒。"""
-    global _DICT_DATA, _DICT_AT
+    global _DICT_DATA, _DICT_AT, _DICT_FAILED_AT, _DICT_GEN, _DICT_JOB, _DICT_DONE
     with _DICT_LOCK:
+        _DICT_GEN += 1
         _DICT_DATA = None
         _DICT_AT = 0.0
+        _DICT_FAILED_AT = 0.0
+        # 在飞的旧构建作废：代数一变它就写不进缓存；这里把引用一起摘掉，
+        # 下一次预填立刻起新一代的构建线程，不必先等旧线程跑完那 100ms。
+        _DICT_JOB = None
+        _DICT_DONE = None
 
 
 def _school_row_of(name: str) -> dict[str, Any] | None:
@@ -241,7 +299,9 @@ def hydrate_names(meta: Any, *, con: Any = None) -> dict[str, Any]:
     data = dict(meta) if isinstance(meta, dict) else {}
     if not data:
         return data
-    dicts, _spent = dict_snapshot()
+    # 读回路径允许拿一份刚过期的快照：主键已经在库里，晚半拍刷新字典也比让
+    # 面板首帧把「哈尔滨 / 哈三中 / 学校统考」显示成空白强。
+    dicts, _spent = dict_snapshot(allow_stale=True)
     for name, key, id_key in (
         ("grade", "grades", "grade_id"),
         ("subject", "subjects", "subject_id"),
@@ -487,7 +547,11 @@ def prefill_batch(batch_id: Any, source_name: Any, *, file_time: Any = None,
 
 
 def _deferred_prefill(batch_id: str, source_name: str, file_time: Any) -> None:
-    """字典迟到时的补写：等到快照可用，再跑一遍同一套合并（非空值一律不覆盖）。"""
+    """字典迟到时的补写：等到快照可用，再跑一遍同一套合并（非空值一律不覆盖）。
+
+    单飞构建的完成事件就在 dict_snapshot 里：它一返回字典，这一拍立刻重跑，
+    不必再等固定节拍。50ms 只是两次探测之间的让路，不是补写的延迟预算。
+    """
     deadline = time.monotonic() + 30.0
     while time.monotonic() < deadline:
         dicts, _spent = dict_snapshot()
@@ -497,12 +561,13 @@ def _deferred_prefill(batch_id: str, source_name: str, file_time: Any) -> None:
             except Exception:  # noqa: BLE001 - 补写失败不许影响已经落好的一版
                 return
             return
-        time.sleep(0.2)
+        time.sleep(0.05)
 
 
 
 __all__ = [
     "DICT_BUDGET_SECONDS",
+    "DICT_RETRY_SECONDS",
     "DICT_TTL_SECONDS",
     "POISONED_MANUAL_FIELDS",
     "release_poisoned_manual",

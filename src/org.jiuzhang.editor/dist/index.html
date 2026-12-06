@@ -415,6 +415,9 @@
       <section class="ep-sec ep-meta" id="epMetaSec" aria-label="批次公共元数据">
         <div class="ep-sec-head">
           <span class="ep-sec-title">批次公共元数据</span>
+          <!-- 降级补全的显形：字典慢过 100ms 预算时，这一行明说「还在补」，
+               后台补完由 ui_std_name 的短轮询自动回填，老师不用刷新页面。 -->
+          <span class="ep-meta-fill" id="epMetaFillNote" role="status" aria-live="polite" hidden></span>
         </div>
 
         <!-- 接收区已下线（UI 极致瘦身令，2026-11-02）：辅助栏不再摆虚线拖拽框，

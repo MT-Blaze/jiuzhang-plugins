@@ -349,14 +349,23 @@ def pending_purge_duplicates(batch_id: str,
     "/api/pending/pool",
     summary="重题池列表：一条一题，按像的程度降序",
 )
-def pending_pool_list(tier: str = "") -> dict[str, Any]:
+def pending_pool_list(tier: str = "", limit: int = 0, offset: int = 0) -> dict[str, Any]:
     """只装「与主库有原题」的那一类候选。
 
     ``tier`` 是**读侧过滤**（``strict`` / ``standard`` / ``loose``），不落盘、不写配置：
     第五步的画布拖档时带着它重新取一次即可；不传就是全给。
+
+    ``limit``/``offset`` 是分页：不传（0）就是老口径「整份一次给全」，传了只回这一页，
+    ``total`` 仍是过滤后的总条数。负数回 400；``limit`` 上限由 service 夹到 200。
     """
+    if limit < 0 or offset < 0:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "pool_page_invalid", "message": "limit/offset 不能为负",
+                    "retryable": False},
+        )
     try:
-        return pool.list_pool(tier=tier or None)
+        return pool.list_pool(tier=tier or None, limit=limit, offset=offset)
     except service.PendingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

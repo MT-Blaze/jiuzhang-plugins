@@ -25,6 +25,13 @@
     var panelMetaMockRoundEl = dom.panelMetaMockRoundEl;
     var metaSyncTimer = 0;
     var metaRules = null;
+    var panelMetaFillNoteEl = dom.panelMetaFillNoteEl;
+    // 降级补全的短轮询：字典慢过 100ms 预算时，后台补写可能比这一帧晚到。
+    // 只在这段时间里轻量刷新这一批的 meta，补完就停，不做常驻定时器。
+    var FILL_POLL_LIMIT = 32;
+    var fillPollTimer = 0;
+    var fillPollCount = 0;
+    var fillPollBusy = false;
 
     /** 卷名是折行的 textarea：高度按内容量，名字多长就多高，绝不横向滚动 / 截断。 */
     function fitNameHeight() {
@@ -480,6 +487,7 @@
         panel.bodyAutoSchoolId = "";
         panel.srcParsedName = "";
         panel.srcNameEdited = false;
+        stopFillPoll();
       }
       if (panelMetaYearEl) panelMetaYearEl.value = meta.year == null ? "" : text(meta.year);
       if (panelMetaMonthEl) panelMetaMonthEl.value = meta.month == null ? "" : text(meta.month);
@@ -501,11 +509,79 @@
       renderTopLines();
       // 全局设置兜底（学段收年级候选、学科补空）：只在空着时动手，填完照常落库。
       fields.applyGlobalsFallback();
+      renderFillState(meta);
     }
 
     // ---------- 批次切换 ----------
 
-    function loadBatchMeta(batchId) {
+    function autofillMissing(meta) {
+      if (!meta) return true;
+      var hasRegion = Boolean(meta.region_id || text(meta.region));
+      var hasSchool = Boolean(meta.school_id
+        || (Array.isArray(meta.school_ids) && meta.school_ids.length));
+      var hasLevel = Boolean(meta.exam_level_id || text(meta.exam_level));
+      return !(hasRegion && hasSchool && hasLevel);
+    }
+
+    /** 还在补，而且确实还有缺的字典字段：老师手填齐了就不必再提示 / 轮询。 */
+    function autofillDegraded(meta) {
+      var block = meta && meta.autofill;
+      return Boolean(block && block.degraded) && autofillMissing(meta);
+    }
+
+    function stopFillPoll() {
+      if (fillPollTimer) {
+        window.clearTimeout(fillPollTimer);
+        fillPollTimer = 0;
+      }
+      fillPollCount = 0;
+      fillPollBusy = false;
+    }
+
+    /**
+     * 降级补全的短轮询：只在 meta.autofill.degraded 为真时跑，补完即停。
+     * 走 silent 模式——不藏整段、不摆加载态，老师正在看 / 正在填的字段不闪。
+     */
+    function pollFillOnce(batchId) {
+      if (!batchId || fillPollTimer || fillPollBusy) return;
+      if (fillPollCount >= FILL_POLL_LIMIT) return;
+      fillPollTimer = window.setTimeout(function () {
+        fillPollTimer = 0;
+        if (text(panel.batchId) !== batchId) { stopFillPoll(); return; }
+        fillPollCount += 1;
+        fillPollBusy = true;
+        loadBatchMeta(batchId, { silent: true }).then(function (card) {
+          fillPollBusy = false;
+          if (card && autofillDegraded(panel.batchMeta)) {
+            // 补写窗口走完仍然缺：改口径为「没补全」，别一直说「还在补」。
+            if (fillPollCount >= FILL_POLL_LIMIT) renderFillState(panel.batchMeta);
+            else pollFillOnce(batchId);
+          } else {
+            stopFillPoll();
+          }
+        }, function () {
+          fillPollBusy = false;
+          pollFillOnce(batchId);
+        });
+      }, 1000);
+    }
+
+    function renderFillState(meta) {
+      var degraded = autofillDegraded(meta);
+      var exhausted = degraded && fillPollCount >= FILL_POLL_LIMIT;
+      if (panelMetaFillNoteEl) {
+        panelMetaFillNoteEl.hidden = !degraded;
+        panelMetaFillNoteEl.textContent = !degraded ? ""
+          : exhausted
+            ? "● 元数据没补全：字典读取超时，请手动填写学校 / 地区 / 考试层级"
+            : "● 元数据补全中：学校 / 地区 / 考试层级稍后自动填上";
+      }
+      if (degraded && text(panel.batchId)) pollFillOnce(text(panel.batchId));
+      else if (!degraded) stopFillPoll();
+    }
+
+    function loadBatchMeta(batchId, options) {
+      var silent = Boolean(options && options.silent);
       var id = text(batchId);
       // 同一批回执 + 光标在这一屏里：绝不整段 hidden（焦点当场丢，就是「闪」的根）。
       var typing = id === text(panel.schoolBatchId) && focusInsideMeta();
@@ -515,10 +591,11 @@
         panel.batchMeta = {};
         panel.schools = [];
         setMetaLoading(false);
+        stopFillPoll();
         renderBatchMeta();
         return Promise.resolve(null);
       }
-      if (!typing) setMetaLoading(true);
+      if (!typing && !silent) setMetaLoading(true);
       return hostCall("pending.batch_list", {}).then(function (result) {
         var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
         var card = null;
@@ -526,14 +603,17 @@
           if (text(cards[index].batch_id) === id) { card = cards[index]; break; }
         }
         if (!card) return null;
+        // 静默轮询与切批可能同时在飞：响应回来时已经换了一批就丢弃，
+        // 不许上一批的 meta 把老师刚打开的这一批覆盖掉。
+        if (text(panel.batchId) !== id) return null;
         panel.batchCard = card;
         panel.batchMeta = (card.meta && typeof card.meta === "object") ? card.meta : {};
-        if (!typing) setMetaLoading(false);
+        if (!typing && !silent) setMetaLoading(false);
         // 一次画好：值、字典 ID、卷名全来自 meta_json，不再现场解析。
         renderBatchMeta();
         return card;
       }).catch(function () {
-        if (!typing) setMetaLoading(false);
+        if (!typing && !silent) setMetaLoading(false);
         renderBatchMeta();
         return null;
       });

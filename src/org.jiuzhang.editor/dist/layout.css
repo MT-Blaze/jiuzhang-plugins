@@ -723,6 +723,19 @@ body {
   color: #6b6459;
 }
 
+/* 预填降级：学校 / 地区 / 考试层级还在后台补全（文字 + 圆点，不只靠颜色）。 */
+.ed-batch-fill {
+  flex: 0 1 auto;
+  padding: 4px 10px;
+  border: 1px dashed #b07d2b;
+  border-radius: 8px;
+  background: #fdf6e7;
+  color: #8a5a12;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .ed-basket-foot {
   width: 100%;
   margin-top: auto;

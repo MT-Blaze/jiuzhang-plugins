@@ -313,6 +313,18 @@
   letter-spacing: 0.04em;
 }
 
+/* 预填降级的显形：带「●」与文字，不只靠颜色；补完由脚本隐藏。 */
+.ep-meta-fill {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: #8a5a12;
+  text-align: right;
+}
+
+.ep-meta-fill[hidden] { display: none; }
+
 /* ---------- 公共层右下角的【确定】 ---------- */
 
 .ep-meta-confirm {

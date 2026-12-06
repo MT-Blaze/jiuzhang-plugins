@@ -132,13 +132,26 @@ def _pool_row(pool_id: str) -> Any:
     return row
 
 
-def list_pool(*, tier: Any = None) -> dict[str, Any]:
+# 一页最多给多少条：再大就失去分页的意义（前端按 20 条一页拉，这里兜住手写的 limit）。
+MAX_POOL_PAGE = 200
+
+
+def list_pool(*, tier: Any = None, limit: Any = None,
+              offset: Any = None) -> dict[str, Any]:
     """池子列表：默认按「像的程度」降序（判据 5.2 的排序口径由数据层给足）。
 
     ``tier`` 只是**读侧过滤**（按档位取候选，判据 4.3）：档位不落盘，
     每次请求现算，严档只看「确定＋很像」，宽档全给。
+
+    ``limit``/``offset`` 是**分页**（任务卡「查重结果列表分页」）：不传就是老口径——
+    整份列表一次给全（老前端与内部调用不受影响）。给了 ``limit`` 就只回这一页，
+    ``total`` 仍是**过滤后的总条数**（不是这一页的条数），前端据此算还有没有下一页。
+    ``limit`` 夹进 [1, MAX_POOL_PAGE]；``offset`` 负数当 0——这两个是读侧参数，
+    越界只会少给，绝不把库拖垮。
     """
-    limit = bank_dedupe.normalize_tier(tier) if tier else None
+    level = bank_dedupe.normalize_tier(tier) if tier else None
+    page_size = _page_number(limit, MAX_POOL_PAGE)
+    start = max(0, _page_number(offset, 0))
     con = connect()
     try:
         rows = con.execute(
@@ -147,10 +160,31 @@ def list_pool(*, tier: Any = None) -> dict[str, Any]:
     finally:
         con.close()
     items = [_row_view(row) for row in rows]
-    if limit is not None:
-        items = [item for item in items if bank_dedupe.accepts(item["level"], limit)]
-    return {"items": items, "total": len(items), "tier": limit or "",
-            "default_tier": bank_dedupe.DEFAULT_TIER}
+    if level is not None:
+        items = [item for item in items if bank_dedupe.accepts(item["level"], level)]
+    total = len(items)
+    if page_size:
+        items = items[start:start + page_size]
+    return {"items": items, "total": total, "tier": level or "",
+            "default_tier": bank_dedupe.DEFAULT_TIER,
+            "limit": page_size, "offset": start}
+
+
+def _page_number(value: Any, cap: int) -> int:
+    """分页参数归一：不是整数就当没传（0），负数当 0，上限夹到 cap。
+
+    ``limit`` 与 ``offset`` 共用这一条：``limit=0`` 表示「不分页」（老口径），
+    ``offset`` 的 cap 是 0（不设上限，否则翻不到后页）。
+    """
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    if number <= 0:
+        return 0
+    if cap and number > cap:
+        return cap
+    return number
 
 
 def get_entry(pool_id: str, *, tier: Any = None) -> dict[str, Any]:

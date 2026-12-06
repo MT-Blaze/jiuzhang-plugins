@@ -185,6 +185,34 @@
   }
 
   /**
+   * 预填降级的显形（2026-12-06）：字典慢过 100ms 预算时，这一批只写进了文件名
+   * 规则命中的值，学校 / 地区 / 考试层级还在后台补。给一行文字状态，别让老师
+   * 以为永远填不上；补完由 refreshBatches 的短轮询自动重画。
+   */
+  function autofillPending(card) {
+    var meta = card && card.meta;
+    var block = meta && meta.autofill;
+    if (!block || !block.degraded) return false;
+    var hasRegion = Boolean(meta.region_id || meta.region);
+    var hasSchool = Boolean(meta.school_id
+      || (Array.isArray(meta.school_ids) && meta.school_ids.length));
+    var hasLevel = Boolean(meta.exam_level_id || meta.exam_level);
+    return !(hasRegion && hasSchool && hasLevel);
+  }
+
+  function renderBatchAutofill(card, row) {
+    if (!autofillPending(card)) return;
+    var text = fillSweepCount >= FILL_SWEEP_LIMIT
+      ? "元数据补全超时，请手动填写"
+      : "元数据补全中…";
+    var note = el("span", "ed-batch-fill", text);
+    note.setAttribute("data-autofill-status", "degraded");
+    note.setAttribute("role", "status");
+    note.title = "字典刚就绪：学校 / 地区 / 考试层级正在后台补全，完成后这一行会自动更新";
+    row.appendChild(note);
+  }
+
+  /**
    * 首屏：批次列表。一张卡片先说「这是哪份卷子」（原始文件名），
    * 再给时间和批次号，右边是待审题数。审完的整行变灰沉底、点不动。
    */
@@ -259,6 +287,8 @@
       renderDeleteBatchButton(card, row);
       // 失败徽标与清单：独立渲染，下架与否只动这一行。
       renderBatchFailure(card, row);
+      // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一行状态。
+      renderBatchAutofill(card, row);
       // 行改成了 div（多一颗按钮后按钮不能再套按钮），整行的内边距与缝隙就没人接了：
       // hover 还亮着、点下去却不动，老师只当卡了。这里补一层行级点击，
       // 两颗按钮已经各自绑好动作，只收它们没吃到的那部分。
@@ -280,6 +310,10 @@
   var purgeSelected = {};
   var purgeBatchId = "";
   var purgeBusy = false;
+  // 预填降级的短轮询：补完就停，不做常驻定时器（最多 ~30s，与后台补写同一窗口）。
+  var FILL_SWEEP_LIMIT = 25;
+  var fillSweepTimer = 0;
+  var fillSweepCount = 0;
 
   function purgeCheckedIds() {
     var ids = Object.keys(purgeSelected).filter(function (id) { return purgeSelected[id]; });
@@ -503,6 +537,31 @@
     if (deps.dom.aiConfigModalEl) deps.dom.aiConfigModalEl.hidden = state.mode !== "ai_config";
   }
 
+  function anyAutofillDegraded(cards) {
+    return (cards || []).some(autofillPending);
+  }
+
+  /**
+   * 有批次还在补预填就短轮询：后台补写只改 meta_json、不推事件，列表必须自己
+   * 再读一次才看得见。补完 / 超过窗口立刻停，绝不留常驻定时器。
+   */
+  function scheduleFillSweep(cards) {
+    if (!anyAutofillDegraded(cards)) {
+      if (fillSweepTimer) {
+        window.clearTimeout(fillSweepTimer);
+        fillSweepTimer = 0;
+      }
+      fillSweepCount = 0;
+      return;
+    }
+    if (fillSweepTimer || fillSweepCount >= FILL_SWEEP_LIMIT) return;
+    fillSweepTimer = window.setTimeout(function () {
+      fillSweepTimer = 0;
+      fillSweepCount += 1;
+      refreshBatches();
+    }, 1200);
+  }
+
   /** 重新拉一遍批次卡片：未审数、总数与「审完变灰」都以底座那边的账为准。 */
   function refreshBatches() {
     return hostCall("pending.batch_list", {}).then(function (result) {
@@ -517,6 +576,7 @@
       }
       // 首屏要把最新的批次卡片推给辅助栏：它据此显示原文件名、标准名与公共元数据。
       if (state.mode === "list") publishSelection();
+      scheduleFillSweep(cards);
       return cards;
     }).catch(function (error) {
       dockWarn("批次列表没拉下来：" + ((error && error.message) || "未知原因"), errorDetail(error));

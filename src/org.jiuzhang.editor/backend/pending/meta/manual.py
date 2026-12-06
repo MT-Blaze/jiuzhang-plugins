@@ -63,7 +63,10 @@ def mark_manual(previous: Any, meta: Any) -> dict[str, Any]:
     after["autofill"] = {
         "source_name": str(block.get("source_name") or ""),
         "applied_at": str(block.get("applied_at") or questions.now_iso()),
-        "degraded": False,
+        # 降级标记跟着上一版走：老师先手填了层级 / 年份时，后台补写还要继续把
+        # 空着的地区、学校补上。把它抹成 False，has_user_meta 的幂等闸就会把
+        # 这一批当成「已填满」，降级时丢掉的那些字段从此再也补不回来。
+        "degraded": bool(block.get("degraded")),
         "dict_ms": block.get("dict_ms") or 0.0,
         "applied": [],
         "kept": [],

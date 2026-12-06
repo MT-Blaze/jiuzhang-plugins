@@ -81,6 +81,7 @@
       var panelMetaSummaryEl = document.getElementById("epMetaSummary");
       var panelMetaConfirmEl = document.getElementById("epMetaConfirm");
       var panelMetaConfirmNoteEl = document.getElementById("epMetaConfirmNote");
+      var panelMetaFillNoteEl = document.getElementById("epMetaFillNote");
       var panelGhostKnowledgeMenuEl = document.getElementById("epGhostKnowledgeMenu");
       var panelApproveEl = document.getElementById("epApprove");
       // AI 配置与批量识别（终极军令 任务一/三）：入口在辅助栏顶部与底部动作区。
@@ -286,6 +287,7 @@
       panelMetaSummaryEl: panelMetaSummaryEl,
       panelMetaConfirmEl: panelMetaConfirmEl,
       panelMetaConfirmNoteEl: panelMetaConfirmNoteEl,
+      panelMetaFillNoteEl: panelMetaFillNoteEl,
       panelGhostKnowledgeMenuEl: panelGhostKnowledgeMenuEl,
       panelApproveEl: panelApproveEl,
       panelAiConfigEl: panelAiConfigEl,

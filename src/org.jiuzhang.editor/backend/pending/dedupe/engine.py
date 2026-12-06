@@ -69,6 +69,28 @@ from .groups import (  # noqa: F401
     group_duplicates,
     drop_fingerprints,
 )
+# 任务卡「查重加分页 / 增量指纹」：主库**分批读**与增量指纹住在 bankscan，本文件只留编排
+# （取池内行、跑一轮、把进度/游标/结论落库）。原位 re-export，外部照旧按 dedupe.* 取用。
+from . import bankscan
+from .bankscan import reset_fingerprints, scan_batch_size  # noqa: F401
+# 落库层（两张表的读写 + 进度文案 + 进度检查点的复原）整块搬在 scanstore，原位 re-export：
+# 外部照旧用 dedupe._write_scan_rows / dedupe._load_scan / dedupe.persist_scan_in_txn。
+from . import scanstore
+from .scanstore import (  # noqa: F401
+    _active_lock,
+    _active_scans,
+    _load_scan,
+    _parse_progress,
+    _persist_scan,
+    _progress_message,
+    _read_findings,
+    _replace_findings,
+    _restore_findings,
+    _stored_findings,
+    _stored_generation,
+    _write_scan_rows,
+    persist_scan_in_txn,
+)
 
 # ------------------------------------------------------------ 批次查重清单（一键剔除）
 
@@ -178,8 +200,11 @@ _scan_cache: dict[str, dict[str, Any]] = {}
 # 发起世代号（[DESIGN-2 勘误·二] ②）：只允许世代更大者覆盖缓存，与 status 无关。
 # 只在 ``_scan_lock`` 内读写；落库时也带上，让重启后的新一代不会用旧结论盖新结论。
 _scan_seq = 0
-# 候选上限：一批最多回投这么多条（按「越像越前」截断），``truncated`` 如实报截了多少。
-MAX_CANDIDATES = 200
+# 进程内正在扫的批次（_active_scans / _active_lock）住在 scanstore：running 行只有在
+# 集合里才算「真在扫」，否则是上次被 kill 留下的检查点（重启续扫仍从游标接）。
+# 候选上限：一批最多回投这么多条（按题号 + 档位截断），``truncated`` 如实报截了多少。
+# 尺子只有一把：分批扫描与 collect_candidates 共用 bankscan 里那一枚。
+MAX_CANDIDATES = bankscan.MAX_CANDIDATES
 
 
 def _group_counts(groups: Any) -> tuple[int, int]:
@@ -337,161 +362,82 @@ def collect_candidates(pool_rows: list[Any], main_rows: list[Any], *,
     }
 
 
-def _write_scan_rows(con: Any, batch_id: str, state: dict[str, Any],
-                     candidates: list[dict[str, Any]]) -> bool:
-    """在**给定连接**里落初查结论：不 commit、不 close——调用方说了算。
+def _take_scan_seq(minimum: int = 0) -> int:
+    """取世代号：按「读取发起时刻」排序，取号必须早于真正开扫。
 
-    这是抽走事务要用的那一半（军令 #32 · S6 缺陷 2 收口）：「写池行＋删待审行＋
-    刷新批次账目＋落 ``done``」必须一次提交同时对外可见，所以这几条 SQL 得跟着
-    ``pool.admit_from_scan`` 那把 ``BEGIN IMMEDIATE`` 走，而不是等它提交完
-    再另起连接补写——那正是「池里已经有题、卡片还说全在待审」这一拍的来源。
-
-    回 ``True`` 表示真的写了这一代；被世代号挡下（库里已有更晚发起的结论）回 ``False``。
+    ``minimum`` 是库里已落的那一代（重启后进程内计数从 0 起，续扫时必须压过它，
+    否则 ``_write_scan_rows`` 的世代闸门会把这一轮的结论整条丢掉）。
     """
-    stored = con.execute("SELECT generation FROM dedupe_scans WHERE batch_id = ?",
-                         (batch_id,)).fetchone()
-    if stored is not None and int(stored["generation"] or 0) > int(state.get("seq") or 0):
-        return False
-    con.execute(
-        "INSERT OR REPLACE INTO dedupe_scans (batch_id, provider_id, status, scanned,"
-        " redundant, batch_redundant, bank_redundant, main_scanned, tier, truncated,"
-        " code, retryable, message, finished_at, generation)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (batch_id, str(state.get("provider_id") or ""), str(state["status"]),
-         int(state.get("scanned") or 0), int(state.get("redundant") or 0),
-         int(state.get("batch_redundant") or 0), int(state.get("bank_redundant") or 0),
-         int(state.get("main_scanned") or 0), str(state.get("tier") or bank_dedupe.DEFAULT_TIER),
-         1 if state.get("truncated") else 0, str(state.get("code") or ""),
-         1 if state.get("retryable") else 0, str(state.get("message") or ""),
-         str(state.get("at") or questions.now_iso()),
-         int(state.get("seq") or 0)))
-    # 抹账只发生在「这一代要重写 findings」的时候（G2·S1）：``failed`` 态不动旧行——
-    # 一次重扫失败就把上一轮已存的 findings 抹平，卡片与琥珀灯会同时断账（判据 3.3/3.4）。
-    # 幂等口径定死为：**同一批的 findings 只由最新一代 done 拥有**，done 重扫整批替换、
-    # 连扫两次同一数据行数不翻倍；failed／非 done 只更新 ``dedupe_scans`` 那一行。
-    if state["status"] != "done":
-        return True
-    con.execute("DELETE FROM dedupe_findings WHERE batch_id = ?", (batch_id,))
-    for item in candidates:
-        con.execute(
-            "INSERT OR REPLACE INTO dedupe_findings (batch_id, item_id, reason,"
-            " keep_id, existing_id, level, percent, similarity, fingerprint,"
-            " signals_json, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (batch_id, str(item["item_id"]), str(item["reason"]),
-             str(item.get("keep_id") or ""), str(item.get("existing_id") or ""),
-             str(item["level"]), int(item.get("percent") or 0),
-             float(item.get("similarity") or 0.0),
-             str(item.get("fingerprint") or ""),
-             wire.dumps(item.get("signals") or [], ensure_ascii=False),
-             str(state.get("at") or questions.now_iso())))
-    return True
+    global _scan_seq
+    with _scan_lock:
+        _scan_seq = max(_scan_seq, int(minimum or 0)) + 1
+        return _scan_seq
 
 
-def persist_scan_in_txn(con: Any, batch_id: str, state: dict[str, Any]) -> bool:
-    """给抽走事务用的挂点：把本轮结论写进调用方那条事务里（判据 3.3／3.5）。
-
-    只在结论是 ``done``／``failed`` 时写；写了回 ``True``，让 ``_publish_scan``
-    知道库里已经有这一代、不必再补一次（补了就是把同一份账写两遍，还多出一次可见翻转）。
-    """
-    if not isinstance(state, dict) or str(state.get("status") or "") not in ("done", "failed"):
-        return False
-    return _write_scan_rows(con, str(batch_id or ""), state,
-                            list(state.get("candidates") or []))
-
-
-def _persist_scan(batch_id: str, state: dict[str, Any], candidates: list[dict[str, Any]]) -> None:
-    """把一次初查的结论写进 ``dedupe_scans`` + ``dedupe_findings``（判据 3.3）。
-
-    世代号比库里那条大才写：两个后台线程同时在扫（重启后立刻又入题）时，
-    落库顺序可能和发起顺序相反，旧代不能盖新代——与进程内缓存同一规矩。
-    写失败只记日志、不改内存结论：初查是显形增强，绝不让它把导入牵连坏。
-
-    同步入口（``admit=False``）走这一条自开连接；后台抽走链的结论由
-    :func:`persist_scan_in_txn` 随池行一并提交，不再经过这里。
-    """
+def _resume_point(batch_id: str, provider_id: str) -> dict[str, Any] | None:
+    """上一轮被 kill 时留下的检查点：同题库、``running``、游标可读才算数。"""
     con = connect()
-    try:
-        _write_scan_rows(con, batch_id, state, candidates)
-        con.commit()
-    finally:
-        con.close()
-
-
-def _load_scan(batch_id: str, con: Any = None) -> dict[str, Any] | None:
-    """重启后回读初查结论；库里没有这一批就是真没扫过（``None`` → ``pending``）。
-
-    ``con`` 传入时**只用这条连接**、既不自开也不关（G5）：批次卡片要在同一条读事务里
-    把「结论＋待审数＋池内数」一次读齐，结论另开一条连接就会读到比计数更新的一代。
-    """
-    own = con is None
-    if own:
-        con = connect()
     try:
         row = con.execute("SELECT * FROM dedupe_scans WHERE batch_id = ?",
                           (batch_id,)).fetchone()
-        if row is None:
+        if row is None or str(row["status"] or "") != "running":
             return None
-        state: dict[str, Any] = {
-            "status": str(row["status"]),
-            "provider_id": str(row["provider_id"]),
-            "tier": str(row["tier"] or bank_dedupe.DEFAULT_TIER),
-            "truncated": bool(row["truncated"]),
-            "at": str(row["finished_at"]),
-            "seq": int(row["generation"] or 0),
-        }
-        if state["status"] != "done":
-            # 失败态只回失败态该有的键：把「0 条重复」的账目一起带回去，
-            # 读的人就分不清「扫过没重复」和「压根没扫成」（判据 3.4）。
-            if row["code"]:
-                state["code"] = str(row["code"])
-                state["retryable"] = bool(row["retryable"])
-            if row["message"]:
-                state["message"] = str(row["message"])
-            state["candidates"] = []
-            return state
-        state.update({
-            "scanned": int(row["scanned"] or 0),
-            "redundant": int(row["redundant"] or 0),
-            "batch_redundant": int(row["batch_redundant"] or 0),
-            "bank_redundant": int(row["bank_redundant"] or 0),
-            "main_scanned": int(row["main_scanned"] or 0),
-        })
-        candidates: list[dict[str, Any]] = []
-        for found in con.execute(
-                "SELECT item_id, reason, keep_id, existing_id, level, percent,"
-                " fingerprint, similarity, signals_json FROM dedupe_findings"
-                " WHERE batch_id = ? ORDER BY item_id ASC", (batch_id,)):
-            candidates.append({
-                "item_id": str(found["item_id"]),
-                "reason": str(found["reason"]),
-                "keep_id": str(found["keep_id"] or ""),
-                "existing_id": str(found["existing_id"] or ""),
-                "level": str(found["level"]),
-                "label": LEVEL_LABELS_TEXT.get(str(found["level"]), ""),
-                "percent": int(found["percent"] or 0),
-                "fingerprint": str(found["fingerprint"] or ""),
-                "similarity": float(found["similarity"] or 0.0),
-                "signals": wire.loads(found["signals_json"] or "[]"),
-            })
-        # 与 ``collect_candidates`` 的成序**完全一致**（题号优先，再按档位）：
-        # 重启前后是同一份账，差别只在内存里还是库里。
-        candidates.sort(key=lambda item: (item["item_id"],
-                                          bank_dedupe.level_rank(item["level"])))
-        state["candidates"] = candidates
-        state["candidate_count"] = len(candidates)
-        return state
+        if str(row["provider_id"] or "") != str(provider_id or ""):
+            return None
+        progress = _parse_progress(row["message"])
+        page = int(progress.get("page") or 0)
+        if page <= 0:
+            return None
+        candidates = _read_findings(con, batch_id)
     finally:
-        if own:
-            con.close()
+        con.close()
+    return {
+        "page": page,
+        "id": str(progress.get("id") or ""),
+        "done": int(progress.get("done") or 0),
+        "compared": int(progress.get("compared") or 0),
+        "truncated": bool(row["truncated"]),
+        "candidates": candidates,
+        "generation": int(row["generation"] or 0),
+    }
 
 
-def _take_scan_seq() -> int:
-    """取世代号：按「读取发起时刻」排序，取号必须早于真正开扫。"""
-    global _scan_seq
-    with _scan_lock:
-        _scan_seq += 1
-        return _scan_seq
+def _progress_writer(batch_id: str, provider_id: str, seq: int) -> Any:
+    """一页一次的检查点：进度行＋候选摘要落库，并打一条 INFO 进度日志。
+
+    写失败只记日志、不打断扫描——进度是显形增强，不许把初查本身带崩。
+    """
+    def write(snapshot: dict[str, Any]) -> None:
+        state = {
+            "status": "running",
+            "provider_id": str(provider_id or ""),
+            "scanned": int(snapshot.get("scanned") or 0),
+            "redundant": int(snapshot.get("redundant") or 0),
+            "batch_redundant": int(snapshot.get("batch_redundant") or 0),
+            "bank_redundant": int(snapshot.get("bank_redundant") or 0),
+            "main_scanned": int(snapshot.get("done") or 0),
+            "tier": str(snapshot.get("tier") or bank_dedupe.DEFAULT_TIER),
+            "truncated": bool(snapshot.get("truncated")),
+            "message": _progress_message(snapshot),
+            "at": questions.now_iso(),
+            "seq": seq,
+            "candidates": list(snapshot.get("candidates") or []),
+        }
+        try:
+            con = connect()
+            try:
+                _write_scan_rows(con, batch_id, state, state["candidates"])
+                con.commit()
+            finally:
+                con.close()
+        except Exception as error:
+            logging.getLogger("uvicorn.error").warning(
+                "待审批次初查进度落库失败 batch=%s err=%r", batch_id, error)
+            return
+        logging.getLogger("uvicorn.error").info(
+            "待审批次初查分批 batch=%s %s", batch_id, state["message"])
+
+    return write
 
 
 def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
@@ -500,19 +446,44 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
     发布（写缓存＋落库）一律交给 :func:`_publish_scan`——判据 3.5 要的是「读到
     ``done`` 的那一刻抽走已经落地」，所以「算完」和「让人看见」必须是两步，
     中间才能插进抽走与抽完后的重算。
+
+    读主库改成**逐页**（``bankscan.scan_batch``）：每页扫完写一次检查点（进度＋游标＋
+    当前候选摘要），主库原文不跨页留存。被 kill 之后重启，只要那一行还是 ``running``，
+    就从游标接着扫；扫失败（异常）则把上一代 findings 原样放回去，再落 ``failed``。
     """
+    provider = str(provider_id or "")
+    previous_findings: list[dict[str, Any]] = []
     try:
-        # **一次初查只读一次主库**（G4）。旧实现读两把不同代的快照：``batch_duplicate_groups``
-        # 里一把（``main_scanned`` 与 ``groups`` 出自它），候选层这里又一把。建批后台线程与
-        # 紧随的 ``approve`` 竞态时，快照 1 为空、快照 2 已含刚入库那行，落盘后跨重启可读，
-        # 同一代结论就自相矛盾：``main_scanned=0 / redundant=0`` 却挂着一条 certain 自匹配，
-        # ``existing_id`` 指向**这条待审自己刚变成的那个 q_**（判据 3.3 的反方向：多报一条
-        # 永不消失的自匹配，不是漏报）。快照在这里取一次，同时喂分组与候选层。
-        main_rows = bank_rows_snapshot(provider_id)
-        result = batch_duplicate_groups(key, str(provider_id or ""), main_rows=main_rows)
+        pool_rows = _pool_rows_for_scan(key)
+        # 上一轮被 kill 留下的检查点（同题库、running、游标可读）。接上之后这一轮就是
+        # 「从第 N 页接着扫」，而不是把已经扫过的页再扫一遍。
+        resume = _resume_point(key, provider)
+        previous_findings = _stored_findings(key)
+        if resume is not None:
+            logging.getLogger("uvicorn.error").info(
+                "待审批次初查续扫 batch=%s 自 page=%s id=%s（已扫 %s 行）",
+                key, resume.get("page"), resume.get("id") or "", resume.get("done"))
+        with _active_lock:
+            _active_scans.add(key)
+        try:
+            result = bankscan.scan_batch(
+                pool_rows, provider,
+                resume=None if resume is None else {
+                    "page": resume["page"], "id": resume["id"],
+                    "done": resume["done"], "compared": resume["compared"],
+                    "truncated": resume["truncated"],
+                    "candidates": resume["candidates"],
+                },
+                on_progress=_progress_writer(key, provider, seq),
+            )
+        finally:
+            with _active_lock:
+                _active_scans.discard(key)
     except Exception as error:  # 展示层初查：任何异常都只落缓存与一条日志，不冒回调用方
         logging.getLogger("uvicorn.error").warning(
             "待审批次初查失败 batch=%s err=%s", key, error)
+        # G2·S1：扫失败**不许**把上一代已落盘的 findings 抹平（进度检查点写过这一批的行）。
+        _restore_findings(key, previous_findings)
         # 库文件被同名非 SQLite 覆盖：路径与字节数已经由 bankfile 写进异常消息，
         # 卡片与接口照原样显示这句话，绝不把 sqlite3 的原始错误当成「主库读不通」。
         corrupt = isinstance(error, bankfile.BankDatabaseCorrupt)
@@ -524,28 +495,17 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
                        else "初查失败、可重试：主库读不通，本批结论未出。",
             "at": questions.now_iso(),
             "seq": seq,
-            "provider_id": str(provider_id or ""),
+            "provider_id": provider,
             "tier": bank_dedupe.DEFAULT_TIER,
             "candidates": [],
         }
         return state
-    batch_count, bank_count = _group_counts(result.get("groups"))
-    # **重复条数只有一把尺子**（G2·C2）：批内／主库两个分区都来自 ``groups`` 的 drop，
-    # ``redundant`` 就取这两个分区之和，与 ``app/api/pending.py:233``「redundant 是两组
-    # drop 的并集条数」以及批次卡片「疑似重复 N（批内 X ／ 主库 Y）」三数相加同源。
-    # ``pending/dedupe/groups.py`` 的 ``recompute``／``drop_ids`` 仍是默认勾选集与重算集，
-    # 但它们不再充当「重复条数」——两套口径并存时卡片迟早对不平（判据 5.4）。
+    # **重复条数只有一把尺子**（G2·C2）：批内／主库两个分区都来自 groups 的 drop，
+    # redundant 就取这两个分区之和，与批次卡片的「疑似重复 N（批内 X ／ 主库 Y）」同源。
+    batch_count = int(result.get("batch_redundant") or 0)
+    bank_count = int(result.get("bank_redundant") or 0)
     redundant_total = batch_count + bank_count
-    try:
-        # 候选层**复用上面那一份快照**（G4 顺带修掉这里的假注释：原话写「主库行只读一次」，
-        # 实现却在候选层这一行又读了一次）。读不通时不再影响账目——上面只读过一次，这里只算候选。
-        found = collect_candidates(_pool_rows_for_scan(key), main_rows,
-                                   fingerprints=result.get("drop_fingerprints") or {})
-    except Exception as error:  # 候选层出错不影响已算出的账目：照旧报数，候选留空
-        logging.getLogger("uvicorn.error").warning(
-            "待审批次候选清单生成失败 batch=%s err=%r", key, error)
-        found = {"candidates": [], "truncated": False, "tier": bank_dedupe.DEFAULT_TIER}
-    candidates = found["candidates"]
+    candidates = list(result.get("candidates") or [])
     state = {
         "status": "done",
         "scanned": int(result.get("scanned") or 0),
@@ -554,12 +514,22 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
         "bank_redundant": bank_count,
         "main_scanned": int(result.get("main_scanned") or 0),
         "candidate_count": len(candidates),
-        "truncated": bool(found.get("truncated")),
-        "tier": str(found.get("tier") or bank_dedupe.DEFAULT_TIER),
+        "truncated": bool(result.get("truncated")),
+        "tier": str(result.get("tier") or bank_dedupe.DEFAULT_TIER),
         "at": questions.now_iso(),
         "seq": seq,
-        "provider_id": str(provider_id or ""),
+        "provider_id": provider,
         "candidates": candidates,
+        # 分批与增量的证据（纯增量键；不落库，重启后回读只剩结论，见 _load_scan）
+        "batches": int(result.get("batches") or 0),
+        "batch_size": int(result.get("batch_size") or 0),
+        "compared": int(result.get("compared") or 0),
+        "cursor": dict(result.get("cursor") or {}),
+        "resumed_from": result.get("resumed_from"),
+        "text_keys_reused": int(result.get("text_keys_reused") or 0),
+        "text_keys_recomputed": int(result.get("text_keys_recomputed") or 0),
+        "fingerprints_reused": int(result.get("fingerprints_reused") or 0),
+        "fingerprints_recomputed": int(result.get("fingerprints_recomputed") or 0),
     }
     return state
 
@@ -600,7 +570,12 @@ def warm_batch_scan(batch_id: str, provider_id: str, *, admit: bool = False) -> 
     key = str(batch_id or "")
     if not key:
         return
-    seq = _take_scan_seq()
+    # 世代号必须压过库里那一代：重启后的进程内计数从 0 起，续扫要能写进去。
+    seq = _take_scan_seq(_stored_generation(key))
+    # 开扫前把这一批的旧结论从进程内缓存撤掉：这一段时间里读到的应该是**进度**，
+    # 而不是上一次的 done（缓存记的是「发布那一刻」，这里正是发布前的窗口）。
+    with _scan_lock:
+        _scan_cache.pop(key, None)
     state = _run_scan(key, provider_id, seq)
     persisted = False
     if admit and state.get("status") == "done":
