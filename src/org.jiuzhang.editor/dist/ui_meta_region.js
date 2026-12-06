@@ -15,6 +15,10 @@
  * - 第三格输入框由本模块**就地建**（克隆第二格的样式与无障碍属性），不动 index.html
  *   与 ui_dom：面板来源里没有第三个槽位，而这个模块本来就管「这一格怎么联动」。
  *
+ * 2026-12-06 交互（用户拍板）：三格「点开即全列」——省 36 / 市 334 / 县区 2844，
+ * 只渲染前 200 条 + 一行「继续输入缩小范围」；选了上级就按 parent_id 过滤下级，
+ * 直辖市的区落在第二格、第三格锁住；空格 / 失焦落第一个候选（输入法口径）。
+ *
  * 对外只暴露读的那几个（getValue / getId / setByName / sync / items）：
  * 字段层据此拿「最深一级」的值与主键，本模块不碰别的字段。
  */
@@ -24,6 +28,16 @@
   // 与 ui_meta_school_region.REGION_SUFFIXES 同一份、同一顺序：两边拼出来的
   // region 文本必须逐字相同，否则 upsert_school 反查回来的层级会不一样。
   var SUFFIXES = ["特别行政区", "自治区", "自治州", "地区", "省", "市", "盟", "县", "区"];
+
+  // 三格的占位一律短句：半截话（「这个省下面…」「这一级没…」）不许再出现。
+  var PLACEHOLDER = {
+    province: "选择省份",
+    city: "选择市/州",
+    county: "选择区县",
+    noCity: "该省下无地市",
+    countyUnderCity: "该市下无区县",
+    countyUnderProvince: "该省下无区县"
+  };
 
   function text(value) { return String(value == null ? "" : value).trim(); }
 
@@ -44,6 +58,9 @@
     var rows = options.rows || function () { return []; };
     var onChanged = options.onChanged || function () {};
     var county = options.county || buildCounty();
+    // 上一轮确认过的省 / 市：只有真的换了才清下游，重选同一项不动下面。
+    var lastProvince = "";
+    var lastCity = "";
 
     function levelOf(row) {
       var level = Number(row && row.level);
@@ -81,22 +98,44 @@
     }
 
     // ---------- 父子关系：只认 parent_id，不按名字猜 ----------
+    // 3214 行区划先把「主键 → 行」「父键 → 子行」建好（字典换一份才重建）；判据不变。
+
+    var index = { source: null, byId: {}, children: {}, levels: {} };
+
+    function ensureIndex() {
+      var source = rows() || [];
+      if (index.source === source) return index;
+      var byId = {};
+      var children = {};
+      var levels = {};
+      source.forEach(function (row) {
+        if (!row) return;
+        byId[text(row.id)] = row;
+        var level = levelOf(row);
+        (levels[level] || (levels[level] = [])).push(row);
+        if (row.parent_id == null) return;
+        var parent = text(row.parent_id);
+        (children[parent] || (children[parent] = [])).push(row);
+      });
+      index = { source: source, byId: byId, children: children, levels: levels };
+      return index;
+    }
 
     function childrenOf(row, level) {
       if (!row || row.id == null) return [];
-      var parent = text(row.id);
-      return pool().filter(function (item) {
-        return levelOf(item) === Number(level) && text(item.parent_id) === parent;
+      var children = ensureIndex().children[text(row.id)] || [];
+      return children.filter(function (item) {
+        return levelOf(item) === Number(level);
       }).sort(bySort);
     }
 
     function rowOf(id) {
-      var wanted = text(id);
-      var list = pool();
-      for (var index = 0; index < list.length; index += 1) {
-        if (text(list[index].id) === wanted) return list[index];
-      }
-      return null;
+      return ensureIndex().byId[text(id)] || null;
+    }
+
+    /** 某一级的全部行（还没选上级、点开全列表时用）：按 sort_order / 名字排。 */
+    function allOfLevel(level) {
+      return (ensureIndex().levels[Number(level)] || []).slice().sort(bySort);
     }
 
     function rowByName(name, level, within) {
@@ -108,8 +147,12 @@
       return list[0] || null;
     }
 
-    /** 省下面那一级：有地级市给市，没有（直辖市 / 省直管县）直接给区县。 */
+    /**
+     * 省下面那一级：有地级市给市，没有（直辖市 / 省直管县）直接给区县。
+     * 还没选省时给全部 level2：点开市框就能看到 334 条，不必先选省。
+     */
     function secondOf(provinceRow) {
+      if (!provinceRow) return { rows: allOfLevel(2), level: 2 };
       var cities = childrenOf(provinceRow, 2);
       if (cities.length) return { rows: cities, level: 2 };
       var counties = childrenOf(provinceRow, 3);
@@ -158,21 +201,33 @@
 
     // ---------- 第二格 / 第三格 ----------
 
-    /** 第二格候选（供字段层直连）：省不在字典里就空。 */
+    /** 第二格候选（供字段层直连）：省不在字典里就给全部 level2（点开即全列）。 */
     function cityItems(provinceName) {
       var second = secondOf(provinceOf(provinceName));
       return itemsOf(second.rows, second.level === 3 ? countyHint : null);
     }
 
-    /** 第三格候选：市下面的县 / 区 / 县级市；市不在字典里就空。 */
+    /** 第三格候选：市下面的县 / 区 / 县级市；还没选市时给该省全部县区（无省则全国）。 */
     function countyItems(cityName) {
-      return itemsOf(childrenOf(rowByName(cityName, 2), 3), countyHint);
+      var cityRow = rowByName(cityName, 2);
+      if (cityRow) return itemsOf(childrenOf(cityRow, 3), countyHint);
+      var here = provinceOf(province ? province.getValue() : "");
+      return itemsOf(here ? countiesIn(here).sort(bySort) : allOfLevel(3), countyHint);
     }
 
-    /** 第二格的占位：有地级市写「市」，直辖市的区县写「区 / 县」。 */
+    /** 第二格的占位：有地级市写「市/州」，直辖市 / 省直管县时这一格放区县。 */
     function secondPlaceholder(second) {
-      if (!second.rows.length) return "这个省下面没有可选区划";
-      return second.level === 3 ? "区 / 县（可不选）" : "市（可不选）";
+      if (!second.rows.length) return PLACEHOLDER.noCity;
+      return second.level === 3 ? PLACEHOLDER.county : PLACEHOLDER.city;
+    }
+
+    /** 第三格的占位：有候选就是「选择区县」，真没有下级才说清是哪一级没有。 */
+    function countyPlaceholder(second, cityRow, counties) {
+      if (counties.length) return PLACEHOLDER.county;
+      if (second.level === 3) return PLACEHOLDER.countyUnderProvince;
+      if (cityRow) return PLACEHOLDER.countyUnderCity;
+      if (province && text(province.getValue())) return PLACEHOLDER.countyUnderProvince;
+      return PLACEHOLDER.county;
     }
 
     // ---------- 第三格输入框：就地建 ----------
@@ -188,8 +243,8 @@
       input.value = "";
       input.id = "epMetaRegionCounty";
       input.removeAttribute("aria-expanded");
-      input.setAttribute("aria-label", "区县（区划字典第三级，可不选）");
-      input.placeholder = "区县（可不选）";
+      input.setAttribute("aria-label", "区县（区划字典第三级）");
+      input.placeholder = PLACEHOLDER.county;
       var holder = city.input.parentNode;
       if (city.input.nextSibling) holder.insertBefore(input, city.input.nextSibling);
       else holder.appendChild(input);
@@ -198,8 +253,15 @@
         strict: true,
         allowFreeText: false,
         locked: true,
-        emptyText: "先选市 / 县，再选区县",
-        onChange: onChanged
+        // 与省 / 市两格同一套：点开即全列（2844 条只渲染前 200）、空格 / 失焦落第一个。
+        openOnClick: true,
+        maxAll: 200,
+        dedupeBy: "id",
+        pickFirstOnSpace: true,
+        autoPickFirstOnBlur: true,
+        emptyText: "字典里没有这个区县",
+        onChange: onChanged,
+        onAccept: function () { onCountyAccept(); }
       });
     }
 
@@ -214,20 +276,32 @@
         city.setLocked(!secondItems.length);
         if (city.input) city.input.placeholder = secondPlaceholder(second);
       }
+      if (province && province.input) province.input.placeholder = PLACEHOLDER.province;
       syncCounties();
       return second;
     }
 
-    /** 第二格一换：只重排第三格（直辖市的区落在第二格，这里就没有第三级）。 */
+    /**
+     * 第二格一换：只重排第三格（直辖市的区落在第二格，这里就没有第三级）。
+     * 还没选市时给「该省全部县区」；连省也没选就给全国县区（点开即全列）。
+     */
     function syncCounties() {
       if (!county) return;
       var second = secondOf(provinceOf(province ? province.getValue() : ""));
-      var counties = second.level === 3 ? []
-        : itemsOf(childrenOf(rowByName(city ? city.getValue() : "", 2), 3), countyHint);
+      var cityRow = rowByName(city ? city.getValue() : "", 2);
+      var counties;
+      if (second.level === 3) {
+        counties = [];
+      } else if (cityRow) {
+        counties = itemsOf(childrenOf(cityRow, 3), countyHint);
+      } else {
+        var here = provinceOf(province ? province.getValue() : "");
+        counties = itemsOf(here ? countiesIn(here).sort(bySort) : allOfLevel(3), countyHint);
+      }
       county.setItems(counties);
       county.setLocked(!counties.length);
       if (county.input) {
-        county.input.placeholder = counties.length ? "区县（可不选）" : "这一级没有区县";
+        county.input.placeholder = countyPlaceholder(second, cityRow, counties);
       }
     }
 
@@ -295,6 +369,9 @@
         county.setValue(chain.county ? text(chain.county.name) : "",
           chain.county ? chain.county.id : null);
       }
+      // 回填之后把「上一轮」对齐到实际摆好的值：下一步真换省 / 市时才清下游。
+      lastProvince = province ? province.getValue() : "";
+      lastCity = city ? city.getValue() : "";
     }
 
     /**
@@ -367,16 +444,85 @@
       return { province: up ? rowOf(up.parent_id) : null, second: up, county: row };
     }
 
-    /** 组合框上的「选中省」回调：换省即刷新市候选，再让上层去做整批同步。 */
+    /** 组合框上的「选中省」回调：真换了省才清掉下游旧值，再刷新市候选。 */
     function onProvinceAccept() {
+      var name = province ? province.getValue() : "";
+      if (name !== lastProvince) {
+        lastProvince = name;
+        lastCity = "";
+        if (city) city.clear();
+        if (county) county.clear();
+      }
       sync();
       onChanged();
     }
 
-    /** 组合框上的「选中市」回调：刷新区县候选。 */
+    /**
+     * 还没选省就直接点了市 / 直辖市辖区：按这一行的父链把省补上，
+     * 再把该省的市候选换过来。名字与主键都照字典行写，不靠输入框的字面猜。
+     */
+    function adoptCity() {
+      if (!city || !province) return null;
+      var item = city.getItem();
+      var row = item && item.id != null ? rowOf(item.id) : null;
+      if (!row) return null;
+      var level = levelOf(row);
+      if (level !== 2 && level !== 3) return null;
+      var up = row.parent_id == null ? null : rowOf(row.parent_id);
+      if (!up || levelOf(up) > 1) return null;
+      var provinceName = text(up.name);
+      if (text(province.getValue()) !== provinceName) {
+        province.setValue(provinceName, up.id);
+        lastProvince = provinceName;
+        sync();
+        city.setValue(text(row.name), row.id);
+      }
+      return row;
+    }
+
+    /** 组合框上的「选中市」回调：真换了市才清掉县区旧值，再按 parent 重排第三格。 */
     function onCityAccept() {
+      adoptCity();
+      var name = city ? city.getValue() : "";
+      if (name !== lastCity) {
+        lastCity = name;
+        if (county) county.clear();
+      }
       syncCounties();
       onChanged();
+    }
+
+    /**
+     * 组合框上的「选中区县」回调：还没选市就直接点了县区时，按父链把省 / 市补齐；
+     * 直辖市的区属于第二格，补完省就把它的名字放进第二格、第三格随即锁住。
+     */
+    function onCountyAccept() {
+      if (!county) return;
+      var item = county.getItem();
+      var row = item && item.id != null ? rowOf(item.id) : null;
+      if (!row || levelOf(row) !== 3) return;
+      var up = row.parent_id == null ? null : rowOf(row.parent_id);
+      var prov = up && levelOf(up) === 2
+        ? (up.parent_id == null ? null : rowOf(up.parent_id))
+        : up;
+      if (!prov || levelOf(prov) > 1 || !province) return;
+      var provinceName = text(prov.name);
+      if (text(province.getValue()) !== provinceName) {
+        province.setValue(provinceName, prov.id);
+        sync();
+      }
+      lastProvince = provinceName;
+      if (up && levelOf(up) === 2) {
+        city.setValue(text(up.name), up.id);
+        lastCity = text(up.name);
+        syncCounties();
+        county.setValue(text(row.name), row.id);
+      } else {
+        // 直辖市的区：它本身就是第二格里的那一行，第三格随即锁住。
+        city.setValue(text(row.name), row.id);
+        lastCity = text(row.name);
+        syncCounties();
+      }
     }
 
     return {
@@ -387,6 +533,7 @@
       getId: getId,
       getValue: getValue,
       onCityAccept: onCityAccept,
+      onCountyAccept: onCountyAccept,
       onProvinceAccept: onProvinceAccept,
       provinceItems: provinceItems,
       provinceOf: provinceOf,

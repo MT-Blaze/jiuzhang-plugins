@@ -5,9 +5,9 @@
  * 字典里没有的词，离开输入框时要么清空、要么爆红报错，绝不留一个说不清来路的词。
  * 组件不碰业务，回调都在 create(options) 里交给 ui_std_name。
  *
- * 2026-12-05 用户拍板：候选本来就短（层级 7 条、类型 11 条）时，**点一下输入框就把
- * 全部候选列出来**，不必先打一个字；打字只做过滤。开关是 options.openOnClick，
- * 只有层级与类型打开——长字典（地区 31 条）仍然靠打字收窄，一次摊满反而难挑。
+ * 2026-12-05 用户拍板：短字典（层级 7 / 类型 11）点一下输入框就全列，打字只做过滤。
+ * 2026-12-06：地区三级同一条路（省 36 / 市 334 / 县区 2844，上限 200 + 一行缩小提示）；
+ * 空格 / 失焦落第一个候选（输入法口径），候选为空时这两个动作都什么都不选。
  */
 (function (global) {
   "use strict";
@@ -18,6 +18,7 @@
   // 过滤态仍守 12 条，避免窄栏里滚成一条长龙。
   var MAX_ALL = 40;
 
+  function moreNote(total, shown) { var left = total - shown; return left > 0 ? "还有 " + left + " 条，继续输入缩小范围" : ""; }
   function text(value) { return String(value == null ? "" : value); }
 
   function norm(value) {
@@ -60,8 +61,12 @@
     var allowFree = Boolean(options.allowFreeText);
     // 考试主体同时吃历史值与学校远程结果：两边同名的，学校那条优先（才认得出学校）。
     var preferRemote = Boolean(options.preferRemote);
-    // 点一下就全列（层级 / 类型这种短字典）；没打字的过滤态交给它。
+    // 点一下全列；上限与「按主键去重」按字段给；空格 / 失焦落第一个只给地区三格开。
     var openOnClick = Boolean(options.openOnClick);
+    var maxAll = Math.max(1, Number(options.maxAll) || MAX_ALL);
+    var dedupeBy = String(options.dedupeBy || "name");
+    var pickFirstOnSpace = Boolean(options.pickFirstOnSpace);
+    var autoPickFirstOnBlur = Boolean(options.autoPickFirstOnBlur);
     // 列表底部那一行「新建「XXX」」：只有允许手填新值的字段（考试类型）才要它。
     var allowCreate = Boolean(options.allowCreate);
     var seq = ++SEQ;
@@ -113,9 +118,12 @@
       var height = Math.min(room, 420);
       menu.style.maxHeight = Math.round(height) + "px";
       var top = below ? rect.bottom + 4 : Math.max(margin, rect.top - height - 4);
-      menu.style.left = Math.round(rect.left) + "px";
+      // 宽度与横向位置一起夹进视口：第三格贴右缘，往右铺会把「继续输入缩小范围」挤出屏幕。
+      var width = Math.min(Math.max(rect.width, 168), Math.max(120, window.innerWidth - margin * 2));
+      var left = Math.min(Math.max(rect.left, margin), window.innerWidth - margin - width);
+      menu.style.left = left + "px";
       menu.style.top = Math.round(top) + "px";
-      menu.style.width = Math.round(Math.max(rect.width, 168)) + "px";
+      menu.style.width = width + "px";
     }
 
     function show() {
@@ -131,8 +139,9 @@
       var pool = preferRemote ? remoteItems.concat(items) : items.concat(remoteItems);
       pool.forEach(function (item) {
         if (!item) return;
-        // 同名只留一条：历史主体与学校字典经常同名，留错了就认不出「主体是学校」。
-        var key = norm(item.name) || ("id:" + text(item.id));
+        // 同名只留一条；地区是同典同级，按主键去重（重名区县是真实的两行）。
+        var key = dedupeBy === "id" ? "id:" + text(item.id)
+          : (norm(item.name) || ("id:" + text(item.id)));
         if (!key || seen[key]) return;
         seen[key] = true;
         out.push(item);
@@ -202,9 +211,10 @@
         }
         return a.item.name.localeCompare(b.item.name, "zh");
       });
-      // 全列时不截断（层级 7 / 类型 11 一条不漏），过滤态仍守 12 条。
-      matches = scored.slice(0, needle ? MAX_MATCHES : MAX_ALL)
-        .map(function (row) { return row.item; });
+      // 全列上限按字段给（地区 200、层级 / 类型 40），过滤态仍守 12 条。
+      var cap = needle ? MAX_MATCHES : maxAll;
+      matches = scored.slice(0, cap).map(function (row) { return row.item; });
+      var moreText = moreNote(scored.length, matches.length);
       var create = createItem(needle);
       if (create) matches.push(create);
       // 打开时把「当前值」那一行顶成高亮：老师一眼看得出现在挂在哪一档。
@@ -243,6 +253,13 @@
           });
           menu.appendChild(row);
         });
+        if (moreText) {
+          var tail = document.createElement("li");
+          tail.className = "ep-pick-more";
+          tail.setAttribute("role", "presentation");
+          tail.textContent = moreText;
+          menu.appendChild(tail);
+        }
         var current = matches[active];
         if (current) input.setAttribute("aria-activedescendant", menu.id + "-" + active);
       }
@@ -287,14 +304,19 @@
     function notify() {
       if (typeof options.onChange === "function") options.onChange();
     }
+    /** 第一个真候选（「新建」那一行只是手填出口，不能替老师拍板）。 */
+    function firstPickOf(list) {
+      for (var i = 0; i < list.length; i += 1) if (list[i] && !list[i].create) return list[i];
+      return null;
+    }
 
-    function pick(item) {
+    function pick(item, pickOptions) {
       input.value = text(item.name);
       // 「新建」那一行只把老师打的字定下来：字典里没有主键，bound 留空走手填那条路。
       bound = item.create ? null : item;
       clearInvalid();
-      // 先还焦点再收菜单：反过来的话 focus 监听会当场把列表又摊开一次。
-      input.focus();
+      // 先还焦点再收菜单，否则 focus 监听会把列表又摊开；失焦自动选中时不还焦点。
+      if (!(pickOptions && pickOptions.focus === false)) input.focus();
       close();
       if (typeof options.onPick === "function") options.onPick(item);
       if (typeof options.onAccept === "function") options.onAccept(item, text(item.name));
@@ -375,6 +397,14 @@
         pick(matches[active] || matches[0]);
         return;
       }
+      if (key === " " || key === "Spacebar") {
+        // 空格 = 选中第一个候选；列表没开或没有候选时什么都不选（绝不落空值）。
+        if (!pickFirstOnSpace || !open) return;
+        event.preventDefault();
+        var first = firstPickOf(matches);
+        if (first) pick(first);
+        return;
+      }
       if (key === "Escape") {
         if (open) {
           event.preventDefault();
@@ -396,6 +426,12 @@
 
     input.addEventListener("blur", function () {
       window.setTimeout(function () {
+        // 打了半截就点走 / Tab 走：把第一个候选落下来；空框点开全列表再点走不替老师选。
+        if (autoPickFirstOnBlur && !locked) {
+          var raw = text(input.value).trim();
+          var first = raw && !findExact(raw) ? firstPickOf(matches) : null;
+          if (first) { pick(first, { focus: false }); return; }
+        }
         close();
         validate();
       }, 0);
@@ -404,8 +440,12 @@
     window.addEventListener("resize", function () {
       if (open) position();
     });
-    window.addEventListener("scroll", function () {
-      if (open) close();
+    window.addEventListener("scroll", function (event) {
+      if (!open) return;
+      // 列表自己滚动（200 条要滚）不是页面动了：只认列表外的滚动，否则长列表一滚就关。
+      var target = event && event.target;
+      if (target && (target === menu || (menu.contains && menu.contains(target)))) return;
+      close();
     }, true);
 
     return {
@@ -424,7 +464,10 @@
           close();
         }
       },
-      setItems: function (next) { items = Array.isArray(next) ? next.slice() : []; },
+      setItems: function (next) {
+        items = Array.isArray(next) ? next.slice() : [];
+        if (open) render();   // 上游一换，开着的下级菜单当场换成新候选
+      },
       setValue: function (name, id) {
         input.value = text(name);
         var hit = findExact(name);

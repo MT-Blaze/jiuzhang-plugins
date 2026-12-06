@@ -148,6 +148,13 @@
   font-size: 11.5px;
 }
 
+/* 长字典只渲染前 200 条：这一行是说明不是候选，点不中、也不参与上下键。 */
+.ep-pick-more {
+  margin-top: 2px; padding: 6px 9px 4px;
+  border-top: 1px dashed var(--line);
+  color: var(--ink-soft); font-size: 10.5px; line-height: 1.4;
+}
+
 /* 学校胶囊（字典面板用）：容器样式已随「明细学校（多选）」整块下线（2026-12-05）。 */
 .ep-school {
   display: inline-flex;
@@ -409,6 +416,16 @@
 .ep-cascade input {
   flex: 1 1 50%;
   min-width: 0;
+  /* 三格各只有 ~65px：横向内边距从基础输入框的 9px 收到 4px，把宽度还给文字。
+     触控高度仍由 44px 那条管，这条只动左右。 */
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+/* 三格各只有 ~65px：「选择省份 / 选择市/州 / 选择区县」必须整句站住，
+   不许被浏览器拿省略号截成「选择省…」。占位比正文小两档（10px），值本身仍按 13px。 */
+.ep-cascade input::placeholder {
+  font-size: 10px;
 }
 
 .ep-field input[hidden] {

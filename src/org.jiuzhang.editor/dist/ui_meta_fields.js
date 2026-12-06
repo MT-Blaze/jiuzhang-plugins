@@ -93,10 +93,15 @@
     function examItems() {
       // 拼音只在字典行上有（历史值没有字典行，也就没有拼音）：按当前字典现建
       // 「名字 → 拼音」对照，绝不在前端写死一份拼音表。
+      // 候选项的 id 必须是**字典真主键**：以前拿名字当 id，老师手选「月考」以后
+      // idOf() 认不出正数主键 → 提交体里 exam_type_id 恒为 null，保存一次就把预填的
+      // 类型洗成手动值。历史值没有字典行时才退回名字（走老草稿那条路）。
       var spells = {};
+      var ids = {};
       dictRows("exam_types").forEach(function (row) {
         var name = text(row && row.name);
         if (!name) return;
+        ids[name] = row && row.id != null && text(row.id) !== "" ? row.id : "";
         spells[name] = {
           initials: text(row && row.initials).toLowerCase(),
           pinyin: text(row && row.pinyin).toLowerCase()
@@ -104,7 +109,7 @@
       });
       return uniqueNames([namesOf(panel.engineMeta && panel.engineMeta.exam_types),
         panel.history && panel.history.exam_type]).map(function (name) {
-        var item = { id: name, name: name, aliases: EXAM_ALIASES[name] || [] };
+        var item = { id: ids[name] || name, name: name, aliases: EXAM_ALIASES[name] || [] };
         var spell = spells[name];
         if (spell && spell.initials) item.initials = spell.initials;
         if (spell && spell.pinyin) item.pinyin = spell.pinyin;
@@ -162,6 +167,15 @@
       var rows = dictRows(key) || [], want = text(id);
       for (var i = 0; want && i < rows.length; i += 1) {
         if (text(rows[i].id) === want) return text(rows[i].name);
+      }
+      return "";
+    }
+
+    /** 字典名字 → 主键：只认当前字典里的那一行；历史值没有字典行就回空串。 */
+    function dictIdOf(key, name) {
+      var rows = dictRows(key) || [], want = text(name);
+      for (var i = 0; want && i < rows.length; i += 1) {
+        if (text(rows[i].name) === want) return rows[i].id;
       }
       return "";
     }
@@ -240,6 +254,12 @@
 
     function onExamTypeAccept(item, typed) {
       if (parseFields) parseFields.onExamTypeAccept(item, typed);
+      // ui_meta_parse 归一后把「名字」当 id 传下去（历史写法）：这里按字典把真主键补回来。
+      // 少了这一步，老师手打「月考」再失焦，候选绑定就被换成 {id:"月考"}，
+      // idOf() 认不出正数主键 → 提交体里 exam_type_id 恒为空。
+      var name = valueOf("exam_type");
+      var id = dictIdOf("exam_types", name);
+      if (text(id) !== "") setValue("exam_type", name, id);
     }
     /**
      * 换来源这件事已经不存在了（机构下线）：保留这个名字只为兼容 ui_meta_parse.js
@@ -306,6 +326,12 @@
         preferRemote: Boolean(settings.preferRemote),
         // 短字典点一下就全列；只有允许手填新值的字段才多一行「新建」。
         openOnClick: Boolean(settings.openOnClick),
+        // 地区三级的长列表：点开就摊开该级全部候选，只渲染前 200 条 + 一行缩小提示；
+        // 空格 / 失焦落第一个候选是给地区三格开的（输入法口径），别的字段不受影响。
+        maxAll: settings.maxAll,
+        dedupeBy: settings.dedupeBy,
+        pickFirstOnSpace: Boolean(settings.pickFirstOnSpace),
+        autoPickFirstOnBlur: Boolean(settings.autoPickFirstOnBlur),
         allowCreate: Boolean(settings.allowCreate),
         emptyText: settings.emptyText,
         // 只有「主体·学校」连学校字典：否则市候选里会混进同名的学校行。
@@ -341,9 +367,17 @@
         onAccept: onExamTypeAccept
       });
       // 参考地区：省允许手填（老草稿的「黑吉辽」要留得住），市严格走 level2。
+      // 三格都「点开即全列」：省 36（含全国 / 东三省）、市 334、县区 2844，
+      // 渲染上限 200 条，其余靠打字收窄；空格 / 失焦落第一个候选（输入法口径）。
+      if (dom.panelMetaRegionEl) dom.panelMetaRegionEl.placeholder = "选择省份";
       makeCombo("region", dom.panelMetaRegionEl, {
         strict: false,
         allowFreeText: true,
+        openOnClick: true,
+        maxAll: 200,
+        dedupeBy: "id",
+        pickFirstOnSpace: true,
+        autoPickFirstOnBlur: true,
         emptyText: "字典里没有这个省",
         onAccept: function () { if (cascade) cascade.onProvinceAccept(); }
       });
@@ -351,7 +385,12 @@
       makeCombo("region_city", cityInput, {
         strict: true,
         allowFreeText: false,
-        emptyText: "这个省下面没有可选城市",
+        openOnClick: true,
+        maxAll: 200,
+        dedupeBy: "id",
+        pickFirstOnSpace: true,
+        autoPickFirstOnBlur: true,
+        emptyText: "该省下无地市",
         onAccept: function () { if (cascade) cascade.onCityAccept(); }
       });
       if (MetaRegion) {

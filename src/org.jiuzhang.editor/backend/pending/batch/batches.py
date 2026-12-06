@@ -90,6 +90,7 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
     给了就照用、结论也从这条连接回读；都不传才让 ``scan_state`` 按老样子自己开连接——
     单点调用方（``pending.service``、``pending.pool.service``）行为不变。
     """
+    from ..meta import autofill_store
     from ..meta import dictionary
     from ..dedupe import engine as dedupe
 
@@ -101,7 +102,12 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
         "updated_at": str(row["updated_at"]),
         "source_backup": str(row["source_backup"] or ""),
         "source_name": str(row["source_name"] or ""),
-        "meta": dictionary.decorate_meta(read_meta(row)),
+        # 库里只有字典主键（region_id / exam_type_id …）：读回时先按字典反查名字，
+        # 与 set_meta 的回执同一口径（hydrate_names 有 60s 快照缓存与 100ms 预算）。
+        # 少了这一步，前端拿到的 meta 没有名字、只有 ID，首帧就会把输入框写成空、
+        # 再把这版空值回传上来，整批字段被误封成 manual，预填从此再也覆盖不进来。
+        "meta": dictionary.decorate_meta(
+            autofill_store.hydrate_names(read_meta(row), con=con)),
         "approved_count": len(read_approved(row)),
         "total": int(row["total"] or 0),
         "pending_count": live,

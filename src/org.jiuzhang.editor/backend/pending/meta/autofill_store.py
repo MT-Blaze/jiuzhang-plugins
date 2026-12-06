@@ -16,12 +16,19 @@ from ...questions import store as questions
 from .autofill import (
     ID_FIELDS,
     VALUE_FIELDS,
-    _field,
     display_name_of,
     parse_source_name,
     resolve_ids,
 )
 from .autofill_school import academic_year_of, register_school
+from .manual import (
+    POISONED_MANUAL_FIELDS,
+    _is_empty,
+    _records,
+    _trace,
+    mark_manual,
+    release_poisoned_manual,
+)
 
 # 字典查询的软预算：超过它就把这一轮降级成「只写文件名规则命中的字段」，
 # 字典在后台线程里继续取，取到后补写——上传不许为了一次字典查询排队。
@@ -109,16 +116,6 @@ def _school_row_of(name: str) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------- 并进 meta
-
-def _is_empty(value: Any) -> bool:
-    return value is None or value == "" or value == [] or value == 0
-
-
-def _records(meta: Any) -> dict[str, Any]:
-    block = meta.get("autofill") if isinstance(meta, dict) else None
-    fields = block.get("fields") if isinstance(block, dict) else None
-    return dict(fields) if isinstance(fields, dict) else {}
-
 
 def has_user_meta(meta: Any) -> bool:
     """这一批是不是已经被填过（老师填的或以前预填过的）：填过就不再自动重跑。"""
@@ -221,44 +218,6 @@ def merge_into_meta(meta: Any, fields: dict[str, Any], *, source_name: Any,
     }
     return base
 
-
-def _trace(record: dict[str, Any]) -> dict[str, Any]:
-    """字段留痕：来源、命中的字典主键与冲突说明；**名称值不存**。"""
-    return {
-        "source": str(record.get("source") or ""),
-        "id": record.get("id"),
-        "id_source": str(record.get("id_source") or ""),
-        "conflict": str(record.get("conflict") or ""),
-        "note": str(record.get("note") or ""),
-    }
-
-
-def mark_manual(previous: Any, meta: Any) -> dict[str, Any]:
-    """老师改过哪个字段，就在 meta 里记一条 source=manual。
-
-    逐字段比对：值变了的算老师改的；值没变的自动值留痕原样保留。
-    """
-    before = previous if isinstance(previous, dict) else {}
-    after = dict(meta) if isinstance(meta, dict) else {}
-    records = _records(before)
-    for name in VALUE_FIELDS:
-        if before.get(name) == after.get(name):
-            continue
-        records[name] = _trace(_field(after.get(name), "manual"))
-    school_ids = after.get("school_ids")
-    if isinstance(school_ids, list) and list(before.get("school_ids") or []) != list(school_ids):
-        records["school_ids"] = _trace(_field(school_ids, "manual"))
-    block = before.get("autofill") if isinstance(before.get("autofill"), dict) else {}
-    after["autofill"] = {
-        "source_name": str(block.get("source_name") or ""),
-        "applied_at": str(block.get("applied_at") or questions.now_iso()),
-        "degraded": False,
-        "dict_ms": block.get("dict_ms") or 0.0,
-        "applied": [],
-        "kept": [],
-        "fields": records,
-    }
-    return after
 
 # ---------------------------------------------------------------- 名称反查
 
@@ -444,7 +403,8 @@ def _remember_names(batch_id: str, source_name: str) -> None:
         con.close()
 
 
-def prefill_batch(batch_id: Any, source_name: Any, *, file_time: Any = None) -> dict[str, Any]:
+def prefill_batch(batch_id: Any, source_name: Any, *, file_time: Any = None,
+                  force: bool = False) -> dict[str, Any]:
     """建批次那一刻，把文件名建议写进这一批的 meta_json。
 
     三条硬规矩：
@@ -452,6 +412,10 @@ def prefill_batch(batch_id: Any, source_name: Any, *, file_time: Any = None) -> 
     2. **不覆盖**：老师改过的字段（留痕 source=manual）与一切非空值原样保留；
     3. **不拖慢上传**：纯解析毫秒级，字典查询有 100ms 软预算；查不到就只写
        文件名规则命中的字段，字典到了在后台把缺的补上。
+
+    ``force=True`` 只给**数据修复**用：跳过第 1 条幂等闸（那一批早年被空值污染过、
+    留痕被清掉后要按当前字典重算一遍）；第 2 条手填保护照旧，merge_into_meta 里
+    source=manual 的字段一个都不碰。普通上传/建批绝不传它。
     """
     from .. import db
 
@@ -489,7 +453,8 @@ def prefill_batch(batch_id: Any, source_name: Any, *, file_time: Any = None) -> 
         if not isinstance(meta, dict):
             meta = {}
         block = meta.get("autofill") if isinstance(meta.get("autofill"), dict) else {}
-        if has_user_meta(meta) and not (block.get("degraded") and not degraded):
+        if (not force and has_user_meta(meta)
+                and not (block.get("degraded") and not degraded)):
             con.rollback()
             return {"applied": False, "reason": "already_filled", "applied_fields": [],
                     "meta": meta}
@@ -539,6 +504,8 @@ def _deferred_prefill(batch_id: str, source_name: str, file_time: Any) -> None:
 __all__ = [
     "DICT_BUDGET_SECONDS",
     "DICT_TTL_SECONDS",
+    "POISONED_MANUAL_FIELDS",
+    "release_poisoned_manual",
     "dict_snapshot",
     "hydrate_names",
     "has_user_meta",
