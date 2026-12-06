@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sqlite3
 import threading
 from typing import Any
 
@@ -24,13 +25,14 @@ from jzo_plugin_sdk import capabilities as services
 from jzo_plugin_sdk.errors import BankError, BankNotFound
 from jzo_plugin_sdk import dedupe as bank_dedupe
 from ..batch.batches import batch_row
-from ..db import PendingNotFound, connect
+from ..db import PendingNotFound, connect, is_sqlite_corruption
 
 
 
 # 军令 #32 · S5b：比对层与批次归并层已拆出（本文件原 1065 行撞破 800 行上限）。
 # 原位 re-export：外部照旧用 dedupe.<名字>；本文件后半段的初查链也照旧按模块全局名
 # 取用，测试里 monkeypatch dedupe.bank_rows_snapshot / _scan_seq / admit_into_pool 不受影响。
+from . import bankfile
 from .compare import (  # noqa: F401
     _sha256_file,
     _text_key,
@@ -75,6 +77,25 @@ from .groups import (  # noqa: F401
 DUPLICATE_REASONS = ("batch", "bank")
 
 
+def _read_bank_rows(method: str, provider_id: str) -> list[Any]:
+    """经能力层读主库；开库前先验文件头，sqlite3 原始错误一律折成可读错。
+
+    初查的库路径由 bankfile 解析（与题库引擎 paths.engine_db_path() 同口径）：
+    文件被同名非 SQLite 覆盖时，先抛带路径与字节数的 BankDatabaseCorrupt；
+    能力层已经抛出 sqlite3.DatabaseError 的竞态窗口也同样收口，绝不让
+    file is not a database 这句原始错误冒到接口层变成 500。
+    """
+    bankfile.check_bank_database(provider_id)
+    try:
+        return list(backend_client.call("bank.provider", method))
+    except bankfile.BankDatabaseCorrupt:
+        raise
+    except sqlite3.DatabaseError as exc:
+        if not is_sqlite_corruption(exc):
+            raise
+        raise bankfile.from_sqlite_error(provider_id, exc) from exc
+
+
 def bank_rows_snapshot(provider_id: str) -> list[Any]:
     """主库行快照：一次全表读，只回行，不读图也不算指纹。
 
@@ -89,7 +110,7 @@ def bank_rows_snapshot(provider_id: str) -> list[Any]:
     active = services.active("bank.provider")
     if provider_id and active and str(provider_id) != active:
         raise BankNotFound(f"题库 {provider_id} 不是当前活跃题库")
-    return list(backend_client.call("bank.provider", "bank_rows_snapshot"))
+    return _read_bank_rows("bank_rows_snapshot", provider_id)
 
 
 def batch_duplicate_groups(batch_id: str, provider_id: str, *,
@@ -491,12 +512,16 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
         result = batch_duplicate_groups(key, str(provider_id or ""), main_rows=main_rows)
     except Exception as error:  # 展示层初查：任何异常都只落缓存与一条日志，不冒回调用方
         logging.getLogger("uvicorn.error").warning(
-            "待审批次初查失败 batch=%s err=%r", key, error)
+            "待审批次初查失败 batch=%s err=%s", key, error)
+        # 库文件被同名非 SQLite 覆盖：路径与字节数已经由 bankfile 写进异常消息，
+        # 卡片与接口照原样显示这句话，绝不把 sqlite3 的原始错误当成「主库读不通」。
+        corrupt = isinstance(error, bankfile.BankDatabaseCorrupt)
         state = {
             "status": "failed",
-            "code": "dedupe_scan_bank_unavailable",
+            "code": "dedupe_scan_bank_corrupt" if corrupt else "dedupe_scan_bank_unavailable",
             "retryable": True,
-            "message": "初查失败、可重试：主库读不通，本批结论未出。",
+            "message": ("初查失败、可重试：" + str(error)) if corrupt
+                       else "初查失败、可重试：主库读不通，本批结论未出。",
             "at": questions.now_iso(),
             "seq": seq,
             "provider_id": str(provider_id or ""),
@@ -612,7 +637,7 @@ def bank_rows_for_candidates(provider_id: str) -> list[Any]:
     连接异常**原样往上抛**（与 :func:`bank_rows_snapshot` 同一纪律）：主库读不通
     时调用方要落 ``failed``「初查失败、可重试」，绝不能把它当成「主库没有重复」。
     """
-    return list(backend_client.call("bank.provider", "bank_rows_for_candidates"))
+    return _read_bank_rows("bank_rows_for_candidates", provider_id)
 
 
 def pooled_counts(con: Any = None) -> dict[str, int]:

@@ -32,6 +32,7 @@ POOL_ACTION_ID_PREFIX = "pa_"
 POOL_ID_RE = re.compile(r"^pool_[A-Za-z0-9_-]{8,64}$")
 BATCH_ID_RE = re.compile(r"^B-\d{3,}$")
 PENDING_DB_FILENAME = "pending.db"
+PENDING_SQLITE_MAGIC = b"SQLite format 3\x00"
 LOCAL_TZ = timezone(timedelta(hours=8))
 PENDING_ASSETS_DIRNAME = "pending_assets"
 PENDING_ASSET_PREFIX = "pimg_"
@@ -242,6 +243,18 @@ class PendingError(Exception):
     """中转站操作失败（数据不合规、库不可写等）。"""
 
 
+class PendingDatabaseCorrupt(PendingError):
+    """中转站库文件存在但不是 SQLite：报错必须带路径与字节数，不许抛 sqlite3 原文。"""
+
+    def __init__(self, path: Any, size: Any = 0, *, reason: str = "") -> None:
+        self.path = str(path)
+        self.size = int(size or 0)
+        message = f"中转站库文件不是 SQLite：{self.path}（{self.size} 字节）"
+        if reason:
+            message += "；" + reason
+        super().__init__(message + "。请从备份恢复或重建中转站库。")
+
+
 class PendingNotFound(PendingError):
     """池子里没有这一条（或没有这个批次）。"""
 
@@ -296,24 +309,86 @@ def pool_assets_dir() -> Path:
 
 
 
+def _database_size(path: Path) -> int:
+    """库文件字节数；取不到就算 0，报错本身不该被统计失败再打断一次。"""
+    try:
+        return int(path.stat().st_size)
+    except OSError:
+        return 0
+
+
+def is_sqlite_corruption(error: BaseException) -> bool:
+    """这条 sqlite3 错误是不是「文件不是库/库坏了」，而不是锁/约束/用法错。
+
+    sqlite3 的 DatabaseError 是总类，OperationalError（database is locked）也在里面；
+    只有基类 DatabaseError 本身或「not a database / malformed / encrypted」这类文案
+    才归为坏文件。锁冲突仍按原错误往上走，别误报成「重建题库」。
+    """
+    if not isinstance(error, sqlite3.DatabaseError):
+        return False
+    if type(error) is sqlite3.DatabaseError:
+        return True
+    text = str(error).lower()
+    return any(marker in text for marker in
+               ("not a database", "malformed", "encrypted"))
+
+
+def _refuse_foreign_sqlite(path: Path) -> None:
+    """打开前先验文件头：空白文件算新库，其余不是 SQLite format 3 一律拒开。
+
+    路径正确、文件却是一份被同名覆盖的 PDF / 图片 / 半截拷贝时，sqlite3 只会回
+    DatabaseError('file is not a database')——既没路径也没大小，接口只能 500。
+    这里在连接之前把它变成一条老师看得懂、运维查得到的错。
+    """
+    if not path.is_file():
+        return
+    size = _database_size(path)
+    if size == 0:  # 0 字节是合法的新库，交给 SQLite 自己写头
+        return
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(16)
+    except OSError as exc:
+        raise PendingDatabaseCorrupt(
+            path, size, reason="文件读不出来：" + type(exc).__name__) from exc
+    if head != PENDING_SQLITE_MAGIC:
+        raise PendingDatabaseCorrupt(
+            path, size, reason="文件头不是 SQLite format 3")
+
+
 def connect() -> sqlite3.Connection:
     path = pending_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(path, timeout=10.0)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys = ON")
-    con.execute("PRAGMA busy_timeout = 5000")
+    _refuse_foreign_sqlite(path)
+    con: sqlite3.Connection | None = None
     try:
-        con.execute("PRAGMA journal_mode = WAL")
-    except sqlite3.Error:
-        # 只读或网络文件系统可能不支持 WAL，单机回退到默认日志模式。
-        pass
-    try:
+        con = sqlite3.connect(path, timeout=10.0)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        con.execute("PRAGMA busy_timeout = 5000")
+        try:
+            con.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.Error:
+            # 只读或网络文件系统可能不支持 WAL，单机回退到默认日志模式。
+            pass
         _ensure_schema(con)
-    except Exception:
+    except sqlite3.DatabaseError as exc:
+        # 文件头对、内容坏了（半截页 / 加密 / 非 SQLite 的 WAL）：同样只回可读错；
+        # database is locked 这类并发错误不冒充「库坏了」，关连接后原样往上走。
+        if con is not None:
+            try:
+                con.close()
+            except sqlite3.Error:
+                pass
+        if not is_sqlite_corruption(exc):
+            raise
+        raise PendingDatabaseCorrupt(
+            path, _database_size(path), reason="SQLite 打开失败：" + type(exc).__name__) from exc
+    except BaseException:
         # 结构版本过高时这条连接就废了：不关掉会在 Windows 上攥着库文件不放，
         # 调用方接住异常也删不掉临时目录（测试与「恢复备份」流程都吃这个亏）。
-        con.close()
+        if con is not None:
+            con.close()
         raise
     return con
 

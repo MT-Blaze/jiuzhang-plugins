@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -34,7 +35,9 @@ from jzo_plugin_sdk.config import settings
 from ..db import (
     PENDING_ASSET_URI_PREFIX,
     UPLOAD_ASSET_URI_PREFIX,
+    is_sqlite_corruption,
 )
+from . import bankfile
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -140,10 +143,17 @@ def find_duplicate(provider_id: str, document: dict[str, Any],
     """
     text_key = _text_key(document.get("type"), document.get("stem"), document.get("options"))
     target = _fingerprint(text_key, _pending_image_hashes(document, assets))
+    bankfile.check_bank_database(provider_id)
     try:
         rows = backend_client.call("bank.provider", "bank_rows_snapshot")
+    except bankfile.BankDatabaseCorrupt:
+        raise
     except BankError:
         return ""
+    except sqlite3.DatabaseError as exc:
+        if not is_sqlite_corruption(exc):
+            raise
+        raise bankfile.from_sqlite_error(provider_id, exc) from exc
     for row in rows:
         row_key = _text_key(row["type"], row["stem"], row["options"])
         if row_key != text_key:
@@ -336,10 +346,17 @@ def similarity_report(provider_id: str, document: dict[str, Any],
         "confidence": {"level": "", "label": "", "percent": 0, "signals": []},
         "tier": str(tier or bank_dedupe.DEFAULT_TIER),
     }
+    bankfile.check_bank_database(provider_id)
     try:
         rows = backend_client.call("bank.provider", "bank_rows_snapshot")
+    except bankfile.BankDatabaseCorrupt:
+        raise
     except BankError:
         return report
+    except sqlite3.DatabaseError as exc:
+        if not is_sqlite_corruption(exc):
+            raise
+        raise bankfile.from_sqlite_error(provider_id, exc) from exc
 
     report["scanned"] = len(rows)
     surface = bank_dedupe.surface_text(document.get("stem"), document.get("options"))
