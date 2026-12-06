@@ -645,7 +645,8 @@ class ConsoleRouteTest(unittest.TestCase):
 
 
 class ConsoleRedLineTest(unittest.TestCase):
-    def test_new_backend_files_under_550_lines(self) -> None:
+    def test_new_backend_files_under_1000_lines(self) -> None:
+        """≤550 正常；551–1000 只记一笔（打印 [WARN]，不判红）；>1000 判红。"""
         for path in (
             PLUGIN_ROOT / "backend" / "bank_engine" / "dao_console.py",
             PLUGIN_ROOT / "backend" / "bank_engine" / "service.py",
@@ -653,7 +654,9 @@ class ConsoleRedLineTest(unittest.TestCase):
             PLUGIN_ROOT / "backend" / "routes.py",
         ):
             lines = len(path.read_text(encoding="utf-8").splitlines())
-            self.assertLessEqual(lines, 550, path.name + " 超 550 行：" + str(lines))
+            if 550 < lines <= 1000:
+                print(f"[WARN] {path.name} {lines} 行：551–1000 区间，记一笔，不强制拆")
+            self.assertLessEqual(lines, 1000, path.name + " 超过 1000 行强制拆分线：" + str(lines))
 
     def test_no_json_files_in_console_tree(self) -> None:
         self.assertEqual(list(CONSOLE_DIR.rglob("*.json")), [])

@@ -225,17 +225,24 @@ class SubTabsWiringTest(unittest.TestCase):
             self.assertIn(ref, html)
             self.assertTrue((CONSOLE_DIR / name).is_file(), ref)
 
-    def test_new_assets_stay_under_550_lines(self) -> None:
+    def test_new_assets_stay_under_1000_lines(self) -> None:
+        """≤550 正常；551–1000 只记一笔（打印 [WARN]，不判红）；>1000 判红。"""
         for name in (
             "subtabs.js", "chapters.js", "chapter_ops.js", "row_ops.js",
             "entity_shared.js", "entity_schools.js", "textbook_stage_tree.js",
             "entity_textbook_add.js", "entity_textbooks.js",
         ):
             path = CONSOLE_DIR / name
-            self.assertLessEqual(len(path.read_text(encoding="utf-8").splitlines()), 550, name)
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            if 550 < lines <= 1000:
+                print(f"[WARN] {name} {lines} 行：551–1000 区间，记一笔，不强制拆")
+            self.assertLessEqual(lines, 1000, name + " 超过 1000 行强制拆分线：" + str(lines))
         for css_name in ("dict_console_subtabs.css", "dict_console_entities.css"):
             css = CONSOLE_DIR / css_name
-            self.assertLessEqual(len(css.read_text(encoding="utf-8").splitlines()), 550, css_name)
+            lines = len(css.read_text(encoding="utf-8").splitlines())
+            if 550 < lines <= 1000:
+                print(f"[WARN] {css_name} {lines} 行：551–1000 区间，记一笔，不强制拆")
+            self.assertLessEqual(lines, 1000, css_name + " 超过 1000 行强制拆分线：" + str(lines))
 
     def test_subtabs_js_never_uses_innerhtml_or_eval(self) -> None:
         for name in (

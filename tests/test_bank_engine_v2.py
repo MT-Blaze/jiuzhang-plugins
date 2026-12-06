@@ -3,7 +3,8 @@
 守的底线：
 1. 自动建库后计数与沙盒验收库一致，integrity / foreign_key 双绿；
 2. 按考点、按知识点查题只走「单驱动表 + 分片回表」，能完整装配整题；
-3. 新代码无 ``import json``，单文件不超过 500 行。
+3. 新代码无 ``import json``，单文件 ≤550 行正常、551–1000 行只记一笔、>1000 行判红
+   （2026-12-06 主公裁决，口径同根 AGENTS.md 铁律四）。
 
 运行：``.venv/Scripts/python.exe -m unittest tests.test_bank_engine_v2``
 """
@@ -544,13 +545,15 @@ class EngineSourceHygieneTest(unittest.TestCase):
         self.assertEqual(list(ENGINE_DIR.rglob("*.json")), [])
         self.assertEqual(list((PLUGIN_SOURCE_DIR / "org.jiuzhang.bank-engine").rglob("*.json")), [])
 
-    def test_engine_files_stay_under_550_lines(self) -> None:
-        # 硬上限 550 行（451–550 只记录行数，不强制拆）。
-        oversized = {
-            path.relative_to(PLUGIN_ROOT).as_posix(): len(path.read_text(encoding="utf-8").splitlines())
-            for path in [*ENGINE_DIR.rglob("*.py"), BUILD_SCRIPT]
-            if len(path.read_text(encoding="utf-8").splitlines()) > 550
-        }
+    def test_engine_files_stay_under_1000_lines(self) -> None:
+        """硬线 1000 行（2026-12-06 主公裁决）：551–1000 只记一笔（打印 [WARN]），>1000 判红。"""
+        oversized = {}
+        for path in [*ENGINE_DIR.rglob("*.py"), BUILD_SCRIPT]:
+            lines = len(path.read_text(encoding="utf-8").splitlines())
+            if 550 < lines <= 1000:
+                print(f"[WARN] {path.name} {lines} 行：551–1000 区间，记一笔，不强制拆")
+            if lines > 1000:
+                oversized[path.relative_to(PLUGIN_ROOT).as_posix()] = lines
         self.assertEqual(oversized, {})
 
     def test_schema_is_the_45_table_contract(self) -> None:

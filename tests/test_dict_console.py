@@ -3,7 +3,8 @@
 钉住四件事：
 1. 教材版本清单按学科 / 年级单表过滤，Dataclass 出口，行数与种子一致；
 2. /dict 页面路由与 /api/bank/engine/textbooks 都注册进底座；
-3. 控制台骨架引用的静态资源全部真实存在，新文件单文件不超 550 行；
+3. 控制台骨架引用的静态资源全部真实存在，新文件单文件 ≤550 行正常、551–1000 行只记一笔、>1000 行判红
+   （2026-12-06 主公裁决，口径同根 AGENTS.md 铁律四）；
 4. 控制台 JS 不拼 innerHTML、目录里不落任何 .json 文件（绝对纯净红线）。
 
 运行：``.venv/Scripts/python.exe -m unittest tests.test_dict_console``
@@ -102,11 +103,13 @@ class TextbooksRouteTest(unittest.TestCase):
 
 
 class ConsoleSkeletonTest(unittest.TestCase):
-    def test_new_files_stay_under_550_lines(self) -> None:
+    def test_new_files_stay_under_1000_lines(self) -> None:
         self.assertTrue(NEW_FILES)
         for path in NEW_FILES:
             lines = len(path.read_text(encoding="utf-8").splitlines())
-            self.assertLessEqual(lines, 550, f"{path.name} 超过 550 行红线：{lines}")
+            if 550 < lines <= 1000:
+                print(f"[WARN] {path.name} {lines} 行：551–1000 区间，记一笔，不强制拆")
+            self.assertLessEqual(lines, 1000, f"{path.name} 超过 1000 行强制拆分线：{lines}")
 
     def test_html_references_all_resolve(self) -> None:
         html = (PLUGIN_ROOT / "dist" / "dict.html").read_text(encoding="utf-8")
