@@ -24,6 +24,9 @@ SCHOOL_NAME_SUFFIXES = ("市", "省", "区", "县")
 # 少于 3 个字的写法一律不认：「一中」「二中」这种两字简称在文件名里遍地都是，
 # 宁可不认，也不把「高一期中」认成某所学校。
 SCHOOL_NAME_MIN = 3
+# 层级判定的唯一判据是「文件名字面认得出一所学校」（见 autofill._exam_level_of）：
+# 旧的 SCHOOL_LEVEL_TYPES（月考 / 期中 / 期末 / 开学考 / 周测）类型条件已于
+# 2026-12-05 由主公去掉——认出学校就是学校统考，与考试类型无关。
 # 中文缩略：文件名写「哈师大附中」，字典写「哈尔滨师范大学附属中学」。比较前把两边
 # 都归到**简称形**（附属中学→附中、师范大学→师大、外国语→外语、第X中学→X中）。
 # 只做「长 → 短」单向替换：表里没有任何两条互为反向，套一遍不会来回翻。
@@ -38,9 +41,6 @@ SCHOOL_ABBREVIATIONS: tuple[tuple[str, str], ...] = (
 )
 # 缩略子序列只认纯汉字的校名片段：掺了字母 / 数字的片段是年份、卷号，不是校名。
 _HAN_ONLY = re.compile(r"^[\u4e00-\u9fa5]+$")
-# 层级判定的唯一判据是「文件名字面认得出一所学校」（见 autofill._exam_level_of）：
-# 旧的 SCHOOL_LEVEL_TYPES（月考 / 期中 / 期末 / 开学考 / 周测）类型条件已于
-# 2026-12-05 由主公去掉——认出学校就是学校统考，与考试类型无关。
 
 
 # 学校名 / 机构名的正则真源仍是 autofill.py 的 SCHOOL_RE / ORG_RE / _SHORT_SCHOOL_RE，
@@ -133,12 +133,14 @@ def _abbreviation_hit(flat: str,
     """缩略子序列兜底：文件名「哈师大附中」→ dim_schools 的「哈尔滨师范大学附属中学」。
 
     文件名里的校名片段常常是「城市简称 + 中文缩略」：哈师大附中 / 大庆实验 / 哈三中，
-    字典里存的却是全称。三条判据缺一不可：
+    字典里存的却是全称。四条判据缺一不可：
     ① 片段是**纯汉字、≥3 字**（掺字母数字的是年份、卷号，不是校名）；
     ② 两边都归到简称形后，片段是全称的**字符子序列**（按顺序出现、不要求连续：
        哈…师大…附中）；
-    ③ 片段的**末字与全称末字相同**——「随便几个字散落在校名里」的假命中大体被这条
-       挡住（附中 / 一中 / 小学 / 学校各有各的尾巴）。
+    ③ 片段的**首字与全称首字相同**、**末字与全称末字相同**——缩略写法总保留头一个字
+       （城市或校名首字）与尾巴（中 / 学 / 校），中间才省。首字这一条挡住「外国语学校」
+       这种通用尾巴去认「长春外国语学校」，末字这一条挡住「哈师大附小」去认附属中学；
+       两条都只认「头尾都在、中间省了」的那一种缩写。
     命中多条时取全称最短的一条（覆盖度最高，与字面命中的「最长优先」同一个道理）。
     认不出回 None，绝不按相近字猜。
     """
@@ -156,7 +158,7 @@ def _abbreviation_hit(flat: str,
             if not full:
                 continue
             name = school_name_canonical(full)
-            if not name or name[-1] != needle[-1]:
+            if not name or name[0] != needle[0] or name[-1] != needle[-1]:
                 continue
             if not is_subsequence(needle, name):
                 continue
@@ -165,6 +167,7 @@ def _abbreviation_hit(flat: str,
     if best is None:
         return None
     return best[1], fragment, best[2]
+
 
 def school_hit(flat: str, schools: Any) -> tuple[dict[str, Any], str, str] | None:
     """文件名 → dim_schools 的一行：全称/简称双向认，最长的那一条优先。
