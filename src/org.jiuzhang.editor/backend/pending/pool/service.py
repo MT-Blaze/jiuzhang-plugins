@@ -55,7 +55,7 @@ from .meta import (
     meta_value as _unique_values,
     resolutions as _resolutions,
 )
-# 源码回写拆在独立舱位（单文件 800 行红线），对外仍从 pool.service 取。
+# 源码回写拆在独立舱位（单文件 1000 行红线），对外仍从 pool.service 取。
 from .source import update_document  # noqa: F401
 
 ACTIONS = ("merge_metadata", "add_solution", "keep_separate", "delete")

@@ -1,6 +1,6 @@
 /**
  * ui_modal.js —— plugin.js 的「弹窗」小节抽出来的独立模块
- * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 800 行）。
+ * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 1000 行）。
  *
  * 依赖一律由 create(deps) 交进来，模块不认全局、也不碰宿主 DOM。
  * 2026-11-19 起兼管两只配置内联视图的开合（openView/closeView）：

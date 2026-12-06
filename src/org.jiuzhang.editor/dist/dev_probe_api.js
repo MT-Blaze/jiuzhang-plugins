@@ -1,6 +1,6 @@
 /**
  * dev_probe_api.js —— 真机探针用的调试面（window.__jzoEditorV2）。
- * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 800 行）
+ * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 1000 行）
  *
  * 只把各模块的入口聚合成一个对象交给 Playwright 复核，不参与业务分支。
  * 交进来的是**命名空间**而不是五十条裸别名，plugin.js 因此少掉几十行接线。

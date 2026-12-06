@@ -1,7 +1,7 @@
 /**
  * 组卷的富文本与题块构建（org.jiuzhang.paper-gen / ui_rich.js）。
  *
- * 从 plugin.js 拆出（PLUGIN_SPEC §2.8.1「单文件不得过 800 行」）：把题干、选项与解析
+ * 从 plugin.js 拆出（PLUGIN_SPEC §2.8.1「单文件不得过 1000 行」）：把题干、选项与解析
  * 里的 Markdown+LaTeX 定界符变成安全的 DOM，再拼成一题落在纸面上的题块。
  * MathJax 渲染结果与配图天然尺寸两个缓存归本模块私有——先把尺寸量好再排，
  * 图片解码后才不会把整页顶出纸边。

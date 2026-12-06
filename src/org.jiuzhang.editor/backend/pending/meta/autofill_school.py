@@ -24,6 +24,20 @@ SCHOOL_NAME_SUFFIXES = ("市", "省", "区", "县")
 # 少于 3 个字的写法一律不认：「一中」「二中」这种两字简称在文件名里遍地都是，
 # 宁可不认，也不把「高一期中」认成某所学校。
 SCHOOL_NAME_MIN = 3
+# 中文缩略：文件名写「哈师大附中」，字典写「哈尔滨师范大学附属中学」。比较前把两边
+# 都归到**简称形**（附属中学→附中、师范大学→师大、外国语→外语、第X中学→X中）。
+# 只做「长 → 短」单向替换：表里没有任何两条互为反向，套一遍不会来回翻。
+# 归一出来的串只用于比较，展示文本一律照文件名原文（主公 2026-12-05 定稿）。
+SCHOOL_ABBREVIATIONS: tuple[tuple[str, str], ...] = (
+    ("附属中学", "附中"),
+    ("师范大学", "师大"),
+    ("外国语", "外语"),
+    ("第一中学", "一中"),
+    ("第二中学", "二中"),
+    ("第三中学", "三中"),
+)
+# 缩略子序列只认纯汉字的校名片段：掺了字母 / 数字的片段是年份、卷号，不是校名。
+_HAN_ONLY = re.compile(r"^[\u4e00-\u9fa5]+$")
 # 层级判定的唯一判据是「文件名字面认得出一所学校」（见 autofill._exam_level_of）：
 # 旧的 SCHOOL_LEVEL_TYPES（月考 / 期中 / 期末 / 开学考 / 周测）类型条件已于
 # 2026-12-05 由主公去掉——认出学校就是学校统考，与考试类型无关。
@@ -87,12 +101,79 @@ def school_name_forms(name: Any) -> list[str]:
     return [form for form in forms if len(form) >= SCHOOL_NAME_MIN]
 
 
+def is_subsequence(needle: str, hay: str) -> bool:
+    """needle 是不是 hay 的子序列：按顺序出现、不要求连续（空串一律不算）。"""
+    if not needle or len(needle) > len(hay):
+        return False
+    index = 0
+    for char in hay:
+        if char == needle[index]:
+            index += 1
+            if index == len(needle):
+                return True
+    return False
+
+
+def school_name_canonical(name: Any) -> str:
+    """校名的比较形：先去掉末尾的「校」，再把常见全称缩成简称形。
+
+    只给匹配用（``school_hit`` 的缩略兜底），**绝不**用来回写字典或展示：
+    全称「哈尔滨师范大学附属中学」的比较形是「哈尔滨师大附中」。
+    """
+    text = str(name or "").strip()
+    if text.endswith("校") and len(text) > 4:
+        text = text[:-1]
+    for full, short in SCHOOL_ABBREVIATIONS:
+        text = text.replace(full, short)
+    return text
+
+
+def _abbreviation_hit(flat: str,
+                      pool: list[dict[str, Any]]) -> tuple[dict[str, Any], str, str] | None:
+    """缩略子序列兜底：文件名「哈师大附中」→ dim_schools 的「哈尔滨师范大学附属中学」。
+
+    文件名里的校名片段常常是「城市简称 + 中文缩略」：哈师大附中 / 大庆实验 / 哈三中，
+    字典里存的却是全称。三条判据缺一不可：
+    ① 片段是**纯汉字、≥3 字**（掺字母数字的是年份、卷号，不是校名）；
+    ② 两边都归到简称形后，片段是全称的**字符子序列**（按顺序出现、不要求连续：
+       哈…师大…附中）；
+    ③ 片段的**末字与全称末字相同**——「随便几个字散落在校名里」的假命中大体被这条
+       挡住（附中 / 一中 / 小学 / 学校各有各的尾巴）。
+    命中多条时取全称最短的一条（覆盖度最高，与字面命中的「最长优先」同一个道理）。
+    认不出回 None，绝不按相近字猜。
+    """
+    fragment = school_of(flat)
+    core = fragment.strip()
+    if len(core) < SCHOOL_NAME_MIN or not _HAN_ONLY.match(core):
+        return None
+    needle = school_name_canonical(core)
+    if len(needle) < SCHOOL_NAME_MIN:
+        return None
+    best: tuple[int, dict[str, Any], str] | None = None
+    for row in pool:
+        for column in ("name", "short_name"):
+            full = str(row.get(column) or "").strip()
+            if not full:
+                continue
+            name = school_name_canonical(full)
+            if not name or name[-1] != needle[-1]:
+                continue
+            if not is_subsequence(needle, name):
+                continue
+            if best is None or len(name) < best[0]:
+                best = (len(name), row, column)
+    if best is None:
+        return None
+    return best[1], fragment, best[2]
+
 def school_hit(flat: str, schools: Any) -> tuple[dict[str, Any], str, str] | None:
     """文件名 → dim_schools 的一行：全称/简称双向认，最长的那一条优先。
 
     返回 (字典行, 命中写法, 命中的是哪一列)；认不出回 None，绝不按相近字猜。
     学校片段取最长：「哈尔滨市第三中学校」必须压过同段的「三中」——否则一段校名
     先被短简称抢走，学校 ID 与地区就挂到另一所去了。
+    字面写法全落空时再走一次缩略子序列兜底（``_abbreviation_hit``）：
+    「哈师大附中」既不是全称、也不是简称，但缩略后的字符子序列就是那所学校的全称。
     """
     pool = [row for row in (schools or []) if isinstance(row, dict)]
     if not flat or not pool:
@@ -107,7 +188,9 @@ def school_hit(flat: str, schools: Any) -> tuple[dict[str, Any], str, str] | Non
                 if best is None or key > (best[0], best[1]):
                     best = (len(form), mark, row, form, column)
     if best is None:
-        return None
+        # 全称 / 简称的字面写法一个都没落上：退一步按缩略子序列认
+        # （「哈师大附中」→「哈尔滨师范大学附属中学」），认不出仍旧回 None。
+        return _abbreviation_hit(flat, pool)
     return best[2], best[3], best[4]
 
 
@@ -354,6 +437,7 @@ __all__ = [
     "register_school",
     "school_of",
     "REGION_SUFFIXES",
+    "SCHOOL_ABBREVIATIONS",
     "SCHOOL_NAME_MIN",
     "SCHOOL_NAME_SUFFIXES",
     "academic_year_of",
@@ -363,8 +447,10 @@ __all__ = [
     "level_row",
     "region_display_of",
     "region_hit",
+    "is_subsequence",
     "region_forms",
     "school_hit",
+    "school_name_canonical",
     "school_name_forms",
     "school_region",
 ]

@@ -1,5 +1,5 @@
 /**
- * dev_fixtures.js —— 从 plugin.js 抽出的独立模块（PLUGIN_SPEC §2.8.1 的单文件 800 行上限）。
+ * dev_fixtures.js —— 从 plugin.js 抽出的独立模块（PLUGIN_SPEC §2.8.1 的单文件 1000 行上限）。
  *
  * 依赖一律由 create(deps) 交进来，模块不认全局、也不碰宿主 DOM。
  */

@@ -24,7 +24,7 @@
   // ---------- 取节点（dist/ui_dom.js）----------
   var dom = window.JzoEditorDom.create();
 
-  // ---------- 拆出去的模块（PLUGIN_SPEC §2.8.1：单文件不超 800 行） ----------
+  // ---------- 拆出去的模块（PLUGIN_SPEC §2.8.1：单文件不超 1000 行） ----------
   var coreState = window.JzoEditorCoreState.create({});
   var devFixtures = window.JzoEditorFixtures.create({});
   var coreHost = window.JzoEditorHost.create({

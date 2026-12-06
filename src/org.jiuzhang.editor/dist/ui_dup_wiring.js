@@ -2,7 +2,7 @@
  * ui_dup_wiring.js —— 查重三栏两半的装配线（军令·查重三栏）。
  *
  * 画布半边（ui_dup_compare.js）与辅助栏裁判台（ui_dup_judge.js）都只经 deps 取依赖；
- * 装配搬出 plugin.js，主文件才守得住单文件 800 行的舱位线。
+ * 装配搬出 plugin.js，主文件才守得住单文件 1000 行的舱位线。
  */
 (function (global) {
   "use strict";

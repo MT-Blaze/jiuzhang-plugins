@@ -1,5 +1,5 @@
 /**
- * ui_dom.js —— 画布与辅助栏的取节点（PLUGIN_SPEC §2.8.1：单文件不超 800 行）。
+ * ui_dom.js —— 画布与辅助栏的取节点（PLUGIN_SPEC §2.8.1：单文件不超 1000 行）。
  *
  * 全部 id 都来自 dist/index.html；这里只负责「一次性拿到引用」，
  * 谁要用谁从 deps.dom 里取，plugin.js 不再自己挂一百多个 DOM 变量。

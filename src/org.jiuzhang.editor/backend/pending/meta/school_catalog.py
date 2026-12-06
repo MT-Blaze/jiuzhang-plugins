@@ -9,8 +9,9 @@
   不碰题库库文件），进程内缓存 30 秒，写完字典立刻失效；
 - **频次**：学校被选中的次数住录题端自己的 ``pending.db``（``school_pick_stats``），
   只用来排**同一档**内的次序；它**不参与命中判定**，搜不到的学校仍然搜不到；
-- **排序**：精确 / 前缀命中（0 档）永远压在其余命中（1 档）之上，档内才看频次、
-  命中分、短名、全拼与编号——常用的模糊命中绝不盖过冷门的精确命中；
+- **排序**：精确 / 前缀命中（0 档）压在其余子串命中（1 档）之上，**首字母子序列**
+  命中单独算最低的 2 档（最多回 5 条）；档内才看频次、命中分、短名、全拼与编号——
+  常用的模糊命中绝不盖过冷门的精确命中，子序列命中绝不盖过任何真命中；
 - **写**：简称回写走 bank.provider.upsert_school（code 与工作区 ID 同一个），
   真去动 dim_schools 的只有这一条既有写路径；
 - **匹配**：包含即命中；精确 / 前缀（≥2 字）先成档，其余命中再按命中分排；
@@ -19,7 +20,11 @@
 - **拼音**：查询是纯字母时，再比一遍引擎给的四个串——`initials` / `pinyin`（全称）
   与 `short_initials` / `short_pinyin`（简称）。「hsz」「hasanzhong」「ha」都要认得出
   「哈三中」，「daqingshiyan」要认得出「大庆实验中学」。拼音由题库引擎在字典载荷里算好
-  （跟着那份 60 秒缓存走），这里只做匹配，绝不在录题端重算一遍。
+  （跟着那份 60 秒缓存走），这里只做匹配，绝不在录题端重算一遍；
+- **首字母子序列**：纯字母、≥3 位的查询在四个串上一个都没落着（精确 / 前缀 / 子串全空）时，
+  再按「首字母子序列」比一遍——`hsdfz` 依次出现在 `hebsfdxfszx` 里（不要求连续），
+  于是认得「哈尔滨师范大学附属中学」。这一档**永远最靠后**（2 档），且最多回 5 条：
+  短拼音串在 347 行字典里撞车是常态，不能让它把真命中挤下去。中文查询不走这一档。
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ from typing import Any
 from jzo_plugin_sdk import backends as backend_client
 
 from .. import db as pending_db
-from .autofill_school import region_hit
+from .autofill_school import is_subsequence, region_hit
 
 logger = logging.getLogger("jzo.plugin.org.jiuzhang.editor")
 
@@ -44,6 +49,15 @@ CACHE_TTL_SECONDS = 30.0
 _IGNORED = re.compile(r"[\s第省市县区]+")
 # 只有纯字母查询才去比拼音首字母：中文 / 数字混着的查询照旧只比名字。
 _LETTERS = re.compile(r"^[a-z]+$")
+# 首字母子序列档的门槛：纯字母且够 3 位。两字母串（hs / dz）在 347 行字典里几乎
+# 每个字母都有人用，「hsdfz」这种「哈师大附中」式缩写才是这一档真正要救的场景。
+SUBSEQ_MIN = 3
+# 子序列命中最多回几条：「hsz」走子序列能对出 60 多所（首字母撞车是数据常态），
+# 全放出来等于没排序；只留 5 条备选，老师在候选项里再认一眼。
+SUBSEQ_LIMIT = 5
+# 子序列档的分数基准：只在这档**内部**定先后（首字母串越短越像缩写），
+# 绝对值压在任何子串分（最低 60）之下，档位由 rank 的档序负责。
+SUBSEQ_SCORE_BASE = 40
 
 _lock = threading.Lock()
 _catalog: dict[str, Any] | None = None
@@ -277,6 +291,23 @@ def _score(row: dict[str, Any], needle: str) -> int:
     return best
 
 
+def _subsequence_score(row: dict[str, Any], needle: str) -> int:
+    """首字母子序列的命中分；不算命中就回 0。
+
+    只比 ``short_initials`` / ``initials``（学校名的首字母串），不比全拼：全拼长得多，
+    子序列就成了「随便几个字母散着配」，那是误命中工厂。分数只在这档**内部**说话——
+    首字母串越短、留的空隙越少，越像这所学校的缩写（``hsdfz`` 对 ``hebsfdxfszx``
+    就比对一串 20 个字母更像）。
+    """
+    best = 0
+    for column in ("short_initials", "initials"):
+        value = _letters(row.get(column))
+        if not value or not is_subsequence(needle, value):
+            continue
+        best = max(best, max(1, SUBSEQ_SCORE_BASE - len(value)))
+    return best
+
+
 def _match_tier(row: dict[str, Any], needle: str) -> int:
     """命中档：0 = 精确 / 前缀（长度 ≥2），1 = 其余命中。
 
@@ -301,32 +332,53 @@ def _match_tier(row: dict[str, Any], needle: str) -> int:
 def rank(rows: list[dict[str, Any]], query: str, limit: int) -> list[dict[str, Any]]:
     """按规范形检索并排序；空查询原样放行（工作区在前，引擎在后）。
 
-    排序第一关键字是**命中档**：精确 / 前缀命中压过子串与模糊命中；同一档里才看
+    排序第一关键字是**命中档**：精确 / 前缀（0）压过其余子串命中（1），子串命中再
+    压过「首字母子序列」命中（2，最多回 ``SUBSEQ_LIMIT`` 条）；同一档里才看
     **被选中的次数**（降序），次数相同再回到「命中分 → 短名 → 全拼 → 编号」。
     频次只在命中集合内部、且只在同档内换次序：它既不扩大命中面，也不能把
-    一所模糊命中的常用学校抬到精确命中的学校前面。
+    一所模糊命中的常用学校抬到精确命中的学校前面；子序列档同理，永远排在最后。
     """
     needle = _norm(query)
     size = max(1, min(int(limit or 30), 100))
     if not needle:
         return rows[:size]
     counts = pick_counts()
+    # 子序列档只对纯字母、≥3 位的查询开放：中文有自己的缩略口径（见
+    # autofill_school.school_hit），两字母串的命中面宽到没有排序意义。
+    loose = len(needle) >= SUBSEQ_MIN and bool(_LETTERS.match(needle))
     scored: list[tuple[int, int, int, int, str, str, dict[str, Any]]] = []
     for row in rows:
         score = _score(row, needle)
-        if not score:
+        if score:
+            tier = _match_tier(row, needle)
+        elif loose:
+            # 精确 / 前缀 / 子串一个都没落上，才轮到首字母子序列；档位固定 2，
+            # 永远排在 0 / 1 档之后，档内才看频次。
+            score = _subsequence_score(row, needle)
+            if not score:
+                continue
+            tier = 2
+        else:
             continue
         ident = str(row.get("id") or "")
         # 同一档里短名优先：命中字段越短，覆盖度越高（「哈三中」压过「哈三十二中」）。
         # 再按简称的**全拼**定先后：「哈三中」与「哈四中」的首字母都是 hsz（撞车是
         # 数据本身的常态），hasanzhong < hasizhong 让三中排在四中前面——这不是猜，
         # 只是给同分候选一个稳定、可解释的先手，绝不用它筛掉任何一条命中。
-        scored.append((_match_tier(row, needle), int(counts.get(ident, 0)), score,
+        scored.append((tier, int(counts.get(ident, 0)), score,
                        len(_norm(row.get("full_name"))),
                        _letters(row.get("short_pinyin")), ident, row))
     scored.sort(key=lambda item: (item[0], -item[1], -item[2], item[3], item[4], item[5]))
     out: list[dict[str, Any]] = []
-    for _tier, picks, _score_value, _length, _spell, _ident, row in scored[:size]:
+    loose_rows = 0
+    for tier, picks, _score_value, _length, _spell, _ident, row in scored:
+        if len(out) >= size:
+            break
+        if tier >= 2:
+            # 子序列命中封顶：短串能对出几十所，回满一屏等于把真命中淹掉。
+            if loose_rows >= SUBSEQ_LIMIT:
+                continue
+            loose_rows += 1
         item = dict(row)
         item["pick_count"] = picks
         out.append(item)
