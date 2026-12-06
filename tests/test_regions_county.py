@@ -166,7 +166,7 @@ class CountySeedInDatabaseTest(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 23
+                int(conn.execute("PRAGMA user_version").fetchone()[0]), 24
             )
             orphans = conn.execute(
                 "SELECT COUNT(*) FROM dim_regions c WHERE c.level = 3 "

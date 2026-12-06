@@ -208,6 +208,9 @@ class KnowledgePoint:
     subject_id: int
     parent_id: int | None
     question_count: int = 0
+    # v24：拼音两列在建点 / 改名时落库，读侧直接搬字段（旧行缺列时为 None）。
+    initials: str | None = None
+    pinyin: str | None = None
 
 
 @dataclass(frozen=True)

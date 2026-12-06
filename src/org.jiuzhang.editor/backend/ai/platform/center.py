@@ -33,11 +33,12 @@ KEY_MAX = 512
 MODEL_LIST_MAX = 300
 MODEL_FETCH_TIMEOUT = 10
 
+# 任务位只收「真有 resolve_task 调用点」的：tikz 曾列在这里，但全仓没有任何
+# resolve_task("tikz")，留着只是一格永远落不了地的配置，2026-12-06 删除。
 TASKS: tuple[tuple[str, str], ...] = (
     ("ocr", "视觉识别(OCR)"),
     ("solve", "解题"),
     ("meta", "元数据"),
-    ("tikz", "TikZ"),
     ("mineru", "MinerU 云端解析"),
 )
 TASK_KEYS = {key for key, _ in TASKS}

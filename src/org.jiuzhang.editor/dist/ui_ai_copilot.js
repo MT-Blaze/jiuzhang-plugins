@@ -40,11 +40,11 @@
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
     var CONFIG_TIMEOUT_MS = 60000;
+    // 与后端 ai_center.TASKS 同口径：tikz 座位没有 resolve_task 调用点，已下线。
     var FALLBACK_TASKS = [
       { key: "ocr", label: "视觉识别(OCR)" },
       { key: "solve", label: "解题" },
       { key: "meta", label: "元数据" },
-      { key: "tikz", label: "TikZ" },
       { key: "mineru", label: "MinerU 云端解析" }
     ];
 
@@ -609,10 +609,32 @@
           hostCall("ai.assign", {
             task: key, account_id: accountId, model: modelName
           }, CONFIG_TIMEOUT_MS).then(function (result) {
+            var saved = result && result.assignments ? result.assignments[key] : null;
+            var backAccount = String((saved && saved.account_id) || "");
+            var backModel = String((saved && saved.model) || "").trim();
             if (result && Array.isArray(result.tasks)) cluster = result;
             renderPool();
             renderAssignments();
+            // 只认服务端回读：提交值与回读对不上就报错，绝不拿本地变量拼「已指派」。
+            if (!saved || backAccount !== accountId || backModel !== modelName) {
+              var submittedName = accountId;
+              accounts.forEach(function (item) {
+                if (String(item.id || "") === accountId) {
+                  submittedName = String(item.name || accountId);
+                }
+              });
+              var backName = String((saved && saved.account_name) || backAccount || "空");
+              setMsg("指派没有落地：「" + label + "」提交的是 " + submittedName + " / "
+                + modelName + "，服务端回读是 " + backName + " / "
+                + (backModel || "空") + "。请重试或检查账号是否还在。", "error");
+              dockWarn("指派未生效", "task=" + key + "，提交 " + accountId + "/" + modelName
+                + "，回读 " + (backAccount || "空") + "/" + (backModel || "空"));
+              return;
+            }
+            var accountName = String((saved && saved.account_name) || accountId);
             setMsg("已把「" + label + "」指派到 " + modelName + "。", "ok");
+            dock("指派已更新：" + label + " → " + accountName + " / " + modelName,
+              "note", "ai.assign");
           }, configFailed("保存指派失败"));
         });
 

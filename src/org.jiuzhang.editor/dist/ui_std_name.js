@@ -106,7 +106,21 @@
 
     // ---------- 条件字段：类型 × 字段矩阵（学期/月份/轮次）在 ui_meta_hist ----------
 
-    function toggleExamFields() { fieldRules().toggle(); }
+    /**
+     * 类型还没定：输入框空着、批次上也还没存过类型。
+     * 矩阵对「空类型」是按有学期算的（月份推学期与保存都要它），所以这里只补
+     * 「一进面板先不摆学期框」这一初始态——类型一定下来，显隐照旧交回矩阵。
+     */
+    function examTypeUndecided() {
+      var raw = valueOf("exam_type");
+      if (!raw && panel.batchMeta) raw = panel.batchMeta.exam_type;
+      return !text(raw);
+    }
+
+    function toggleExamFields() {
+      fieldRules().toggle();
+      if (examTypeUndecided() && dom.panelSemesterFieldEl) dom.panelSemesterFieldEl.hidden = true;
+    }
 
     /**
      * 收起即清空：月份 / 轮次被类型收走时，框里的旧值一个都不许留着。

@@ -42,6 +42,16 @@
   // ---------- 落库（辅助栏发起；命令面走同一份实现，绝不让两处各写一套） ----------
   var metaTimer = 0;
 
+  /** 契约的学校主键：school_id / school_ids 只收 sch_ 形状，别的值写进去会被底座判不合规。 */
+  var SCHOOL_ID_RE = /^sch_[A-Za-z0-9_-]{4,40}$/;
+
+  /** 窄口径取字：null / 对象一律当空串，只认字符串与数字，前后空白去掉。 */
+  function textOf(value) {
+    var type = typeof value;
+    if (type !== "string" && type !== "number") return "";
+    return String(value).trim();
+  }
+
   /** 难度 code 只按 dict_difficulties 校验；字典未到时先原样保留，别把 L5 改成 L1。 */
   function difficultyCode(value) {
     var code = String(value == null ? "" : value).trim().slice(0, 8);
@@ -188,8 +198,25 @@
     if (meta.exam_type) source.exam_type = String(meta.exam_type).trim().slice(0, 64);
     var year = Number(meta.year);
     if (year >= 1900 && year <= 2100) source.year = Math.floor(year);
-    if (question.source && question.source.region) source.region = String(question.source.region).slice(0, 64);
-    if (question.source && question.source.school) source.school = String(question.source.school).slice(0, 64);
+    var baseSource = question.source && typeof question.source === "object" ? question.source : {};
+    if (baseSource.region) source.region = String(baseSource.region).slice(0, 64);
+    if (baseSource.school) source.school = String(baseSource.school).slice(0, 64);
+    // 考试主体（body / school_id / school_ids）：表单那一格优先，表单里没有就沿用题目自己的。
+    // 「画布直接存主库」与「已入库题再编辑」时表单里根本没有这一格；不补就是把它洗掉。
+    var body = textOf(meta.body) || textOf(baseSource.body);
+    if (body) source.body = body.slice(0, 64);
+    var schoolId = textOf(meta.school_id) || textOf(baseSource.school_id);
+    if (SCHOOL_ID_RE.test(schoolId)) source.school_id = schoolId;
+    var schoolIds = [];
+    var rawIds = Array.isArray(meta.school_ids) && meta.school_ids.length
+      ? meta.school_ids : baseSource.school_ids;
+    (Array.isArray(rawIds) ? rawIds : []).forEach(function (id) {
+      var one = textOf(id);
+      if (SCHOOL_ID_RE.test(one) && schoolIds.indexOf(one) < 0 && schoolIds.length < 24) {
+        schoolIds.push(one);
+      }
+    });
+    if (schoolIds.length) source.school_ids = schoolIds;
     if (Object.keys(source).length) doc.source = source;
     if (Array.isArray(question.images) && question.images.length) doc.images = question.images.slice(0, 32);
     var extras = keepExtensions(question.extensions);

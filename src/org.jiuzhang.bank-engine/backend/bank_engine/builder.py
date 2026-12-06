@@ -30,6 +30,7 @@ from . import (
     migrate_v21,
     migrate_v22,
     migrate_v23,
+    migrate_v24,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -126,10 +127,11 @@ def validate_connection(conn: sqlite3.Connection, *, require_seeds: bool) -> dic
     missing = sorted(set(BASE_TABLES) - names)
     if missing:
         raise EngineBuildError("缺表：" + "、".join(missing))
-    # v23：拼音列是「运行时零计算」的前提，缺一列就当结构不可用（迁移会补，不该缺）。
+    # v23 / v24：拼音列是「运行时零计算」的前提，缺一列就当结构不可用（迁移会补，不该缺）。
     missing_columns = sorted(
         f"{table}.{column}"
-        for table, columns in migrate_v23.COLUMNS.items()
+        for columns_by_table in (migrate_v23.COLUMNS, migrate_v24.COLUMNS)
+        for table, columns in columns_by_table.items()
         for column in columns
         if column not in _column_names(conn, table)
     )
@@ -166,7 +168,7 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
     if version not in (
-        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
+        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
     ):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
@@ -207,6 +209,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v22.upgrade(conn)
     if version < 23:
         migrate_v23.upgrade(conn)
+    if version < 24:
+        migrate_v24.upgrade(conn)
     return True
 
 
@@ -231,8 +235,10 @@ def _build_into(path: Path, schema: Path) -> dict[str, int]:
             counts = seeding.apply_seeds(conn)
             migrate_v7.backfill_sort_order(conn)
             legacy_textbook.ensure_mapping(conn)
-            # v23：种子行灌完就地补拼音，出厂库与重建库一样「运行时零计算」。
+            # v23 / v24：种子行灌完就地补拼音，出厂库与重建库一样「运行时零计算」。
             for line in migrate_v23.backfill(conn).lines():
+                print(line, flush=True)
+            for line in migrate_v24.backfill(conn).lines():
                 print(line, flush=True)
         validate_connection(conn, require_seeds=True)
     finally:

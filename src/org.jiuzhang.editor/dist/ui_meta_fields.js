@@ -312,7 +312,9 @@
       }
       if (!row) {
         bodySchool = null;
-        if (school) school.clear();
+        // 老师自由填写的主体（打了字、没从候选里选学校）：回执里没有学校行时按 meta.body
+        // 摆回输入框，空串才是真清空——晚到的回执不许把刚敲的校名抹掉。
+        if (school) school.setBodyText(text(meta.body));
         if (school) school.renderRegion();
         return;
       }

@@ -134,9 +134,12 @@
                 // 候选里带回了 module_codes：先记下来，选中的那一刻就能算出模块。
                 onCandidates(rows);
                 done(rows.map(function (row) {
+                  // v24：拼音两列原样透传，候选框的 initialsScore 才认得「hs」这种首字母。
                   return {
                     id: text(row && row.id), name: text(row && row.name),
-                    hint: text(row && row.path)
+                    hint: text(row && row.path),
+                    initials: text(row && row.initials),
+                    pinyin: text(row && row.pinyin)
                   };
                 }));
               }, function () { done([]); });

@@ -387,7 +387,9 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
     # 座位优先级：【元数据】在 AI 配置中心指派了模型就走它——旧 Provider 注册表读不到
     # 那次指派，等于座位空转、永远 Mock；没指派才回落旧注册表（缺密钥时它自降 Mock，
     # 保证前端不挂）。两条路都带 task="meta"，用量行进【运行日志】。
+    # 回退保留，但必须显形：日志尾注与返回值 note 都要写明「旧注册表」，不许静默。
     binding = ai_center.resolve_task("meta")
+    fallback_note = "" if binding.is_configured else "旧注册表回退（未配置【元数据】座位）"
     try:
         if binding.is_configured:
             client = OpenAICompatibleProvider(
@@ -399,7 +401,8 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
             )
         else:
             result = await ai_client.chat_completion(
-                system_prompt, user_message, temperature=0.2, max_tokens=200, task="meta"
+                system_prompt, user_message, temperature=0.2, max_tokens=200,
+                task="meta", note=fallback_note,
             )
     except Exception as exc:  # noqa: BLE001 - 模型/网络故障要变成可读提示
         raise MetaDictError(f"AI 补全失败：{exc}") from exc
@@ -412,6 +415,8 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
         "full_name": full,
         "confidence": confidence,
         "mock": bool(result.get("mock")),
+        # 走了旧注册表就把「回退」写进返回值：调用方能看出这条建议不是座位给的。
+        "note": fallback_note,
         # 用量与模型名一并回传：宿主只拿来做日志核对，界面不展示密钥与原文。
         "model": str(result.get("model") or ""),
         "usage": result.get("usage") or {},

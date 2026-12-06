@@ -161,6 +161,9 @@ def engine_knowledge_points(
                 "name": item.name,
                 "code": item.code,
                 "parent_id": item.parent_id,
+                # v24：拼音由写库时算好落列，这里只搬字段；录题端候选框据此认首字母。
+                "initials": item.initials or "",
+                "pinyin": item.pinyin or "",
                 # v20：录题端拿它判断「这组知识点能不能自动带出模块」。
                 "module_ids": [module.id for module in modules.get(item.id, ())],
                 "module_codes": [module.code for module in modules.get(item.id, ())],

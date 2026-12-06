@@ -572,7 +572,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
         self.assertEqual(len(builder.BASE_TABLES), 46)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 23)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 24)
         for table in (
             "stems",
             "stem_options",

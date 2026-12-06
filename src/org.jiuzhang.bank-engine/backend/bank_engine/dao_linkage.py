@@ -20,7 +20,7 @@ import sqlite3
 import uuid
 from typing import Any
 
-from . import dao_base, dao_console, dao_dimensions
+from . import dao_base, dao_console, dao_dimensions, pinyin_store
 from .dao_console import ConflictError, ConsoleLookupError, ReferencedError
 from .models import (
     ChapterNode,
@@ -269,7 +269,10 @@ def _insert_point(
         "(name, code, sort_order, subject_id, parent_id) VALUES (?, ?, ?, ?, NULL)",
         (name, code, sort_order, subject_id),
     )
-    return int(cursor.lastrowid)
+    point_id = int(cursor.lastrowid)
+    # v24：建点就把拼音算好写进这一行；同一条事务里落库，回滚一起回滚。
+    pinyin_store.refresh_row(conn, "dim_knowledge_points", point_id)
+    return point_id
 
 
 def add_point(

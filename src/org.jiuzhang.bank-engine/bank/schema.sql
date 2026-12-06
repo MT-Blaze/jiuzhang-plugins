@@ -216,6 +216,10 @@ CREATE TABLE dim_knowledge_points (
     sort_order  INTEGER NOT NULL DEFAULT 0,
     subject_id  INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
     parent_id   INTEGER REFERENCES dim_knowledge_points(id) ON DELETE RESTRICT,
+    -- [字段注释] 知识点名称的拼音首字母串（小写、无声调），建点 / 改名时算一次落库
+    initials    TEXT,
+    -- [字段注释] 知识点名称的全拼串（小写、无声调），建点 / 改名时算一次落库
+    pinyin      TEXT,
     CHECK (parent_id IS NULL OR parent_id <> id)
 );
 
@@ -675,6 +679,11 @@ CREATE INDEX ix_dim_knowledge_points_subject
     ON dim_knowledge_points (subject_id);
 CREATE INDEX ix_dim_knowledge_points_parent
     ON dim_knowledge_points (parent_id);
+-- v24：知识点拼音落库（老师打字母找知识点），与区划 / 学校同一套口径。
+CREATE INDEX ix_dim_knowledge_points_initials
+    ON dim_knowledge_points (initials);
+CREATE INDEX ix_dim_knowledge_points_pinyin
+    ON dim_knowledge_points (pinyin);
 CREATE INDEX ix_dim_exam_points_subject
     ON dim_exam_points (subject_id);
 CREATE INDEX ix_dim_exam_points_chapter
@@ -828,6 +837,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 23;
+PRAGMA user_version = 24;
 
 COMMIT;

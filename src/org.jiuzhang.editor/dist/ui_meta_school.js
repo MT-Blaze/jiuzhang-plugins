@@ -147,6 +147,11 @@
       bodyInput.value = text(value);
     }
 
+    /** 两个框里还有没有老师敲的字：有字一律不清空，两个都空着才算显式清空。 */
+    function hasSchoolText() {
+      return Boolean(text(bodyInput && bodyInput.value) || text(fullInput && fullInput.value));
+    }
+
     /** 老师正在这两个框里打字：回执刷新一律绕开，绝不抹掉刚敲的字。 */
     function typingNow() {
       var active = document.activeElement;
@@ -200,9 +205,8 @@
       setHint("考试类型是「" + type + "」，层级已自动填成「学校统考」。", "note");
     }
 
-    function clear() {
-      // 正在搜学校：绝不因为一条晚到的回执把老师刚敲的字抹掉。
-      if (typingNow()) return;
+    /** 退回「可以重新输入」的状态：选中态、只读、候选与地区一起收掉（清空与自由填写共用）。 */
+    function resetEditable() {
       selected = null;
       editing = true;
       if (flow) flow.resetDirty();
@@ -218,7 +222,28 @@
         bodyInput.placeholder = "搜「哈三中」这类简称或全称";
       }
       if (changeEl) changeEl.hidden = true;
+    }
+
+    function clear() {
+      // 正在搜学校：绝不因为一条晚到的回执把老师刚敲的字抹掉。
+      if (typingNow()) return;
+      resetEditable();
       setHint("", "");
+      renderRegion();
+    }
+
+    /**
+     * 回执里那一格「老师自己填写的主体」：meta.body 有字就摆回输入框，空串才是真清空。
+     * 打了字没选候选时，晚到的回执不许把校名抹掉；只动输入框，不弹候选、不碰字典。
+     */
+    function setBodyText(name) {
+      var value = text(name);
+      if (!value) { clear(); return; }
+      if (typingNow()) return;
+      // 新建学校的浮动表单开着：不去动老师手上这一次输入（与失焦那条同一个判据）。
+      if (window.JzoEditorMetaSchoolCreate && window.JzoEditorMetaSchoolCreate.isOpen()) return;
+      resetEditable();
+      if (bodyInput) bodyInput.value = value;
       renderRegion();
     }
 
@@ -434,7 +459,9 @@
         if (active === bodyInput || active === fullInput || active === changeEl) return;
         if (!editing) return;
         if (selected) applyRecord(selected);
-        else clear();
+        // 老师打了字却没从候选里选学校：这是他要的主体，一个字都不许抹。
+        // 只有两个框都空着（他把字删光了）才算「显式清空」，后端才去掉 source.body。
+        else if (!hasSchoolText()) clear();
       }, SETTLE_DELAY_MS);
     }
 
@@ -461,7 +488,9 @@
           var typed = bodyInput ? text(bodyInput.value) : "";
           if (typed) return typed;
           // 没有简称的学校：输入框空着也把全称当作主体名交给上层，绝不送一个空主体。
-          return comboShim.current ? text(comboShim.current.short_name) : "";
+          if (comboShim.current) return text(comboShim.current.short_name);
+          // 老师只在全称框里写了字、也没选候选：那同样是他要的主体名，别丢。
+          return text(fullInput && fullInput.value);
         },
         getItem: function () { return comboShim.current || selected; },
         clear: function () { clear(); },
@@ -535,6 +564,7 @@
       },
       renderRegion: renderRegion,
       resolveParsed: resolveParsed,
+      setBodyText: setBodyText,
       setFromMeta: function (record) {
         // 回执里带来的学校：老师正在搜学校时先不摆，别抢他手里的输入。
         if (typingNow()) return;

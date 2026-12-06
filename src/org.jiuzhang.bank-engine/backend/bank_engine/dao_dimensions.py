@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -20,7 +21,8 @@ from .models import (
 )
 
 EXAM_POINT_COLUMNS = "id, name, code, sort_order, subject_id, chapter_id, description"
-POINT_COLUMNS = "id, name, code, sort_order, subject_id, parent_id"
+# v24：拼音两列跟着行一起读出来，读侧不再现算。
+POINT_COLUMNS = "id, name, code, sort_order, subject_id, parent_id, initials, pinyin"
 # v23：拼音两列跟着行一起读出来，读侧不再现算。
 REGION_COLUMNS = "id, name, code, level, parent_id, sort_order, initials, pinyin"
 SCHOOL_DICT_COLUMNS = (
@@ -62,6 +64,8 @@ def _point(row: sqlite3.Row, counts: dict[int, int]) -> KnowledgePoint:
         subject_id=int(row["subject_id"]),
         parent_id=None if row["parent_id"] is None else int(row["parent_id"]),
         question_count=counts.get(point_id, 0),
+        initials=None if row["initials"] is None else str(row["initials"]),
+        pinyin=None if row["pinyin"] is None else str(row["pinyin"]),
     )
 
 
@@ -143,6 +147,10 @@ def count_knowledge_points(
     return int(conn.execute(sql, params).fetchone()[0])
 
 
+# 纯字母输入才去比拼音：中文 / 数字混着的查询照旧只比名字（与录题端 combo 同口径）。
+_LETTERS = re.compile(r"^[a-z]+$")
+
+
 def _point_filters(
     subject_id: int | None,
     parent_id: int | None,
@@ -159,10 +167,51 @@ def _point_filters(
     elif parent_id is not None:
         clauses.append("parent_id = ?")
         params.append(parent_id)
-    if keyword:
-        clauses.append("name LIKE ?")
-        params.append("%" + keyword + "%")
+    needle = (keyword or "").strip()
+    if needle:
+        letters = needle.lower()
+        if _LETTERS.match(letters):
+            # v24：拼音两列与名字同权命中；中文名里不会有纯字母，多带两列不影响旧结果。
+            clauses.append("(name LIKE ? OR initials LIKE ? OR pinyin LIKE ?)")
+            params.extend(["%" + needle + "%", "%" + letters + "%", "%" + letters + "%"])
+        else:
+            clauses.append("name LIKE ?")
+            params.append("%" + needle + "%")
     return clauses, params
+
+
+def _point_order(keyword: str | None) -> tuple[str, list[Any]]:
+    """命中档（精确 0 / 前缀 1 / 子串 2）在前，档内仍按大纲序。
+
+    档位与学校 / 地区候选框一致：名字或拼音完全相等的排最前，打头的次之，
+    只是中间碰上的排最后；没有关键字就退回纯大纲序。
+    """
+    needle = (keyword or "").strip()
+    if not needle:
+        return "subject_id, sort_order, id", []
+    letters = needle.lower()
+    if _LETTERS.match(letters):
+        sql = (
+            "CASE "
+            "WHEN name = ? THEN 0 "
+            "WHEN initials = ? OR pinyin = ? THEN 0 "
+            "WHEN name LIKE ? OR initials LIKE ? OR pinyin LIKE ? THEN 1 "
+            "ELSE 2 END, subject_id, sort_order, id"
+        )
+        params = [
+            needle,
+            letters,
+            letters,
+            needle + "%",
+            letters + "%",
+            letters + "%",
+        ]
+        return sql, params
+    sql = (
+        "CASE WHEN name = ? THEN 0 WHEN name LIKE ? THEN 1 ELSE 2 END, "
+        "subject_id, sort_order, id"
+    )
+    return sql, [needle, needle + "%"]
 
 
 def list_knowledge_points(
@@ -176,12 +225,13 @@ def list_knowledge_points(
     offset: int = 0,
 ) -> tuple[KnowledgePoint, ...]:
     clauses, params = _point_filters(subject_id, parent_id, roots_only, keyword)
+    order, order_params = _point_order(keyword)
     sql = (
         "SELECT " + POINT_COLUMNS + " FROM dim_knowledge_points"
         + _where(clauses, params)
-        + " ORDER BY subject_id, sort_order, id LIMIT ? OFFSET ?"
+        + " ORDER BY " + order + " LIMIT ? OFFSET ?"
     )
-    rows = conn.execute(sql, params + [limit, offset]).fetchall()
+    rows = conn.execute(sql, params + order_params + [limit, offset]).fetchall()
     counts = point_question_counts(conn, [int(row["id"]) for row in rows])
     return tuple(_point(row, counts) for row in rows)
 

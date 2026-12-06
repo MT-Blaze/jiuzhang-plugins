@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.bank_engine import builder, migrate_v23
+from backend.bank_engine import builder, migrate_v23, migrate_v24
 
 from tests._bootstrap import SCHEMA  # noqa: E402
 
@@ -46,6 +46,8 @@ class MigrateV23Test(unittest.TestCase):
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        # 当前建库是 v24：先退掉知识点拼音，再退 v23，夹具才是真正的 v22 形态。
+        migrate_v24.rollback(self.conn)
         migrate_v23.rollback(self.conn)
         self.addCleanup(self._cleanup)
 
@@ -194,7 +196,7 @@ class FreshBuildPinyinTest(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 23)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]), 24)
             self.assertEqual(
                 int(conn.execute(
                     "SELECT COUNT(*) FROM dim_regions WHERE pinyin IS NULL"

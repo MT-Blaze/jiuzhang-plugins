@@ -30,8 +30,9 @@ from typing import Any, Callable, Iterator
 # 排障才有一条带时间戳的文件线索（面板那一行仍是主通道，见模块头）。
 logger = logging.getLogger("uvicorn.error")
 
-# 任务位 → 面板上的中文标签；ocr/solve/meta/tikz/mineru 与 ai_center.TASKS 同名。
-# refine 是 AI 副驾改写（不属于五任务位），同表给一个标签，免得日志里冒出英文键。
+# 任务位 → 面板上的中文标签；ocr/solve/meta/mineru 与 ai_center.TASKS 同名。
+# refine 是 AI 副驾改写（不属于任务位），同表给一个标签，免得日志里冒出英文键。
+# tikz 座位已于 2026-12-06 下线（无调用点），标签留着只为历史日志文本仍能读懂。
 TASK_LABELS: dict[str, str] = {
     "ocr": "OCR 识别",
     "solve": "解题",

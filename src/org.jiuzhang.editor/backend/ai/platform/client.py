@@ -16,6 +16,7 @@ import time
 import urllib.request
 import urllib.error
 from typing import Any
+from urllib.parse import urlparse
 
 from jzo_plugin_sdk import wire
 from .. import providers
@@ -38,13 +39,17 @@ AI_TIMEOUT = _timeout_from_env()
 
 def _log_usage(task: str, model: str, usage: Any, started: float,
                max_tokens: int | None, finish_reason: str, *,
-               error: str = "", mock: bool = False) -> None:
-    """一次真实调用的收尾记账：时长从这里量的才是这次请求的真实耗时。"""
+               error: str = "", mock: bool = False, note: str = "") -> None:
+    """一次真实调用的收尾记账：时长从这里量的才是这次请求的真实耗时。
+
+    「note」落在一行末尾（如「DeepSeek @ api.deepseek.com」）：三个座位可能同名，
+    只靠模型名分不清是谁掏的钱，账号与端点必须跟着每一行走。
+    """
     ai_usage.record(
         task, model or "", usage,
         elapsed_ms=int((time.monotonic() - started) * 1000),
         max_tokens=max_tokens, finish_reason=finish_reason,
-        error=error, mock=mock,
+        error=error, mock=mock, note=note,
     )
 
 
@@ -86,6 +91,7 @@ class OpenAICompatibleProvider(AIProvider):
         tool_choice: str | dict[str, Any] | None = None,
         images: list[str] | None = None,
         task: str = "",
+        note: str = "",
     ) -> dict[str, Any]:
         """调用大模型完成对话。
 
@@ -99,7 +105,8 @@ class OpenAICompatibleProvider(AIProvider):
             tools: OpenAI Function Calling 工具定义数组。
             tool_choice: ``"auto"`` / ``"none"`` 或指定函数。
             images: 可选图片（data URL 或 http(s) URL）；给了就按视觉请求发。
-            task: 任务位（ocr / solve / meta / tikz / mineru / refine），只用于运行日志标签。
+            task: 任务位（ocr / solve / meta / mineru / refine），只用于运行日志标签。
+            note: 追加进日志尾部的说明（如「旧注册表回退」）；「账号 @ 端点」总在它前面。
 
         Returns:
             {
@@ -117,12 +124,17 @@ class OpenAICompatibleProvider(AIProvider):
         Raises:
             urllib.error.HTTPError: 当非 Mock 模式且请求失败时。
         """
+        # 三个座位可能都叫 deepseek-flash：日志必须带「账号 @ 端点」才分得清是谁。
+        log_note = "%s @ %s" % (self._label, urlparse(self._base_url).netloc)
+        if note:
+            log_note += " · " + note
+
         if self._mock_mode:
             started = time.monotonic()
             mock_result = _mock_chat(system_prompt, user_message)
             # Mock 不是真实调用：token 一律不编（日志写 —），但「这次没出网」必须留痕。
             _log_usage(task, mock_result.get("model") or "mock", None, started,
-                       max_tokens, "", mock=True)
+                       max_tokens, "", mock=True, note=log_note)
             return mock_result
 
         target_model = model or self._default_model
@@ -175,11 +187,11 @@ class OpenAICompatibleProvider(AIProvider):
             exc.close()
             # 非 2xx 也记一条：失败原因进面板，已消耗的 token 拿不到就写 —。
             _log_usage(task, target_model, None, started, max_tokens, "",
-                       error=f"AI API error {exc.code}: {error_body}")
+                       error=f"AI API error {exc.code}: {error_body}", note=log_note)
             raise RuntimeError(f"AI API error {exc.code}: {error_body}") from exc
         except Exception as exc:  # noqa: BLE001 - 超时/断网同样要留一条失败账
             _log_usage(task, target_model, None, started, max_tokens, "",
-                       error=f"模型调用失败：{exc}")
+                       error=f"模型调用失败：{exc}", note=log_note)
             raise
 
         choices = result.get("choices")
@@ -214,7 +226,8 @@ class OpenAICompatibleProvider(AIProvider):
         _log_usage(task, result.get("model", target_model), usage, started,
                    max_tokens, finish_reason,
                    # 空 choices 说明内容被服务端拦下：这次调用成功计费但没产出，要写明。
-                   error="" if choices else "服务端没有返回任何 choice（内容可能被拦下）")
+                   error="" if choices else "服务端没有返回任何 choice（内容可能被拦下）",
+                   note=log_note)
         return {
             "content": message.get("content") or "",
             "tool_calls": tool_calls,
@@ -257,6 +270,7 @@ async def chat_completion(
     tool_choice: str | dict[str, Any] | None = None,
     images: list[str] | None = None,
     task: str = "",
+    note: str = "",
 ) -> dict[str, Any]:
     """向后兼容的模块级函数，委托给当前活跃 Provider。"""
     return await get_client().chat_completion(
@@ -270,6 +284,7 @@ async def chat_completion(
         tool_choice=tool_choice,
         images=images,
         task=task,
+        note=note,
     )
 
 
