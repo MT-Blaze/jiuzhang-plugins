@@ -454,6 +454,33 @@
       node.removeAttribute("data-loading");
     }
 
+    // 加载态是谁点亮的：只有点亮它的那一次请求才有权复位。
+    // 晚到的旧响应（切批 / 回执不是这一批）如果无脑复位，会把后一批正在等的 loading
+    // 提前抹掉，面板先闪出上一批的值；反过来漏了复位，metaLoading 就永远停在 true——
+    // 面板整段 hidden、自动同步全部静默停摆，还不报错（2026-12-07 现场事故）。
+    var metaLoadSeq = 0;
+    var metaLoadingOwner = 0;
+
+    function beginMetaLoading() {
+      metaLoadSeq += 1;
+      metaLoadingOwner = metaLoadSeq;
+      setMetaLoading(true);
+      return metaLoadSeq;
+    }
+
+    /** 只复位自己点亮的加载态：没点亮（silent / 打字中）或已被新请求接管就一个字节都不动。 */
+    function endMetaLoading(token) {
+      if (!token || token !== metaLoadingOwner) return;
+      metaLoadingOwner = 0;
+      setMetaLoading(false);
+    }
+
+    /** 面板归零（批次清空）用：加载态一律收干净，不管是谁点亮的。 */
+    function clearMetaLoading() {
+      metaLoadingOwner = 0;
+      setMetaLoading(false);
+    }
+
     /** 打字时绝不整块重画：记下焦点与选区，画完原样还回去（「闪」就是这么来的）。 */
     function keepFocus(run) {
       var node = dom.panelMetaSecEl;
@@ -608,32 +635,47 @@
         panel.batchMeta = {};
         panel.schools = [];
         metaBatchId = "";
-        setMetaLoading(false);
+        clearMetaLoading();
         stopFillPoll();
         renderBatchMeta();
         return Promise.resolve(null);
       }
-      if (!typing && !silent) setMetaLoading(true);
+      var loadingToken = 0;
+      if (!typing && !silent) loadingToken = beginMetaLoading();
       return hostCall("pending.batch_list", {}).then(function (result) {
-        var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
         var card = null;
-        for (var index = 0; index < cards.length; index += 1) {
-          if (text(cards[index].batch_id) === id) { card = cards[index]; break; }
+        // 每一条 return 路径（拿不到卡片 / 回执回来时已经换批 / 正常落到这一批）
+        // 都必须把加载态还回去，否则 metaLoading 卡在 true，面板整段 hidden 且不报错。
+        try {
+          var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
+          for (var index = 0; index < cards.length; index += 1) {
+            if (text(cards[index].batch_id) === id) { card = cards[index]; break; }
+          }
+          if (!card) return null;
+          // 静默轮询与切批可能同时在飞：响应回来时已经换了一批就丢弃，
+          // 不许上一批的 meta 把老师刚打开的这一批覆盖掉。
+          if (text(panel.batchId) !== id) return null;
+          panel.batchCard = card;
+          panel.batchMeta = (card.meta && typeof card.meta === "object") ? card.meta : {};
+          // 从这一刻起，面板上的值与自动同步都只属于这一批。
+          metaBatchId = id;
+        } finally {
+          // 先复位再画：renderBatchMetaNow 在 metaLoading 为真时会整段不画。
+          endMetaLoading(loadingToken);
+          // 换批后的旧响应：新批的 meta 早在「列表选中」那一刻就由 claimBatchMeta 认领好了
+          // （metaBatchId 与 panel.batchId 对得上），只是当时 metaLoading 还是 true，那次重画
+          // 被挡掉。这里补画一次：否则面板虽然可见，输入框里还是上一批的值，下一次自动同步
+          // 就会把上一批的值写进新批——跨批污染正是 metaBatchId 守卫要拦的东西。
+          // 后一批自己的 loading 还在飞时 metaBatchId 已被清空，此处不画，也不抢它的加载态。
+          if (text(panel.batchId) !== id && text(metaBatchId) === text(panel.batchId)) {
+            renderBatchMeta();
+          }
         }
-        if (!card) return null;
-        // 静默轮询与切批可能同时在飞：响应回来时已经换了一批就丢弃，
-        // 不许上一批的 meta 把老师刚打开的这一批覆盖掉。
-        if (text(panel.batchId) !== id) return null;
-        panel.batchCard = card;
-        panel.batchMeta = (card.meta && typeof card.meta === "object") ? card.meta : {};
-        // 从这一刻起，面板上的值与自动同步都只属于这一批。
-        metaBatchId = id;
-        if (!typing && !silent) setMetaLoading(false);
         // 一次画好：值、字典 ID、卷名全来自 meta_json，不再现场解析。
         renderBatchMeta();
         return card;
       }).catch(function () {
-        if (!typing && !silent) setMetaLoading(false);
+        endMetaLoading(loadingToken);
         renderBatchMeta();
         return null;
       });
