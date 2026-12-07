@@ -406,16 +406,16 @@
     writeBackSourceText: uiColumns.writeBackSourceText,
   });
 
-  // 收集筐宽度把手（可整块下架：删 ui_basket_resize.js 与本段、index.html 的脚本/把手、
-  // layout.css 的 .ed-basket width/max-width 与 .ed-basket-grip）。
-  var uiBasketResize = window.JzoEditorBasketResize.create({
+  // 两栏分隔条（可整块下架：删 ui_batch_split.js 与本段、index.html 的脚本/分隔条、
+  // layout.css 的 .ed-batch-split 两段样式）。
+  var uiBatchSplit = window.JzoEditorBatchSplit.create({
     dom: dom,
     hostCall: hostCall,
   });
 
   var uiIntake = window.JzoEditorIntake.create({
     dom: dom,
-    basketResize: uiBasketResize,
+    batchSplit: uiBatchSplit,
     dock: dock,
     dockWarn: dockWarn,
     el: el,

@@ -51,6 +51,11 @@
       var batchesEmptyEl = document.getElementById("edBatchesEmpty");
       var batchNoEl = document.getElementById("edBatchNo");
       var batchStatEl = document.getElementById("edBatchStat");
+      // 首屏两栏与它们之间的分隔条（分栏拖动改的是这两栏的宽度）。
+      var batchesBodyEl = document.getElementById("edBatchesBody");
+      var batchColEl = document.getElementById("edBatchCol");
+      var basketColEl = document.getElementById("edBasketCol");
+      var batchSplitEl = document.getElementById("edBatchSplit");
       // 文件收集筐（军令 #27）：拖入、粘贴、点选都先落这里，【开始解析】才建批次。
       var basketEl = document.getElementById("edBasket");
       var basketFileEl = document.getElementById("edBasketFile");
@@ -58,7 +63,6 @@
       var basketListEl = document.getElementById("edBasketList");
       var basketFootEl = document.getElementById("edBasketFoot");
       var basketGoEl = document.getElementById("edBasketGo");
-      var basketGripEl = document.getElementById("edBasketGrip");
 
       var panelRoot = document.getElementById("epRoot");
       var panelScrollEl = document.getElementById("epScroll");
@@ -261,13 +265,16 @@
       batchesEmptyEl: batchesEmptyEl,
       batchNoEl: batchNoEl,
       batchStatEl: batchStatEl,
+      batchesBodyEl: batchesBodyEl,
+      batchColEl: batchColEl,
+      basketColEl: basketColEl,
+      batchSplitEl: batchSplitEl,
       basketEl: basketEl,
       basketFileEl: basketFileEl,
       basketEmptyEl: basketEmptyEl,
       basketListEl: basketListEl,
       basketFootEl: basketFootEl,
       basketGoEl: basketGoEl,
-      basketGripEl: basketGripEl,
       panelRoot: panelRoot,
       panelScrollEl: panelScrollEl,
       panelToolsEl: panelToolsEl,

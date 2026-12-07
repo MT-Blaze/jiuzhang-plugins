@@ -585,7 +585,9 @@ body {
    收集筐是这一屏唯一的收件处：拖入、粘贴、点选都先落筐，
    底部的【开始解析】才是唯一的建批次入口。 */
 .ed-batches-body {
+  position: relative;   /* 分隔条 absolute 在两栏缝隙正中 */
   display: grid;
+  /* 默认黄金分割；拖动后由 ui_batch_split.js 写内联 px，两栏之和恒等于可用宽度。 */
   grid-template-columns: 1.618fr 1fr;
   gap: 16px;
   flex: 1 1 auto;
@@ -619,10 +621,8 @@ body {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  /* 首开取列宽一半（下限由 ui_basket_resize.js 的 240px 兜住）；宽度由右侧把手拖出来，
-     存进宿主草稿。max-width 保证窗口再窄也横向不出界。 */
-  width: var(--ed-basket-w, 50%);
-  max-width: 100%;
+  /* 始终铺满右栏：右栏变宽变窄它都跟着走（分栏拖动改的是两栏的宽度）。 */
+  width: 100%;
   flex: 1 1 auto;
   min-height: 240px;
   padding: 16px 14px;
@@ -645,49 +645,51 @@ body {
   color: var(--ink);
 }
 
-/* 宽度把手：贴在虚线框右边缘的一条竖槽，拖动改宽、双击复位。
-   触控面做成 14×44 起的竖条，视觉只留中间一道短杠，不抢虚线框。 */
-.ed-basket-grip {
+/* 两栏分隔条：贯穿整个内容高度的一条竖线，默认只有 1px、几乎看不见；
+   命中区 14px 透明，悬停/聚焦/拖动时线变 3px 并转主色，提示「这里能拖」。
+   left 由脚本写的 --ed-split-mid（左栏宽 + 半条缝）定位，永远落在两栏正中。 */
+.ed-batch-split {
   position: absolute;
-  top: 8px;
-  right: 0;
-  bottom: 8px;
-  z-index: 2;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--ed-split-mid, 61.8%) - 7px);
+  z-index: 4;
   width: 14px;
-  border-radius: 0 16px 16px 0;
   cursor: col-resize;
   touch-action: none;
 }
 
-.ed-basket-grip::before {
+.ed-batch-split::before {
   content: "";
   position: absolute;
-  top: 50%;
-  right: 4px;
-  width: 4px;
-  height: 44px;
-  border-radius: 2px;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
   background: var(--line-strong);
-  opacity: 0.7;
-  transform: translateY(-50%);
-  transition: background 120ms ease, opacity 120ms ease;
+  opacity: 0.55;
+  transition: width 120ms ease, margin-left 120ms ease,
+              background 120ms ease, opacity 120ms ease;
 }
 
-.ed-basket-grip:hover::before,
-.ed-basket-grip:focus-visible::before,
-.ed-basket.is-resizing .ed-basket-grip::before {
+.ed-batch-split:hover::before,
+.ed-batch-split:focus-visible::before,
+body.ed-batch-splitting .ed-batch-split::before {
+  width: 3px;
+  margin-left: -1.5px;
   background: var(--accent);
   opacity: 1;
 }
 
-.ed-basket-grip:focus-visible {
+.ed-batch-split:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
 
-/* 拖动期间整帧都换 col-resize，并禁掉文字选择，免得把提示文案拖蓝。 */
-body.ed-basket-resizing,
-body.ed-basket-resizing * {
+/* 拖动期间整帧都换 col-resize，并禁掉文字选择，免得把卷名拖蓝。 */
+body.ed-batch-splitting,
+body.ed-batch-splitting * {
   cursor: col-resize !important;
   user-select: none !important;
 }
