@@ -837,6 +837,6 @@ CREATE INDEX ix_exam_focus_nodes_tree_parent
 CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
     ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
 
-PRAGMA user_version = 24;
+PRAGMA user_version = 25;
 
 COMMIT;

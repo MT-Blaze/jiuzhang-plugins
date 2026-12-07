@@ -64,6 +64,12 @@ _TOP100_ROWS = tuple(
     )
     for index, item in enumerate(_TOP100_PLANNED)
 )
+# 百强批在本库种子里的 (id, code) 指纹：id 由「基线行数 + 序」固定，code 由名字算出。
+# v24 → v25 的迁移用它判断这批学校是否已经进过某个库——进过就是删了也不补，
+# 没进过（老库）才整批导入。见 migrate_v25 与 school_top100.import_schools(batch=)。
+TOP100_BATCH: tuple[tuple[int, str], ...] = tuple(
+    (int(row[0]), str(row[3])) for row in _TOP100_ROWS
+)
 
 # 版本与册次以出厂快照为准：库里沿用了历史签发编号（含已删号的空档），
 # 重新按 spec 推演无法复刻，故 2026-11-12 已从活跃库反向固化为字面量表。

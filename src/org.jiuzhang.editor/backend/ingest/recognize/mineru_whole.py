@@ -14,6 +14,7 @@ from contextlib import closing
 from typing import Any, Callable
 
 from ...ai.platform import usage as ai_usage
+from ..render import pdf as page_pdf
 from . import mineru_download
 from . import mineru_extract
 from . import shared as recognize_shared
@@ -179,22 +180,17 @@ def split_markdown(markdown: str) -> list[tuple[int, str]]:
     return split_with_tail(markdown)[0]
 
 
-def decide_pdf(name: str, data: bytes) -> dict[str, Any]:
+def decide_pdf(name: str, data: bytes, on_crash: Any = None) -> dict[str, Any]:
     """按原卷字节判整卷条件：读得出、0 < 页数 ≤40。
 
-    切题前预取（``whole_prefetch``）与批次 ``decide`` 共用这一处判据，
-    绝不各判一套；判据里不碰批库，预取也就不必等切题、不必读第二遍库。
+    切题前预取（whole_prefetch）与批次 decide 共用这一处判据，绝不各判一套；
+    判据里不碰批库，预取也就不必等切题、不必读第二遍库。页数在子进程里数：
+    PDFium 崩了按「读不出」回退单题并记 pdf_crash，绝不把服务带走。
     """
-    try:
-        import pypdfium2
-
-        document = pypdfium2.PdfDocument(data)
-        try:
-            pages = len(document)
-        finally:
-            document.close()
-    except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
-        return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
+    pages, open_error = page_pdf.pdf_page_count(data, on_crash=on_crash)
+    if pages <= 0:
+        return {"ok": False, "reason": "原卷副本读不出（%s）"
+                % (open_error or "PDF 打不开或没有可用页面")}
     if not 0 < pages <= MAX_WHOLE_PAGES:
         reason = ("原卷共 %d 页，超过整卷一次送的上限 %d 页" % (pages, MAX_WHOLE_PAGES)
                   if pages > MAX_WHOLE_PAGES else "原卷没有可用页面")
@@ -202,7 +198,7 @@ def decide_pdf(name: str, data: bytes) -> dict[str, Any]:
     return {"ok": True, "name": str(name or "原卷.pdf"), "data": data, "pages": pages}
 
 
-def decide(batch_id: str) -> dict[str, Any]:
+def decide(batch_id: str, on_crash: Any = None) -> dict[str, Any]:
     """整卷分支条件：批次原卷是 PDF、页数 ≤40、副本读得出。"""
     from ...pending import assets
     from ...pending.batch import batches
@@ -222,7 +218,7 @@ def decide(batch_id: str) -> dict[str, Any]:
         data = path.read_bytes()
     except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
         return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
-    return decide_pdf(path.name, data)
+    return decide_pdf(path.name, data, on_crash=on_crash)
 
 
 def send(binding: Any, decision: dict[str, Any],
@@ -253,7 +249,7 @@ async def try_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[in
         decision = prefetched.decision
         binding = prefetched.binding or binding
     else:
-        decision = decide(batch_id)
+        decision = decide(batch_id, on_crash=lambda crash: _record_pdf_crash(route, crash))
     if not decision.get("ok"):
         route["whole_fallback"] = str(decision.get("reason") or "未满足整卷条件")
         return None
@@ -434,6 +430,15 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     return {"ok": filled > 0, "attempted": total, "filled": filled,
             "filled_indexes": filled_indexes, "whole": True,
             "detail": "" if filled == total else "只有 %d/%d 道回来了" % (filled, total)}
+
+def _record_pdf_crash(route: dict[str, Any], crash: Any) -> None:
+    """PDFium 子进程崩了：落一条 pdf_crash 账，整卷退回单题批送，别的题照跑。"""
+    route.setdefault("failures", []).append({
+        "file": "", "page_no": int(getattr(crash, "page_no", 0) or 0),
+        "step": "pdf_crash", "reason": str(crash.note())[:400],
+        "detail": str(crash.detail())[:4000], "retryable": True,
+        "severity": "error", "code": "pdf_crash"})
+
 
 def _record_failure(route: dict[str, Any], reason: str, detail: str) -> None:
     """整卷失败只记一条：同 step 已存在就地更新，不重复追加。"""

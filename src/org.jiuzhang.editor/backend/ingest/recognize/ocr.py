@@ -209,11 +209,14 @@ def _down_lines(rows: list[dict[str, Any]], rot: int,
 
 
 def detect(name: str, data: bytes,
-           page_images: list[dict[str, Any]], tier: str = "small") -> dict[str, Any]:
+           page_images: list[dict[str, Any]], tier: str = "small",
+           on_crash: Any = None) -> dict[str, Any]:
     """整份图片卷 → 版面引擎同形状的题块 dict；另带 y 向下行清单供跨页判定。
 
     tier=small（快档，随底座自带）行为不变；tier=medium（准档，2.20.0 卡§6）
     走 engines/ocr/models/ 的 medium 权重，未安装显性 ok=False 不偷换快档。
+    页图在子进程里按同一 dpi 重渲染（PDFium 崩了只死这一格），主进程只做
+    OCR 与切题；崩了按空结果降级并记 pdf_crash，别的卷子照跑。
     """
     import cv2
     import numpy as np
@@ -227,57 +230,63 @@ def detect(name: str, data: bytes,
         engine = _engine(tier)
     except Exception as error:  # noqa: BLE001 - 引擎缺装只该降级，不该拖垮整批
         return dict(empty, detail=f"{say_name} 没装上或起不来（{error}）")
-    try:
-        doc = pdf_render._pdfium.PdfDocument(data)
-    except Exception as error:  # noqa: BLE001
-        return dict(empty, detail=f"OCR 切题打不开原 PDF（{error}）")
+    wanted: list[int] = []
+    for entry in page_images or []:
+        try:
+            page_no = int(entry.get("page") or 0)
+        except (TypeError, ValueError):
+            continue
+        if page_no > 0 and page_no not in wanted:
+            wanted.append(page_no)
+    _total, rendered, warnings = pdf_render.pdf_page_pngs(
+        data, wanted, on_crash=on_crash)
     pages: dict[int, list[dict[str, Any]]] = {}
     columns: dict[int, int] = {}
     lines_by_page: dict[int, list[dict[str, Any]]] = {}
-    status: list[str] = []
-    try:
-        for entry in page_images or []:
-            try:
-                page_no = int(entry.get("page") or 0)
-            except (TypeError, ValueError):
-                continue
-            if page_no < 1 or page_no > len(doc):
-                continue
-            page = doc[page_no - 1]
-            bmp = page.render(scale=PDF_RENDER_DPI / 72.0)
-            png = pdf_render._png_from_bitmap(bmp, bytes(bmp.buffer))
-            bmp.close()
-            page.close()
-            arr = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
-            if arr is None:
-                status.append({"text": f"第 {page_no} 页页图解码失败，OCR 跳过",
-                               "level": "warn"})
-                continue
-            height, width = arr.shape[:2]
-            result = _orient(engine, arr, page_no == 1)
-            rot = result["rot"]
-            regions = result["regions"]
-            if rot:
-                for region in regions:
-                    x0, y0, x1, y1 = _unrotate_box(
-                        (region["x"], region["y"],
-                         region["x"] + region["w"], region["y"] + region["h"]),
-                        rot, width, height)
-                    region["x"], region["y"] = round(x0, 1), round(y0, 1)
-                    region["w"], region["h"] = round(x1 - x0, 1), round(y1 - y0, 1)
-            columns[page_no] = result["columns"]
-            lines_by_page[page_no] = _down_lines(result["rows"], rot, width, height)
-            if regions:
-                pages[page_no] = regions
-            status.append({"text": "第 %d 页 OCR %d 行%s，切 %d 块"
-                           % (page_no, len(result["rows"]),
-                              f"（朝向纠正 {rot}）" if rot else "", len(regions)),
-                           "level": "info"})
-    finally:
-        doc.close()
+    status: list[dict[str, str]] = [
+        {"text": str(text), "level": "warn"}
+        for text in warnings if str(text).strip()]
+    for entry in page_images or []:
+        try:
+            page_no = int(entry.get("page") or 0)
+        except (TypeError, ValueError):
+            continue
+        if page_no not in rendered:
+            continue
+        png = rendered[page_no]["png"]
+        arr = cv2.imdecode(np.frombuffer(png, np.uint8), cv2.IMREAD_COLOR)
+        if arr is None:
+            status.append({"text": f"第 {page_no} 页页图解码失败，OCR 跳过",
+                           "level": "warn"})
+            continue
+        height, width = arr.shape[:2]
+        result = _orient(engine, arr, page_no == 1)
+        rot = result["rot"]
+        regions = result["regions"]
+        if rot:
+            for region in regions:
+                x0, y0, x1, y1 = _unrotate_box(
+                    (region["x"], region["y"],
+                     region["x"] + region["w"], region["y"] + region["h"]),
+                    rot, width, height)
+                region["x"], region["y"] = round(x0, 1), round(y0, 1)
+                region["w"], region["h"] = round(x1 - x0, 1), round(y1 - y0, 1)
+        columns[page_no] = result["columns"]
+        lines_by_page[page_no] = _down_lines(result["rows"], rot, width, height)
+        if regions:
+            pages[page_no] = regions
+        status.append({"text": "第 %d 页 OCR %d 行%s，切 %d 块"
+                       % (page_no, len(result["rows"]),
+                          f"（朝向纠正 {rot}）" if rot else "", len(regions)),
+                       "level": "info"})
     ok = bool(pages)
     blocks = sum(len(value) for value in pages.values())
+    if ok:
+        detail = f"{say_name} 本地识别切出 {blocks} 个题块"
+    elif not rendered and warnings:
+        # 子进程崩了/原卷打不开：把真实成因交出去，别吞成「没探出题号链」。
+        detail = str(warnings[0])
+    else:
+        detail = f"{say_name} 没探出题号链"
     return {"ok": ok, "engine": label, "pages": pages, "columns": columns,
-            "lines_by_page": lines_by_page, "status": status,
-            "detail": (f"{say_name} 本地识别切出 {blocks} 个题块" if ok
-                       else f"{say_name} 没探出题号链")}
+            "lines_by_page": lines_by_page, "status": status, "detail": detail}

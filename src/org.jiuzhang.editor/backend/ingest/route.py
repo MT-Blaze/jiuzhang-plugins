@@ -378,7 +378,8 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
     if not crops:
         return notes
     extra, trace, cross_notes = crosspage.stitch_cross_questions(
-        name, data, page_images, lines_by_page, columns, crops)
+        name, data, page_images, lines_by_page, columns, crops,
+        on_crash=report_pdf_crash)
     notes += cross_notes
     if trace and ledger is not None:
         ledger_progress(ledger, "%s 跨页题 %d 道已按 D15 纵拼，两段原图随题留存"

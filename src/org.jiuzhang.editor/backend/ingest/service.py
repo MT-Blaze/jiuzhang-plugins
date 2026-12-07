@@ -375,7 +375,9 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             append_notes(route, notes + page_notes)
             scan_filled = False
             if page_images:
-                layout = await layout_router.run_scan(name, data, page_images, picked_layout, health)
+                layout = await layout_router.run_scan(
+                    name, data, page_images, picked_layout, health,
+                    on_crash=report_pdf_crash)
                 apply_layout(page_images, layout)
                 attach_layout(route, layout)
                 note_layout_failure(ledger, name, picked_layout, layout)

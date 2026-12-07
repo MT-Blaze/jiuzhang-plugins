@@ -41,6 +41,39 @@ def _attach_failure(batch_id: str, pending_id: str, reason: str, detail: str) ->
         logger.warning("[WARN] 重认失败清单写不进批次 %s", batch_id)
 
 
+def _attach_pdf_crash(batch_id: str, pending_id: str, crash: Any) -> None:
+    """PDFium 子进程崩了：这一题记 pdf_crash，坐标退空；别的题照旧可重认。
+
+    与批次级 pdf_crash 同一 step 口径，但按「题目 <pending_id>」区分：同一题
+    重复崩只留最新一条，别的题的崩溃与其它文件的崩溃各自的账都不被顶掉。
+    """
+    from ...pending import service
+
+    marker = "题目 %s" % pending_id
+    try:
+        route = service.read_batch_route(batch_id)
+        failures = [entry for entry in (route.get("failures") or [])
+                    if not (entry.get("step") == "pdf_crash"
+                            and str(entry.get("detail") or "").startswith(marker))]
+        failures.append({"file": "", "step": "pdf_crash",
+                         "page_no": int(getattr(crash, "page_no", 0) or 0),
+                         "reason": str(crash.note())[:400],
+                         "detail": (marker + "\n" + str(crash.detail()))[:4000],
+                         "retryable": True, "code": "pdf_crash"})
+        route["failures"] = failures
+        service.set_batch_route(batch_id, route)
+    except Exception:  # noqa: BLE001 - 批次刚被删/并发写都不该拖垮重认回报
+        logger.warning("[WARN] 重认崩溃账写不进批次 %s", batch_id)
+
+
+def _crash_recorder(batch_id: str, pending_id: str, crashes: list[Any]) -> Any:
+    """崩溃回调：先记进本次调用的现场表，再落批次失败清单；一次崩溃一条账。"""
+    def record(crash: Any) -> None:
+        crashes.append(crash)
+        _attach_pdf_crash(batch_id, pending_id, crash)
+    return record
+
+
 async def _whole_question(entry: dict[str, Any], png: bytes,
                           item: dict[str, Any]) -> dict[str, Any]:
     """整题重认：按 catalog 步骤名送席，返回契约题目或 MinerU markdown。"""
@@ -99,11 +132,17 @@ async def list_spans(pending_id: str) -> dict[str, Any]:
     batch_id = str(item.get("batch_id") or "")
     page_images, pdf_bytes = await asyncio.to_thread(
         recognize_formula.batch_context, batch_id)
-    spans = recognize_formula.discover_spans(item, page_images, pdf_bytes)
+    crashes: list[Any] = []
+    spans = recognize_formula.discover_spans(
+        item, page_images, pdf_bytes,
+        on_crash=_crash_recorder(batch_id, pending_id, crashes))
     rows = [{"index": index, "origin": str(span.get("origin") or ""),
              "preview": str(span.get("latex") or span.get("text") or "")[:80]}
             for index, span in enumerate(spans)]
-    return {"ok": True, "spans": rows}
+    outcome: dict[str, Any] = {"ok": True, "spans": rows}
+    if crashes and not rows:
+        outcome["detail"] = "PDFium 崩了，这一页抽不出公式坐标；别的题不受影响。"
+    return outcome
 
 
 async def reidentify(pending_id: str, seat_id: str, target: str = "question",
@@ -130,8 +169,15 @@ async def reidentify(pending_id: str, seat_id: str, target: str = "question",
     if target == "formula":
         page_images, pdf_bytes = await asyncio.to_thread(
             recognize_formula.batch_context, batch_id)
-        spans = recognize_formula.discover_spans(item, page_images, pdf_bytes)
+        crashes: list[Any] = []
+        spans = recognize_formula.discover_spans(
+            item, page_images, pdf_bytes,
+            on_crash=_crash_recorder(batch_id, pending_id, crashes))
         if not spans:
+            if crashes:
+                return {"ok": False, "code": "PDF_CRASH",
+                        "detail": "PDFium 崩了，这一页抽不出公式坐标；别的题不受影响，"
+                                  "可改用【整题重认】。"}
             return {"ok": False, "code": "NO_COORDS",
                     "detail": "这道题没有公式坐标（MinerU 公式块/文字层都没有），请用【整题重认】。"}
         if not 0 <= int(span_index) < len(spans):

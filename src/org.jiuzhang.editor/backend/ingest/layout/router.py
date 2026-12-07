@@ -58,11 +58,12 @@ def default_providers() -> dict[str, Callable[[dict[str, Any]], Any]]:
     from ..recognize import ocr as recognize_ocr
 
     def ocr(request: dict[str, Any]) -> Any:
-        return recognize_ocr.detect(request["name"], request["data"], request["pages"])
+        return recognize_ocr.detect(request["name"], request["data"], request["pages"],
+                                    on_crash=request.get("on_crash"))
 
     def ocr_medium(request: dict[str, Any]) -> Any:
         return recognize_ocr.detect(request["name"], request["data"], request["pages"],
-                                    tier="medium")
+                                    tier="medium", on_crash=request.get("on_crash"))
 
     return {
         "python": layout_python.detect,
@@ -76,28 +77,31 @@ def default_providers() -> dict[str, Callable[[dict[str, Any]], Any]]:
 async def run_scan(name: str, data: bytes, pages: list[dict[str, Any]],
                    engine: str = LAYOUT_AUTO,
                    health: dict[str, Any] | None = None,
-                   providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None
-                   ) -> dict[str, Any]:
+                   providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
+                   on_crash: Any = None) -> dict[str, Any]:
     """自动档：图片型卷 OCR 主路优先（决策台账 D7），不达标才退回原版面瀑布。
 
     具体档：跳过主路判断，只跑选中的那一级，失败显性化。
+    on_crash 一路透传给 OCR 页图渲染与各引擎：PDFium 子进程崩了记 pdf_crash，
+    版面降级到下一级，别的文件照跑。
     """
     picked = normalize_engine(engine)
     if picked == LAYOUT_AUTO and not (health or {}).get("has_text_layer"):
         from ..recognize import ocr as recognize_ocr
-        layout = recognize_ocr.detect(name, data, pages)
+        layout = recognize_ocr.detect(name, data, pages, on_crash=on_crash)
         if layout.get("ok"):
             return layout
-    return await run(name, data, pages, picked, providers)
+    return await run(name, data, pages, picked, providers, on_crash=on_crash)
 
 
 async def run(name: str, data: bytes, pages: list[dict[str, Any]],
               engine: str = LAYOUT_AUTO,
-              providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None) -> dict[str, Any]:
+              providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
+              on_crash: Any = None) -> dict[str, Any]:
     """按队列逐级探路；第一个交出题块的引擎胜出。具体档队列只有一级。"""
     picked = normalize_engine(engine)
     table = providers if providers is not None else default_providers()
-    request = {"name": name, "data": data, "pages": pages}
+    request = {"name": name, "data": data, "pages": pages, "on_crash": on_crash}
     attempts: list[dict[str, Any]] = []
     statuses: list[dict[str, str]] = []
     for key in plan(picked):

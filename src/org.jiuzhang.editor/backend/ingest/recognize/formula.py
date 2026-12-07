@@ -20,6 +20,7 @@ from typing import Any
 from ...ai.platform import center as ai_center
 from ...ai.recognition import recognize as ai_recognize
 from jzo_plugin_sdk.content import scan_text
+from ..render import pdf as pdf_render
 from . import (
     inline_formula_images, mineru_extract, mineru_local, mineru_service,
     missing_math_images, shared as recognize_shared, vlm_local, vlm_service,
@@ -140,36 +141,68 @@ def _mineru_spans(item: dict[str, Any], png: bytes) -> list[dict[str, Any]]:
     return spans
 
 
-def _textlayer_spans(item: dict[str, Any], page_images: list[dict[str, Any]],
-                     pdf_bytes: bytes) -> list[dict[str, Any]]:
-    """文字层强数学串 → 题块区域内的公式 span（PDF 点 → 题图像素 @300dpi）。"""
-    import pypdfium2
+def _page_context(item: dict[str, Any], page_images: list[dict[str, Any]],
+                  pdf_bytes: bytes, on_crash: Any = None) -> dict[str, Any] | None:
+    """按题定位页与题块 → 一页 PDF 快照（子进程取）；定位不到/崩了交 None。
 
+    PDFium 只在子进程里开文档：主进程拿到的只有尺寸、文字行、逐字框与
+    图片框，原生崩溃最多带走那一次取数，服务与别的题照跑。
+    """
     pending_id = str(item.get("id") or "")
     region = entry = None
-    for page in page_images:
+    for page in page_images or []:
         for candidate in page.get("regions") or []:
-            if isinstance(candidate, dict) and str(candidate.get("pending_id") or "") == pending_id:
+            if (isinstance(candidate, dict)
+                    and str(candidate.get("pending_id") or "") == pending_id):
                 region, entry = candidate, page
                 break
         if region is not None:
             break
     if region is None or not pdf_bytes:
-        return []
+        return None
     try:
         page_no = int(entry.get("page") or 0)
         pixel_width = float(entry.get("width") or 0)
         pixel_height = float(entry.get("height") or 0)
-        document = pypdfium2.PdfDocument(pdf_bytes)
-        page = document[page_no - 1]
-        page_width, page_height = (float(v) for v in page.get_size())
-        textpage = page.get_textpage()
-    except Exception:  # noqa: BLE001 - 坐标探不到只影响这一题
+    except (TypeError, ValueError):
+        return None
+    if page_no < 1:
+        return None
+    snapshot = pdf_render.pdf_page_digest(pdf_bytes, page_no, on_crash=on_crash)
+    if not snapshot:
+        return None
+    return {"page_no": page_no, "region": region,
+            "pixel_width": pixel_width, "pixel_height": pixel_height,
+            "snapshot": snapshot}
+
+
+def _textlayer_spans(item: dict[str, Any], page_images: list[dict[str, Any]],
+                     pdf_bytes: bytes, context: dict[str, Any] | None = None,
+                     on_crash: Any = None) -> list[dict[str, Any]]:
+    """文字层强数学串 → 题块区域内的公式 span（PDF 点 → 题图像素 @300dpi）。
+
+    逐字原文与字符框由子进程取；调用方已取过同一页快照就传 context 复用，
+    一份 PDF 只起一次子进程。崩了退空坐标，由 on_crash 记 pdf_crash。
+    """
+    context = context or _page_context(item, page_images, pdf_bytes, on_crash)
+    if context is None:
+        return []
+    snapshot = context["snapshot"]
+    return _spans_from_chars(snapshot.get("chars") or [],
+                             float(snapshot.get("width") or 0),
+                             float(snapshot.get("height") or 0),
+                             context["region"], context["pixel_width"],
+                             context["pixel_height"])
+
+
+def _spans_from_chars(chars: list[Any], page_width: float, page_height: float,
+                      region: dict[str, Any], pixel_width: float,
+                      pixel_height: float) -> list[dict[str, Any]]:
+    """逐字（原文, 字符框）→ 强数学 run 的公式 span；坐标坏掉只影响这一题。"""
+    if pixel_width <= 0 or pixel_height <= 0 or page_width <= 0 or page_height <= 0:
         return []
     spans: list[dict[str, Any]] = []
     try:
-        if pixel_width <= 0 or pixel_height <= 0:
-            return []
         scale_x = page_width / pixel_width
         scale_y = page_height / pixel_height
         origin_x = float(region.get("x") or 0) * scale_x
@@ -195,31 +228,39 @@ def _textlayer_spans(item: dict[str, Any], page_images: list[dict[str, Any]],
             run_chars.clear()
             run_box.clear()
 
-        for index in range(textpage.count_chars()):
-            char = textpage.get_text_range(index, 1)
-            if char and scan_text._is_math_char(char) and not scan_text._is_cjk(char):
-                box = textpage.get_charbox(index)
+        for pair in chars:
+            char = str(pair[0] or "") if isinstance(pair, (list, tuple)) else ""
+            box = pair[1] if isinstance(pair, (list, tuple)) and len(pair) > 1 else None
+            if (char and scan_text._is_math_char(char)
+                    and not scan_text._is_cjk(char)):
+                if not isinstance(box, (list, tuple)) or len(box) != 4:
+                    flush()
+                    continue
+                left, bottom, right, top = (float(value) for value in box)
                 run_chars.append(char)
                 if not run_box:
-                    run_box = list(box)
+                    run_box = [left, bottom, right, top]
                 else:
-                    run_box[0] = min(run_box[0], box[0])
-                    run_box[1] = min(run_box[1], box[1])
-                    run_box[2] = max(run_box[2], box[2])
-                    run_box[3] = max(run_box[3], box[3])
+                    run_box[0] = min(run_box[0], left)
+                    run_box[1] = min(run_box[1], bottom)
+                    run_box[2] = max(run_box[2], right)
+                    run_box[3] = max(run_box[3], top)
             else:
                 flush()
         flush()
-    finally:
-        textpage.close()
-        page.close()
-        document.close()
+    except Exception:  # noqa: BLE001 - 坐标探不到只影响这一题
+        return []
     return spans[:MAX_SPANS]
 
 
 def discover_spans(item: dict[str, Any], page_images: list[dict[str, Any]] | None = None,
-                   pdf_bytes: bytes = b"") -> list[dict[str, Any]]:
-    """一道题的公式坐标：MinerU extensions 优先，其次文字层；都没有＝空。"""
+                   pdf_bytes: bytes = b"", on_crash: Any = None
+                   ) -> list[dict[str, Any]]:
+    """一道题的公式坐标：MinerU extensions 优先，其次文字层；都没有＝空。
+
+    文字层/行内位图/缺字三路共用一次子进程取回的同一页快照；崩了统一交
+    on_crash 记 pdf_crash，这一题退空坐标，别的题照跑。
+    """
     png = recognize_shared.item_image_bytes(item)
     if not png:
         return []
@@ -227,23 +268,34 @@ def discover_spans(item: dict[str, Any], page_images: list[dict[str, Any]] | Non
     if spans:
         return spans
     if page_images and pdf_bytes:
-        spans = _textlayer_spans(item, page_images, pdf_bytes)
-        inline = inline_formula_images.discover(item, page_images, pdf_bytes, spans)
+        context = _page_context(item, page_images, pdf_bytes, on_crash)
+        snapshot = context["snapshot"] if context else {}
+        spans = _textlayer_spans(item, page_images, pdf_bytes, context)
+        inline = inline_formula_images.discover(
+            item, page_images, pdf_bytes, spans,
+            snapshot=snapshot, on_crash=on_crash)
         spans = inline_formula_images.merge_spans(spans, inline)
-        missing = missing_math_images.discover(item, page_images, pdf_bytes, spans)
+        missing = missing_math_images.discover(
+            item, page_images, pdf_bytes, spans,
+            snapshot=snapshot, on_crash=on_crash)
         return inline_formula_images.merge_spans(spans, missing)
     return []
 
 
 def discover_missing_spans(item: dict[str, Any],
                            page_images: list[dict[str, Any]],
-                           pdf_bytes: bytes) -> list[dict[str, Any]]:
+                           pdf_bytes: bytes, on_crash: Any = None
+                           ) -> list[dict[str, Any]]:
     """组合路只补文本层缺字与行内位图；读得出来的公式不再送模型重认。"""
     if not page_images or not pdf_bytes:
         return []
-    inline = inline_formula_images.discover(item, page_images, pdf_bytes, [])
+    context = _page_context(item, page_images, pdf_bytes, on_crash)
+    snapshot = context["snapshot"] if context else {}
+    inline = inline_formula_images.discover(
+        item, page_images, pdf_bytes, [], snapshot=snapshot, on_crash=on_crash)
     spans = inline_formula_images.merge_spans([], inline)
-    missing = missing_math_images.discover(item, page_images, pdf_bytes, spans)
+    missing = missing_math_images.discover(
+        item, page_images, pdf_bytes, spans, snapshot=snapshot, on_crash=on_crash)
     return inline_formula_images.merge_spans(spans, missing)
 
 

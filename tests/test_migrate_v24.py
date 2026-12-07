@@ -231,7 +231,8 @@ class FreshBuildV24Test(unittest.TestCase):
         conn = sqlite3.connect(self.db_file)
         try:
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 24)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                paths.SCHEMA_VERSION)
             columns = {
                 str(row[1]) for row in conn.execute(
                     "PRAGMA table_info(dim_knowledge_points)")
@@ -253,7 +254,7 @@ class FreshBuildV24Test(unittest.TestCase):
     def test_02_build_report_matches_paths_version(self) -> None:
         self.assertTrue(self.report.created)
         self.assertEqual(Path(self.report.db_path), self.db_file)
-        self.assertEqual(paths.SCHEMA_VERSION, 24)
+        self.assertEqual(paths.SCHEMA_VERSION, 25)
 
 
 if __name__ == "__main__":

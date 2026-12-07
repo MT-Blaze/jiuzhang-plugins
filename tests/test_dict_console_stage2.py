@@ -73,7 +73,7 @@ class ConsoleServiceTest(unittest.TestCase):
 
     def test_list_schools_and_regions_dataclass(self) -> None:
         schools, total = service.console_list("dim_schools", limit=200, db_path=self.db_path)
-        self.assertEqual(total, 347)
+        self.assertEqual(total, seeding.EXPECTED_COUNTS["dim_schools"])
         self.assertTrue(all(isinstance(item, School) for item in schools))
         regions, rtotal = service.console_list("dim_regions", limit=200, db_path=self.db_path)
         # v22：370 行省 / 地 / 宏观 + 2844 行县级行政区划。

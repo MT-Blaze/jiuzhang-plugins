@@ -31,6 +31,7 @@ from . import (
     migrate_v22,
     migrate_v23,
     migrate_v24,
+    migrate_v25,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -168,7 +169,7 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
     if version not in (
-        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
     ):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
@@ -211,6 +212,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v23.upgrade(conn)
     if version < 24:
         migrate_v24.upgrade(conn)
+    if version < 25:
+        migrate_v25.upgrade(conn)
     return True
 
 

@@ -33,13 +33,17 @@ WORKER_SCRIPT = Path(__file__).with_name("pdf_worker.py")
 
 # 单次子进程的耐心上限：40 页 200dpi 渲染 / 19 块 300dpi 裁图都够用；
 # 超时按「崩溃」同款口径记账，绝不无限等。
-JOB_TIMEOUTS = {"pages": 900, "text_health": 300, "page_lines": 300, "crop": 600}
+JOB_TIMEOUTS = {"pages": 900, "text_health": 300, "page_lines": 300, "crop": 600,
+                "page_pngs": 900, "page_count": 120, "page_digest": 120}
 
 _OP_LABELS = {
     "pages": "渲染原卷页图",
     "text_health": "抽取 PDF 文本层",
     "page_lines": "读取 PDF 文字行",
     "crop": "从原卷裁题图",
+    "page_pngs": "渲染 OCR 页图",
+    "page_count": "读取原卷页数",
+    "page_digest": "读取 PDF 文字层",
 }
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -255,9 +259,13 @@ def _crash_detail(operation: str, returncode: int | None, *, timed_out: bool,
 
 
 def run_pdf_job(operation: str, data: bytes, *, page_images: Any = None,
-                dpi: int | None = None,
+                dpi: int | None = None, extra: dict[str, Any] | None = None,
                 timeout: float | None = None) -> PdfJobResult:
-    """把一次 PDFium 活交给子进程跑；结果拿在手里，临时目录由调用方关。"""
+    """把一次 PDFium 活交给子进程跑；结果拿在手里，临时目录由调用方关。
+
+    extra 是给具体操作加的参数（页码、页码清单等），只往任务文件里加键；
+    核心键（op/data/out_dir/progress/result）仍由本函数说了算，谁也覆盖不了。
+    """
     limit = float(timeout or JOB_TIMEOUTS.get(operation, 600))
     folder = tempfile.mkdtemp(prefix="jz-pdf-job-")
     keep = False
@@ -265,13 +273,14 @@ def run_pdf_job(operation: str, data: bytes, *, page_images: Any = None,
         job_path = os.path.join(folder, "job.json")
         result_path = os.path.join(folder, "result.json")
         progress_path = os.path.join(folder, "progress.json")
-        job: dict[str, Any] = {
+        job: dict[str, Any] = dict(extra or {})
+        job.update({
             "op": str(operation),
             "data": os.path.join(folder, "input.bin"),
             "out_dir": folder,
             "progress": progress_path,
             "result": result_path,
-        }
+        })
         Path(job["data"]).write_bytes(data or b"")
         if page_images is not None:
             job["page_images"] = page_images

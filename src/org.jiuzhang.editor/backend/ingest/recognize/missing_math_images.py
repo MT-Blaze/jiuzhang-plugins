@@ -19,6 +19,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..render import pdf as pdf_render
 from .inline_formula_images import (
     CROP_DPI, DUPLICATE_OVERLAP, sort_spans,
 )
@@ -145,12 +146,24 @@ def detect(page: Any, region: dict[str, Any], page_width: float, page_height: fl
            pixel_width: float, pixel_height: float,
            existing_spans: list[dict[str, Any]] | None = None,
            want_line_text: bool = False) -> list[dict[str, Any]]:
-    """一页里落进指定题块的缺字公式图 → 与现有公式 span 同构的清单。"""
+    """一页 PDFium 页面 → 缺字公式图 span；单测与直调用，产品路径不经过这里。"""
     from ..render.regions import _pdf_text_lines
 
     if page_width <= 0 or page_height <= 0 or pixel_width <= 0 or pixel_height <= 0:
         return []
-    lines = _pdf_text_lines(page, want_boxes=True)
+    return spans_from_lines(_pdf_text_lines(page, want_boxes=True), region,
+                            page_width, page_height, pixel_width, pixel_height,
+                            existing_spans, want_line_text)
+
+
+def spans_from_lines(lines: list[dict[str, Any]], region: dict[str, Any],
+                     page_width: float, page_height: float,
+                     pixel_width: float, pixel_height: float,
+                     existing_spans: list[dict[str, Any]] | None = None,
+                     want_line_text: bool = False) -> list[dict[str, Any]]:
+    """一页文字行（含缺字框）→ 落进指定题块的缺字公式图 span。"""
+    if page_width <= 0 or page_height <= 0 or pixel_width <= 0 or pixel_height <= 0:
+        return []
     if not lines or not any(str(line.get("text") or "") for line in lines):
         return []
     scale_x = page_width / pixel_width
@@ -346,8 +359,14 @@ def replace_fraction(stem: str, span: dict[str, Any], latex: str) -> str | None:
 def discover(item: dict[str, Any], page_images: list[dict[str, Any]],
              pdf_bytes: bytes,
              existing_spans: list[dict[str, Any]] | None = None,
-             want_line_text: bool = False) -> list[dict[str, Any]]:
-    """按题定位到页与题块，返回该题的缺字公式图 span；定位不到就空。"""
+             want_line_text: bool = False,
+             snapshot: dict[str, Any] | None = None,
+             on_crash: Any = None) -> list[dict[str, Any]]:
+    """按题定位到页与题块，返回该题的缺字公式图 span；定位不到就空。
+
+    文字行由子进程从 PDF 里取（pdf_page_digest）；调用方已取过同一页快照时
+    直接传 snapshot，一份 PDF 只起一次子进程。崩了记 pdf_crash 并退空坐标。
+    """
     pending_id = str(item.get("id") or "")
     region = entry = None
     for page in page_images or []:
@@ -360,22 +379,18 @@ def discover(item: dict[str, Any], page_images: list[dict[str, Any]],
             break
     if region is None or not pdf_bytes:
         return []
-    import pypdfium2
-
-    document = page = None
     try:
         page_no = int(entry.get("page") or 0)
         pixel_width = float(entry.get("width") or 0)
         pixel_height = float(entry.get("height") or 0)
-        document = pypdfium2.PdfDocument(pdf_bytes)
-        page = document[page_no - 1]
-        page_width, page_height = (float(value) for value in page.get_size())
-        return detect(page, region, page_width, page_height,
-                      pixel_width, pixel_height, existing_spans, want_line_text)
-    except Exception:  # noqa: BLE001 - 坐标探不到只影响这一题
+    except (TypeError, ValueError):
         return []
-    finally:
-        if page is not None:
-            page.close()
-        if document is not None:
-            document.close()
+    if snapshot is None:
+        snapshot = pdf_render.pdf_page_digest(pdf_bytes, page_no, on_crash=on_crash)
+    if not snapshot:
+        return []
+    return spans_from_lines(snapshot.get("lines") or [], region,
+                            float(snapshot.get("width") or 0),
+                            float(snapshot.get("height") or 0),
+                            pixel_width, pixel_height,
+                            existing_spans, want_line_text)

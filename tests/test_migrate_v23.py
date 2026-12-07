@@ -2,7 +2,7 @@
 
 判定五件事：
 1. 夹具确实是 v22 形态：user_version=22，两张表都还没有拼音列；
-2. 升级后 user_version=23、六列齐全、3214 行区划 + 347 行学校全部回填，
+2. 升级后 user_version=23、六列齐全、3214 行区划 + 全部学校行回填，
    foreign_key_check / integrity_check 双绿，且先落了 .pre-v23.bak；
 3. 二次升级幂等：版本不动、不再回填、备份不叠加；
 4. 抽查 10 条区划拼音（黑龙江→hlj、大庆→dq、肇州县→zzx……）逐条对上；
@@ -19,7 +19,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.bank_engine import builder, migrate_v23, migrate_v24
+from backend.bank_engine import builder, migrate_v23, migrate_v24, paths, seeding
 
 from tests._bootstrap import SCHEMA  # noqa: E402
 
@@ -46,7 +46,7 @@ class MigrateV23Test(unittest.TestCase):
         self.conn = sqlite3.connect(self.db_path)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
-        # 当前建库是 v24：先退掉知识点拼音，再退 v23，夹具才是真正的 v22 形态。
+        # 当前建库是 v25：先退掉知识点拼音（v24），再退 v23，夹具才是真正的 v22 形态。
         migrate_v24.rollback(self.conn)
         migrate_v23.rollback(self.conn)
         self.addCleanup(self._cleanup)
@@ -98,7 +98,8 @@ class MigrateV23Test(unittest.TestCase):
             ["initials", "pinyin", "short_initials", "short_pinyin"],
         )
         self.assertEqual(self._count("dim_regions"), 3214)
-        self.assertEqual(self._count("dim_schools"), 347)
+        self.assertEqual(
+            self._count("dim_schools"), seeding.EXPECTED_COUNTS["dim_schools"])
         self.assertEqual(
             self._count("dim_regions", "initials IS NULL OR pinyin IS NULL"), 0)
         self.assertEqual(
@@ -114,7 +115,8 @@ class MigrateV23Test(unittest.TestCase):
         assert report is not None
         self.assertEqual(report.version_from, 22)
         self.assertEqual(report.fill.regions_filled, 3214)
-        self.assertEqual(report.fill.schools_filled, 347)
+        self.assertEqual(
+            report.fill.schools_filled, seeding.EXPECTED_COUNTS["dim_schools"])
         self.assertIn("dim_regions.initials", report.columns_added)
         self.assertIn("dim_schools.short_pinyin", report.columns_added)
         self.assertGreater(report.fill.elapsed_ms, 0.0)
@@ -196,7 +198,8 @@ class FreshBuildPinyinTest(unittest.TestCase):
         conn = sqlite3.connect(self.db_path)
         try:
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 24)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                paths.SCHEMA_VERSION)
             self.assertEqual(
                 int(conn.execute(
                     "SELECT COUNT(*) FROM dim_regions WHERE pinyin IS NULL"

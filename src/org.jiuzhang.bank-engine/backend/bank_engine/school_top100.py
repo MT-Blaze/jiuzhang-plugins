@@ -7,7 +7,9 @@
 - 判：plan(existing) 对着出厂 / 在库学校判哪些该插、哪些跳过（重名、同校异写、
   同地区简称冲突、认不出地区），并算好 code / region_id / 拼音；
 - 写：import_schools(conn) 对现成库做 INSERT OR IGNORE，二次执行 0 新增；
-  单测与命令行都走这一条路径。
+  单测与命令行都走这一条路径。传入建库那批的 batch 指纹（(id, code) 序列）时，
+  只要库里还留着其中一条，就认定这批曾经进过库：计划里缺的那些是老师删掉的，
+  一律不复活（v25 迁移就靠这个口子，见 migrate_v25）。
 
 口径（与既有写入口逐字一致，不另立一套）：
 
@@ -278,8 +280,56 @@ def plan(
     return tuple(planned), tuple(skipped)
 
 
-def import_schools(conn: sqlite3.Connection) -> ImportReport:
+def batch_seen(
+    conn: sqlite3.Connection, batch: Sequence[Sequence[object]]
+) -> bool:
+    """这批学校是否曾经进过这个库：只认 (id, code) 双双对得上的行。
+
+    建库种子把百强批固定接在基线之后（id 连续、code 由名字算出）；老师手建的
+    学校即使撞了名字或编号，也基本落不到这个 id 槽位上。删掉几所只少几条证据，
+    只要还剩一条，就说明这批曾经导入过。
+    """
+    pairs = tuple((int(item[0]), str(item[1])) for item in batch)
+    if not pairs:
+        return False
+    placeholders = ",".join("?" * len(pairs))
+    found = {
+        int(row[0]): str(row[1])
+        for row in conn.execute(
+            "SELECT id, code FROM dim_schools WHERE id IN (" + placeholders + ")",
+            [item[0] for item in pairs],
+        )
+    }
+    return any(found.get(ident) == code for ident, code in pairs)
+
+
+def _present_codes(
+    conn: sqlite3.Connection, planned: Sequence[PlannedSchool]
+) -> set[str]:
+    """计划里的这些 code，库里已经有的那些。"""
+    codes = [row.code for row in planned]
+    if not codes:
+        return set()
+    placeholders = ",".join("?" * len(codes))
+    return {
+        str(row[0])
+        for row in conn.execute(
+            "SELECT code FROM dim_schools WHERE code IN (" + placeholders + ")", codes
+        )
+    }
+
+
+def import_schools(
+    conn: sqlite3.Connection,
+    *,
+    batch: Sequence[Sequence[object]] = (),
+) -> ImportReport:
     """把榜单灌进现成库：INSERT OR IGNORE，二次执行 0 新增。
+
+    batch 是建库种子那批的 (id, code) 指纹（seeding.TOP100_BATCH）。给了它、
+    且库里还留着其中任意一条，就说明这批曾经进过这个库：计划里的学校要么还在
+    （重名 / 被改名，跳过），要么是老师删掉的（不复活）。没给、或一条都对不上，
+    就按老库处理，整批补进来。
 
     调用方负责提交 / 回滚：命令行提交，--dry-run 回滚，测试自己掌事务。
     """
@@ -289,6 +339,18 @@ def import_schools(conn: sqlite3.Connection) -> ImportReport:
     planned, skipped = plan(existing)
     inserted: list[PlannedSchool] = []
     misses = list(skipped)
+    if batch and batch_seen(conn, batch):
+        present = _present_codes(conn, planned)
+        for row in planned:
+            misses.append(
+                SkippedSchool(
+                    row.name,
+                    "同 code 已在库（学校被改名）：不重复插入"
+                    if row.code in present
+                    else "历史批次已入库、后被删除：不复活",
+                )
+            )
+        return ImportReport((), tuple(misses), len(load()))
     for row in planned:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO dim_schools "
@@ -315,6 +377,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="只算不落库（结束回滚）")
     args = parser.parse_args(argv)
     from . import paths
+    from .seeding import TOP100_BATCH
 
     db_path = Path(args.db) if args.db else paths.engine_db_path()
     if not db_path.is_file():
@@ -324,7 +387,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         conn.execute("PRAGMA foreign_keys = ON")
         before = _count(conn)
-        report = import_schools(conn)
+        report = import_schools(conn, batch=TOP100_BATCH)
         if args.dry_run:
             conn.rollback()
         else:
@@ -348,6 +411,7 @@ __all__ = [
     "SEED_PATH",
     "SkippedSchool",
     "TopSchool",
+    "batch_seen",
     "code_for",
     "import_schools",
     "load",

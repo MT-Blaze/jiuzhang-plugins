@@ -19,13 +19,14 @@ import unittest
 import shutil
 from pathlib import Path
 
-from backend.bank_engine import builder
+from backend.bank_engine import builder, paths
 from backend.bank_engine.seeds import region_county_seed as county_seed
 from backend.bank_engine.seeds.region_seed import (
     BASE_REGION_ROWS,
     COUNTY_ROWS,
     REGION_ROWS,
 )
+from backend.bank_engine.seeds.school_seed import SCHOOL_ROWS
 
 from tests._bootstrap import SCHEMA  # noqa: E402
 
@@ -166,7 +167,8 @@ class CountySeedInDatabaseTest(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
             self.assertEqual(conn.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 24
+                int(conn.execute("PRAGMA user_version").fetchone()[0]),
+                paths.SCHEMA_VERSION,
             )
             orphans = conn.execute(
                 "SELECT COUNT(*) FROM dim_regions c WHERE c.level = 3 "
@@ -186,12 +188,17 @@ class CountySeedInDatabaseTest(unittest.TestCase):
                 ).fetchone()[0],
                 0,
             )
+            # v22 的底线是「别把老学校吸进县区」。2026-12-07 百强批并入后，新学校
+            # 若只有县级市可挂（海南琼海没有地级行），按现有 match_region_id 口径
+            # 就该落县级；这条底线只管基线 347 行。
             self.assertEqual(
                 conn.execute(
-                    "SELECT COUNT(*) FROM dim_schools WHERE region_id >= 371"
+                    "SELECT COUNT(*) FROM dim_schools WHERE region_id >= 371 "
+                    "AND id <= ?",
+                    (len(SCHOOL_ROWS),),
                 ).fetchone()[0],
                 0,
-                "出厂学校只挂省 / 地，不该被县级行吸走",
+                "基线学校只挂省 / 地，不该被县级行吸走",
             )
         finally:
             conn.close()

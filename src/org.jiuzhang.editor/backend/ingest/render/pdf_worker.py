@@ -60,6 +60,13 @@ def main(argv: list[str]) -> int:
     elif operation == "crop":
         payload = jobs.crop_regions_raw(data, list(job.get("page_images") or []),
                                         out_dir, int(job.get("dpi") or 300), progress)
+    elif operation == "page_pngs":
+        payload = jobs.page_pngs_raw(data, list(job.get("pages") or []), out_dir,
+                                     int(job.get("dpi") or 200), progress)
+    elif operation == "page_count":
+        payload = jobs.page_count_raw(data)
+    elif operation == "page_digest":
+        payload = jobs.page_digest_raw(data, int(job.get("page") or 0), progress)
     else:
         sys.stderr.write("不认识的 PDF 子进程任务：" + operation + "\n")
         return 2

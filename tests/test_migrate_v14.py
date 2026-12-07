@@ -31,6 +31,14 @@ class MigrateV14Test(unittest.TestCase):
         # 先把 v22 的县级行退掉、把 dim_regions 还原成只允许 level 0..2 的老结构：
         # 真实的 v13 库没有 level=3，不先退这一步，v14 的重建会撞在新 CHECK 上。
         migrate_v22.rollback(self.conn)
+        # 百强数据里有一所学校挂在县级市（琼海，level=3）：v22 回退删掉县级行后它会
+        # 悬空（真实 v13 库既没有县级区划，也没有这批学校）。本用例只测 v14，先把
+        # 悬空引用落回文本，再继续回退。
+        self.conn.execute(
+            "UPDATE dim_schools SET region_id = NULL WHERE region_id IS NOT NULL "
+            "AND region_id NOT IN (SELECT id FROM dim_regions)"
+        )
+        self.conn.commit()
         migrate_v14.rollback(self.conn)
         self.addCleanup(self._cleanup)
         self._seed_dirty_rows()

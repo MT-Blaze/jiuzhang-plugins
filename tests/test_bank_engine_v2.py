@@ -133,7 +133,8 @@ class EngineBuildTest(unittest.TestCase):
         # v21：教材抓来的知识点种子整体作废，知识点与章节映射桥表恒为 0 行。
         self.assertEqual(self.report.counts["dim_knowledge_points"], 0)
         self.assertEqual(self.report.counts["dim_textbook_chapters"], 3519)
-        self.assertEqual(self.report.counts["dim_schools"], 347)
+        # v25：出厂 347 行基线 + 89 所百强中学（2026-12-07 并入建库种子）。
+        self.assertEqual(self.report.counts["dim_schools"], EXPECTED_COUNTS["dim_schools"])
         # v22：370 行省 / 地 / 宏观 + 2844 行县级行政区划。
         self.assertEqual(self.report.counts["dim_regions"], 3214)
         # 2026-12-04 干净发版：考点数据下线，出厂库三张考点表恒为 0 行。
@@ -572,7 +573,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
         self.assertEqual(len(builder.BASE_TABLES), 46)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 24)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 25)
         for table in (
             "stems",
             "stem_options",

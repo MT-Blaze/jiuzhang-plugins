@@ -107,6 +107,14 @@ class MigrationTest(unittest.TestCase):
             # v22 的 rollback 先删县级行并把 dim_regions 退回只允许 level 0..2 的老 CHECK：
             # 真实的 v6 库本来就没有 level=3，不先退这一步，v14 的重建会撞上新 CHECK 的数据。
             migrate_v22.rollback(conn)
+            # 百强数据里有一所学校挂在县级市（琼海，level=3）：v22 回退删掉全部县级
+            # 行后它会悬空（真实 v6 库本来就没有县级区划）。本用例只验「回退后还能
+            # 原地升级」，先按旧库口径把悬空引用落回文本，再继续回退。
+            conn.execute(
+                "UPDATE dim_schools SET region_id = NULL "
+                "WHERE region_id IS NOT NULL AND region_id NOT IN "
+                "(SELECT id FROM dim_regions)"
+            )
             migrate_v14.rollback(conn)
             migrate_v13.rollback(conn)
             migrate_v12.rollback(conn)

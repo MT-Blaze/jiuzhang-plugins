@@ -1,18 +1,24 @@
 """文字直取兜底：行内位图公式检测（#INLINE-BITMAP-FORMULA-01 刀 B）。
 
 文字层只能拿到文字；被做成小图片的行内公式既没有文字、也没有公式坐标，
-组合路（文字直取＋公式裁图）会把它们整体漏掉。这里用 pypdfium2 枚举页面
-image object，按「尺寸 / 落文字行 / 左右邻接」三道筛选认出行内公式图，
-输出与 ``formula._textlayer_spans`` 同构的 span：题块左上为原点的 300dpi
-像素 bbox，``origin="inline_bitmap"``，由 ``formula.discover_spans`` 并进
-公式裁图清单，下游原样消费。
+组合路（文字直取＋公式裁图）会把它们整体漏掉。这里枚举页面 image object，
+按「尺寸 / 落文字行 / 左右邻接」三道筛选认出行内公式图，输出与
+formula._textlayer_spans 同构的 span：题块左上为原点的 300dpi 像素 bbox，
+origin="inline_bitmap"，由 formula.discover_spans 并进公式裁图清单。
 
-可下架：删除本文件，并还原 ``formula.discover_spans`` 里一处合并调用。
+PDFium 的原生调用全部已交子进程（render.pdf_page_digest 取一页纯数据快照）：
+本模块只认快照里的 lines / char_boxes / objects 做几何筛选；页面对象入口
+detect() 只留给单测与直调，产品路径走 spans_from_snapshot()。
+
+可下架：删除本文件，并还原 formula.discover_spans 里一处合并调用。
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from ..render import pdf as pdf_render
+from ..render.pdf_jobs import page_snapshot
 
 # 侦查口径（.system_generated/bitmap-formula-recon）：I3 唯一命中卷。
 MAX_HEIGHT_PT = 45.0
@@ -27,71 +33,6 @@ ADJACENT_GAP_PT = 12.0
 DUPLICATE_OVERLAP = 0.8
 CROP_DPI = 300
 MIN_SPAN_PX = 8.0
-_PAGEOBJ_IMAGE = 3
-
-
-def _image_boxes(page: Any) -> list[tuple[float, float, float, float]]:
-    """页面所有 image object 的 PDF 点 bbox（left, bottom, right, top）。
-
-    先走高层 ``get_objects``（带 max_depth 递归 Form XObject）；本机
-    pypdfium2 5.9.0 的 raw 枚举只到顶层、且 bounds 签名特殊，仅作兜底。
-    任一途失败交空清单，绝不编坐标。
-    """
-    try:
-        boxes = []
-        for obj in page.get_objects(filter=[_PAGEOBJ_IMAGE], max_depth=8):
-            left, bottom, right, top = (float(value) for value in obj.get_bounds())
-            boxes.append((left, bottom, right, top))
-        return boxes
-    except Exception:  # noqa: BLE001 - 走 raw 兜底
-        pass
-    try:
-        import ctypes
-
-        import pypdfium2.raw as raw
-
-        handle = page.raw
-        boxes = []
-        for index in range(int(raw.FPDFPage_CountObjects(handle))):
-            obj = raw.FPDFPage_GetObject(handle, index)
-            if raw.FPDFPageObj_GetType(obj) != raw.FPDF_PAGEOBJ_IMAGE:
-                continue
-            left, bottom, right, top = (ctypes.c_float() for _ in range(4))
-            raw.FPDFPageObj_GetBounds(obj, ctypes.byref(left), ctypes.byref(bottom),
-                                      ctypes.byref(right), ctypes.byref(top))
-            boxes.append((left.value, bottom.value, right.value, top.value))
-        return boxes
-    except Exception:  # noqa: BLE001 - 枚举不到只说明这页没有可用的图坐标
-        return []
-
-
-def _text_context(page: Any) -> tuple[bool, list[tuple[float, float, float, float]]]:
-    """（本页是否真有文字层, 非空白字符框清单）。
-
-    无文字层页面（纯图卷、文字转曲）在组合路里本来就整页走图像识别，
-    这里直接空手而归，绝不越过刀 B 的边界。
-    """
-    textpage = page.get_textpage()
-    try:
-        boxes: list[tuple[float, float, float, float]] = []
-        has_text = False
-        for index in range(int(textpage.count_chars())):
-            char = textpage.get_text_range(index, 1)
-            if char in ("\r", "\n"):
-                continue
-            if char and not char.strip():
-                continue
-            if char:
-                has_text = True
-            try:
-                left, bottom, right, top = (float(value)
-                                            for value in textpage.get_charbox(index))
-            except Exception:  # noqa: BLE001 - 单个坏字形跳过，不拖垮整页
-                continue
-            boxes.append((left, bottom, right, top))
-        return has_text, boxes
-    finally:
-        textpage.close()
 
 
 def _adjacent(left: float, right: float, bottom: float, top: float,
@@ -140,17 +81,28 @@ def detect(page: Any, region: dict[str, Any], page_width: float, page_height: fl
            pixel_width: float, pixel_height: float,
            existing_spans: list[dict[str, Any]] | None = None,
            want_line_text: bool = False) -> list[dict[str, Any]]:
-    """一页里落进指定题块的行内公式位图 → 公式裁图 span（题图像素 @300dpi）。"""
-    from ..render.regions import _pdf_text_lines
+    """一页 PDFium 页面 → 行内公式 span；单测与直调用，产品路径不经过这里。"""
+    return spans_from_snapshot(page_snapshot(page), region, page_width, page_height,
+                               pixel_width, pixel_height, existing_spans,
+                               want_line_text)
 
+
+def spans_from_snapshot(snapshot: dict[str, Any], region: dict[str, Any],
+                        page_width: float, page_height: float,
+                        pixel_width: float, pixel_height: float,
+                        existing_spans: list[dict[str, Any]] | None = None,
+                        want_line_text: bool = False) -> list[dict[str, Any]]:
+    """一页纯数据快照 → 落进指定题块的行内公式位图 span（题图像素 @300dpi）。"""
     if page_width <= 0 or page_height <= 0 or pixel_width <= 0 or pixel_height <= 0:
         return []
-    has_text, char_boxes = _text_context(page)
-    if not has_text:
+    if not (snapshot or {}).get("has_text"):
         return []
-    lines = _pdf_text_lines(page)
+    lines = [line for line in snapshot.get("lines") or []
+             if str(line.get("text") or "")]
     if not lines:
         return []
+    char_boxes = [tuple(float(value) for value in box)
+                  for box in snapshot.get("char_boxes") or []]
     scale_x = page_width / pixel_width
     scale_y = page_height / pixel_height
     origin_x = float(region.get("x") or 0) * scale_x
@@ -159,7 +111,10 @@ def detect(page: Any, region: dict[str, Any], page_width: float, page_height: fl
     region_h = float(region.get("h") or 0) * scale_y
     factor = CROP_DPI / 72.0
     spans: list[dict[str, Any]] = []
-    for left, bottom, right, top in _image_boxes(page):
+    for box in snapshot.get("objects") or []:
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        left, bottom, right, top = (float(value) for value in box)
         width, height = right - left, top - bottom
         if width <= 0 or height <= 0:
             continue
@@ -210,8 +165,14 @@ def merge_spans(text_spans: list[dict[str, Any]],
 def discover(item: dict[str, Any], page_images: list[dict[str, Any]],
              pdf_bytes: bytes,
              existing_spans: list[dict[str, Any]] | None = None,
-             want_line_text: bool = False) -> list[dict[str, Any]]:
-    """按题定位到页与题块，返回该题的行内位图公式 span；定位不到就空。"""
+             want_line_text: bool = False,
+             snapshot: dict[str, Any] | None = None,
+             on_crash: Any = None) -> list[dict[str, Any]]:
+    """按题定位到页与题块，返回该题的行内位图公式 span；定位不到就空。
+
+    页数据从子进程取（pdf_page_digest）；调用方已经取过同一页快照时直接把
+    snapshot 传进来，一份 PDF 只起一次子进程。崩了记 pdf_crash 并退空坐标。
+    """
     pending_id = str(item.get("id") or "")
     region = entry = None
     for page in page_images or []:
@@ -224,22 +185,18 @@ def discover(item: dict[str, Any], page_images: list[dict[str, Any]],
             break
     if region is None or not pdf_bytes:
         return []
-    import pypdfium2
-
-    document = page = None
     try:
         page_no = int(entry.get("page") or 0)
         pixel_width = float(entry.get("width") or 0)
         pixel_height = float(entry.get("height") or 0)
-        document = pypdfium2.PdfDocument(pdf_bytes)
-        page = document[page_no - 1]
-        page_width, page_height = (float(value) for value in page.get_size())
-        return detect(page, region, page_width, page_height,
-                      pixel_width, pixel_height, existing_spans, want_line_text)
-    except Exception:  # noqa: BLE001 - 坐标探不到只影响这一题
+    except (TypeError, ValueError):
         return []
-    finally:
-        if page is not None:
-            page.close()
-        if document is not None:
-            document.close()
+    if snapshot is None:
+        snapshot = pdf_render.pdf_page_digest(pdf_bytes, page_no, on_crash=on_crash)
+    if not snapshot:
+        return []
+    return spans_from_snapshot(snapshot, region,
+                               float(snapshot.get("width") or 0),
+                               float(snapshot.get("height") or 0),
+                               pixel_width, pixel_height,
+                               existing_spans, want_line_text)

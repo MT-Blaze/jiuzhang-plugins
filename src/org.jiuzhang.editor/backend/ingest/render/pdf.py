@@ -182,6 +182,85 @@ def crop_pdf_regions(data: bytes, page_images: list[dict[str, Any]],
     finally:
         job.close()
 
+
+def pdf_page_pngs(data: bytes, page_numbers: list[Any], *,
+                  dpi: int = PDF_RENDER_DPI, on_crash: Any = None
+                  ) -> tuple[int, dict[int, dict[str, Any]], list[str]]:
+    """指定页码 → 逐页 PNG 字节（OCR 切题自己重渲染用），在子进程里跑。
+
+    返回 (总页数, {页码: {png, width, height}}, 警告)。子进程崩了交空表并记
+    pdf_crash：这一份卷子的 OCR 切题降级，别的文件照跑。
+    """
+    if _pdfium is None:
+        return 0, {}, ["内置 PDF 渲染器（pypdfium2）没有装上，OCR 切题未执行"]
+    try:
+        job = run_pdf_job("page_pngs", data, dpi=int(dpi),
+                          extra={"pages": [int(value) for value in page_numbers or []]})
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return 0, {}, [crash.note()]
+    rendered: dict[int, dict[str, Any]] = {}
+    try:
+        for item in job.payload.get("entries") or []:
+            try:
+                page_no = int(item.get("page") or 0)
+                if page_no < 1:
+                    continue
+                rendered[page_no] = {
+                    "png": job.blob(item),
+                    "width": int(item.get("width") or 0),
+                    "height": int(item.get("height") or 0),
+                }
+            except Exception:  # noqa: BLE001 - 单页读不回来只跳过这一页
+                continue
+        return (int(job.payload.get("total_pages") or 0), rendered,
+                [str(text) for text in (job.payload.get("warnings") or [])])
+    finally:
+        job.close()
+
+
+def pdf_page_count(data: bytes, on_crash: Any = None) -> tuple[int, str]:
+    """整份 PDF 的页数（整卷判定用），在子进程里数。
+
+    返回 (页数, 打不开的原因)；子进程崩了按 0 页处理并记 pdf_crash，整卷
+    分支退回单题批送，别的题照跑。
+    """
+    if _pdfium is None:
+        return 0, "内置 PDF 渲染器（pypdfium2）没有装上"
+    try:
+        job = run_pdf_job("page_count", data)
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return 0, crash.note()
+    try:
+        return int(job.payload.get("pages") or 0), str(job.payload.get("open_error") or "")
+    finally:
+        job.close()
+
+
+def pdf_page_digest(data: bytes, page_no: int, on_crash: Any = None
+                    ) -> dict[str, Any] | None:
+    """一页 PDF → 纯数据快照（尺寸/文字行/字符/图片框），在子进程里取。
+
+    主进程拿快照做公式坐标判断，再也不用把 PDFium 页面对象留在自己手里；
+    子进程崩了就交 None 并记 pdf_crash，这一题退空坐标，别的题照跑。
+    """
+    if _pdfium is None:
+        return None
+    try:
+        job = run_pdf_job("page_digest", data, extra={"page": int(page_no)})
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return None
+    try:
+        payload = job.payload
+        if not isinstance(payload, dict) or int(payload.get("page") or 0) < 1:
+            return None
+        return payload
+    finally:
+        job.close()
+
+
 def _png_from_bitmap(bitmap: Any, raw: bytes | None = None) -> bytes:
     """PDFium 位图 → 纯标准库 PNG 字节（RGB，无依赖 Pillow）。
 

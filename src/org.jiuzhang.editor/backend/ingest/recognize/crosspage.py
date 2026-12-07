@@ -40,12 +40,15 @@ def stitch_cross_questions(name: str, data: bytes,
                            page_images: list[dict[str, Any]],
                            lines_by_page: dict[int, list[dict[str, Any]]],
                            columns: dict[int, int],
-                           crops: dict[int, list[dict[str, Any]]]
+                           crops: dict[int, list[dict[str, Any]]],
+                           on_crash: Any = None
                            ) -> tuple[dict[tuple[int, int], list[dict[str, Any]]],
                                       dict[tuple[int, int], dict[str, Any]], list[str]]:
     """返回 (附加原图资产, 题块追溯元数据, 失败说明)，键都是 (页码, 切图序号)。
 
     纵拼成功不在此记账：调用方按 trace 往过程账本播一条 ok，避免成功被当失败挂徽标。
+    第二次裁图（续段两段原图）也在子进程里跑：崩了交 on_crash 记 pdf_crash，
+    只跳过这一道跨页题，别的题照切。
     """
     extra: dict[tuple[int, int], list[dict[str, Any]]] = {}
     trace: dict[tuple[int, int], dict[str, Any]] = {}
@@ -88,7 +91,7 @@ def stitch_cross_questions(name: str, data: bytes,
              "height": views[page_no].height, "regions": [union_top]},
             {"page": page_no + 1, "width": following.width,
              "height": following.height, "regions": [union_bottom]},
-        ])
+        ], on_crash=on_crash)
         top_seg_crop = (made.get(page_no) or [None])[0]
         bottom_seg_crop = (made.get(page_no + 1) or [None])[0]
         if top_seg_crop is None or bottom_seg_crop is None:
