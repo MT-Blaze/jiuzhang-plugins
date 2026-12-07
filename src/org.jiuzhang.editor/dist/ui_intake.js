@@ -296,7 +296,7 @@
     routeWatchTimer = routeWatch.timer;
   }
 
-  /** 停表只认 route.done；10 分钟无进度只告警一次，绝不自己收摊。 */
+  /** 停表只认 route.done；30 分钟无进度只告警一次，绝不自己收摊。 */
   function checkRouteStall(pending) {
     if (routeWatch.stalled || !routeWatch.ids.length) return;
     if (Date.now() - routeWatch.lastMoveAt < ROUTE_STALL_MS) return;

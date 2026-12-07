@@ -281,7 +281,13 @@ def run_pdf_job(operation: str, data: bytes, *, page_images: Any = None,
             json.dumps(job, ensure_ascii=False), encoding="utf-8")
         command = [sys.executable, str(WORKER_SCRIPT), PACKAGE_NAME,
                    str(BACKEND_ROOT), job_path]
-        returncode, stderr = _execute(command, limit)
+        try:
+            returncode, stderr = _execute(command, limit)
+        except PdfCrash as crash:
+            # _execute 只认得「worker 起不来/超时」，具体是哪件活由这里补上。
+            crash.operation = str(operation)
+            logger.error("%s\n%s", crash.note(), crash.detail())
+            raise
         if returncode != 0 or not os.path.isfile(result_path):
             raise _crash_detail(operation, returncode, timed_out=False,
                                 stderr=stderr, page_no=_read_page(progress_path))
