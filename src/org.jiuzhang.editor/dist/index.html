@@ -121,6 +121,12 @@
             <div class="ed-basket-foot" id="edBasketFoot" hidden>
               <button type="button" class="ed-basket-go" id="edBasketGo">🚀 开始解析 (0 个文件)</button>
             </div>
+            <!-- 右侧宽度把手（可整块下架：删这段 + ui_basket_resize.js 与它的 script
+                 引用、layout.css 的 .ed-basket-grip 即可）：左右拖动改筐宽，双击恢复默认。 -->
+            <div class="ed-basket-grip" id="edBasketGrip" role="separator"
+                 aria-orientation="vertical" tabindex="0"
+                 aria-label="拖动调整收集筐宽度，双击恢复默认"
+                 title="拖动调整宽度，双击恢复默认"></div>
           </div>
         </div>
       </div>
@@ -751,6 +757,8 @@
   <!-- 首屏批次列表的画（一行式卡片 / 排序筛选 / 日期 / 徽标）：先定义，再被 ui_batches.js 取用。 -->
   <script src="ui_batch_view.js"></script>
   <script src="ui_batches.js"></script>
+  <!-- 收集筐的宽度把手（2026-12-07 版式小刀卡）：独立兄弟模块，守住 ui_intake.js 的 1000 行线。 -->
+  <script src="ui_basket_resize.js"></script>
   <script src="ui_intake.js"></script>
   <script src="ui_meta_hist.js"></script>
   <script src="core_meta_parse.js"></script>

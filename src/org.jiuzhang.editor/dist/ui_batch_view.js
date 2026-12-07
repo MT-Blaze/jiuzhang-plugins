@@ -39,7 +39,8 @@
         + "M4 20 20 4",
       trash: "M4 7h16M9.5 4.5h5V7h-5z"
         + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
-      return: "M3 12a9 9 0 0 1 15.3-6.4L21 8M21 3v5h-5"
+      // 刷新：近乎整圈的圆环，缺口在右上；缺口下端接一只顺时针三角箭头（与浏览器刷新同形）。
+      return: "M19.73 9.93A8 8 0 1 1 12.7 4.03M15.69 4.29L12.53 5.92L12.87 2.14Z"
     };
     // 排序与「只看未完成」交宿主草稿代持（draft.save / draft.load）；插件不碰本地存储、不出网。
     var BATCH_VIEW_DRAFT_KEY = "editor:v2:batch_view";
@@ -294,7 +295,8 @@
     only.setAttribute("aria-label", only.title);
   }
 
-  /** 标题行右端的三颗轻量钮（时间 / 名称 / 只看未完成），与模型配置同一行。 */
+  /** 标题右侧的三颗轻量钮（时间 / 名称 / 只看未完成）：紧贴标题、整行仍靠左，
+   *  「模型配置 / API 配置」继续钉在行尾。 */
   function installBatchView() {
     var head = batchesEl && batchesEl.querySelector(".ed-batches-head");
     if (!head) return;
@@ -315,7 +317,10 @@
     only.addEventListener("click", toggleOnlyPending);
     sortButtons.filter = only;
     group.appendChild(only);
-    head.appendChild(group);
+    // 插在标题与右侧配置组之间：标题 → 三颗 → …留白… → 模型配置 / API 配置。
+    var actions = head.querySelector(".ed-batches-actions");
+    if (actions) head.insertBefore(group, actions);
+    else head.appendChild(group);
     paintBatchView();
   }
 

@@ -58,6 +58,7 @@
       var basketListEl = document.getElementById("edBasketList");
       var basketFootEl = document.getElementById("edBasketFoot");
       var basketGoEl = document.getElementById("edBasketGo");
+      var basketGripEl = document.getElementById("edBasketGrip");
 
       var panelRoot = document.getElementById("epRoot");
       var panelScrollEl = document.getElementById("epScroll");
@@ -266,6 +267,7 @@
       basketListEl: basketListEl,
       basketFootEl: basketFootEl,
       basketGoEl: basketGoEl,
+      basketGripEl: basketGripEl,
       panelRoot: panelRoot,
       panelScrollEl: panelScrollEl,
       panelToolsEl: panelToolsEl,

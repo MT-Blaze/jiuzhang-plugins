@@ -145,13 +145,16 @@ body {
   flex: none;
 }
 
-/* 批次排序 / 筛选（Excel 表头口径）：三颗轻量小字钮并排钉在标题行右端。
+/* 批次排序 / 筛选（Excel 表头口径）：三颗轻量小字钮紧贴标题右侧，
+   与标题同一条视觉基线；右端让给「模型配置 / API 配置」，中间留白。
    当前生效的那颗高亮并带 ▲ / ▼；其余保持低对比，不抢「待审核批次」的重心。 */
 .ed-batch-sort-group {
   display: flex;
   align-items: center;
+  align-self: center;
   gap: 2px;
-  margin-left: 4px;
+  /* 标题行本身有 12px 的 gap，这里再补 2px ≈ 14px，落在 12–16px 的观感带里。 */
+  margin-left: 2px;
   flex: none;
 }
 
@@ -616,7 +619,10 @@ body {
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  width: 100%;
+  /* 首开取列宽一半（下限由 ui_basket_resize.js 的 240px 兜住）；宽度由右侧把手拖出来，
+     存进宿主草稿。max-width 保证窗口再窄也横向不出界。 */
+  width: var(--ed-basket-w, 50%);
+  max-width: 100%;
   flex: 1 1 auto;
   min-height: 240px;
   padding: 16px 14px;
@@ -637,6 +643,53 @@ body {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--ink);
+}
+
+/* 宽度把手：贴在虚线框右边缘的一条竖槽，拖动改宽、双击复位。
+   触控面做成 14×44 起的竖条，视觉只留中间一道短杠，不抢虚线框。 */
+.ed-basket-grip {
+  position: absolute;
+  top: 8px;
+  right: 0;
+  bottom: 8px;
+  z-index: 2;
+  width: 14px;
+  border-radius: 0 16px 16px 0;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.ed-basket-grip::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 4px;
+  height: 44px;
+  border-radius: 2px;
+  background: var(--line-strong);
+  opacity: 0.7;
+  transform: translateY(-50%);
+  transition: background 120ms ease, opacity 120ms ease;
+}
+
+.ed-basket-grip:hover::before,
+.ed-basket-grip:focus-visible::before,
+.ed-basket.is-resizing .ed-basket-grip::before {
+  background: var(--accent);
+  opacity: 1;
+}
+
+.ed-basket-grip:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+/* 拖动期间整帧都换 col-resize，并禁掉文字选择，免得把提示文案拖蓝。 */
+body.ed-basket-resizing,
+body.ed-basket-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 /* 选文件用的隐藏 input：只由「点筐」触发，不占版面。 */

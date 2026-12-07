@@ -28,8 +28,11 @@
     var basketFileEl = deps.dom.basketFileEl;
     var basketFootEl = deps.dom.basketFootEl;
     var basketGoEl = deps.dom.basketGoEl;
+    var basketGripEl = deps.dom.basketGripEl;
     var basketListEl = deps.dom.basketListEl;
     var root = deps.dom.root;
+    // 收集筐宽度的拖动 / 草稿代持住同目录兄弟模块；模块不在时按 CSS 默认半列宽走。
+    var basketResize = deps.basketResize || null;
 
   // ---------- 接收区：拖入 / 粘贴 / 截屏 ----------
 
@@ -844,14 +847,15 @@
         var files = event.dataTransfer && event.dataTransfer.files;
         if (files && files.length) basketAdd(files);
       });
-      // 点框选文件：筐里的移除钮与【开始解析】不触发它
+      // 点框选文件：筐里的移除钮、【开始解析】与宽度把手不触发它
       basketEl.addEventListener("click", function (event) {
         var hit = event.target && event.target.closest
-          ? event.target.closest(".ed-basket-x, .ed-basket-go") : null;
+          ? event.target.closest(".ed-basket-x, .ed-basket-go, .ed-basket-grip") : null;
         if (hit) return;
         if (basketFileEl) basketFileEl.click();
       });
       basketEl.addEventListener("keydown", function (event) {
+        if (event.target === basketGripEl) return;   // 把手的键盘动作归它自己
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         if (basketFileEl) basketFileEl.click();
@@ -898,6 +902,7 @@
     });
     if (inCanvas) {
       wireEngineSelects();
+      if (basketResize) basketResize.wire();
       renderBasket();
     }
   }
