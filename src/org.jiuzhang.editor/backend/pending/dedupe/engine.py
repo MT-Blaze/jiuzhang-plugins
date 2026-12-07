@@ -135,6 +135,59 @@ def bank_rows_snapshot(provider_id: str) -> list[Any]:
     return _read_bank_rows("bank_rows_snapshot", provider_id)
 
 
+def _paged_bank_plan(provider_id: str, rows: list[Any],
+                     batch_size: Any = None) -> tuple[dict[str, Any], int]:
+    """逐页读主库算「一键剔除」清单：主库原文一页一过，页末即弃。
+
+    分组判据仍只有一份（``groups.group_duplicates``）：批内组由它一次算好；
+    主库那侧按同一枚指纹表逐页累积——每页只把「文字键命中池内题」的行算成
+    指纹 → 题号，页与页之间只留这张表和每道池内题的最小题号，不攒整库原文。
+    主库按 id 升序分页，跨页取最小号即全局最小号，与整份快照一次算完等价
+    （等价性与「分页确实翻了多页」由 tests/test_pending_dedupe_dryrun_paging.py 钉住）。
+    """
+    exact = group_duplicates(rows, [])
+    batch_groups = [group for group in exact["groups"] if group["reason"] == "batch"]
+    pool = [_pool_entry(row) for row in rows]
+    text_keys = {entry["text_key"] for entry in pool}
+    main_map: dict[str, list[str]] = {}
+    scanned = 0
+    page = 1
+    while page <= bankscan.MAX_PAGES:
+        page_rows, total = bankscan.bank_row_page(provider_id, page, batch_size)
+        if not page_rows:
+            break
+        scanned += len(page_rows)
+        for fingerprint, ids in bank_fingerprint_map(page_rows, text_keys).items():
+            main_map.setdefault(fingerprint, []).extend(ids)
+        if total and scanned >= total:
+            break
+        page += 1
+    covered = set(exact["drop_ids"]) | {str(group["keep"]) for group in batch_groups}
+    bank_groups: list[dict[str, Any]] = []
+    for entry in pool:
+        if entry["id"] in covered:
+            continue
+        existing = main_map.get(entry["fingerprint"])
+        if not existing:
+            continue
+        bank_groups.append({
+            "reason": "bank", "keep": "", "drop": [entry["id"]],
+            "fingerprint": entry["fingerprint"], "existing_id": min(existing),
+        })
+    bank_groups.sort(key=lambda group: group["drop"][0])
+    batch_drop = sorted({item_id for group in batch_groups for item_id in group["drop"]})
+    recompute = sorted(set(batch_drop) | {group["drop"][0] for group in bank_groups})
+    return {
+        "groups": batch_groups + bank_groups,
+        "drop_ids": batch_drop,
+        "recompute": recompute,
+        "keep_ids": sorted(group["keep"] for group in batch_groups),
+        "redundant": len(recompute),
+        "scanned": len(pool),
+        "drop_fingerprints": drop_fingerprints(batch_groups, bank_groups, pool),
+    }, scanned
+
+
 def batch_duplicate_groups(batch_id: str, provider_id: str, *,
                            main_rows: list[Any] | None = None) -> dict[str, Any]:
     """一键剔除前的清单（dry-run）：**只读不写**，池内行数与批次账目一个字都不动。
@@ -146,16 +199,18 @@ def batch_duplicate_groups(batch_id: str, provider_id: str, *,
     ``main_snapshot_at`` 如实暴露主库快照时刻：两段竞态窗口（``[dry-run, 执行 S0]``
     与毫秒级残窗）都以它为起点，最坏结果只影响池内副本的取舍，不碰主库一行。
 
-    ``main_rows`` 是**初查链的复用挂点**（G4）：一次初查只许读主库一次，``_run_scan``
-    自己取好快照再递进来，``main_scanned`` 与候选层因此同一代。传 ``None`` 时本函数照旧
-    自读一次——同步入口（``app/api/pending.py:254`` 的 dry-run）与一键剔除写链不动。
-    该参数**只进不出**：返回 dict 里不带 ``main_rows``，它就是 HTTP 响应体，行对象进
-    JSON 会炸；``dedupe_scans``／``dedupe_findings`` 的列与口径更不因此改变。
+    **主库按页读**（与初查同一套 ``bankscan.bank_row_page``）：页数按 ``JZO_DEDUPE_BATCH``
+    切，页与页之间只留「指纹 → 主库题号」的表与每道池内题的最小题号，主库原文不进内存。
+    万题级库里一次 dry-run 的峰值从「整库快照」降到「一页 + 指纹表」。
+
+    ``main_rows`` 是**初查链的复用挂点**（G4）的兼容口子：显式传入行列表时照旧一次算完
+    （老调用方与打桩用例不受影响）。传 ``None``（HTTP dry-run 与一键剔除写链的常态）走
+    上面的分页读，``main_scanned`` 是逐页读到的行数。该参数**只进不出**：返回 dict 里不带
+    ``main_rows``，它就是 HTTP 响应体，行对象进 JSON 会炸；``dedupe_scans``／
+    ``dedupe_findings`` 的列与口径更不因此改变。
     外部传入快照时 ``main_snapshot_at`` 是本函数的取时刻，真实快照更早（同一轮调用内，
     毫秒级），竞态窗口口径因此**偏小不偏大**——如实登记，不假装它等于快照时刻。
     """
-    if main_rows is None:
-        main_rows = bank_rows_snapshot(provider_id)
     snapshot_at = questions.now_iso()
     con = connect()
     try:
@@ -168,7 +223,11 @@ def batch_duplicate_groups(batch_id: str, provider_id: str, *,
         ).fetchall()
     finally:
         con.close()
-    planned = group_duplicates(rows, main_rows)
+    if main_rows is None:
+        planned, main_scanned = _paged_bank_plan(provider_id, rows)
+    else:
+        planned = group_duplicates(rows, main_rows)
+        main_scanned = len(main_rows)
     scanned = len(rows)
     live_after = scanned - len(planned["drop_ids"])
     fingerprints = planned["drop_fingerprints"]
@@ -181,7 +240,7 @@ def batch_duplicate_groups(batch_id: str, provider_id: str, *,
         "live_after": live_after,
         "will_empty": live_after == 0,
         "main_snapshot_at": snapshot_at,
-        "main_scanned": len(main_rows),
+        "main_scanned": main_scanned,
         "groups": planned["groups"],
         "drop_ids": planned["drop_ids"],
     }

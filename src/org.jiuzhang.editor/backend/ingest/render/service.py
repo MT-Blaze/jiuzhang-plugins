@@ -75,7 +75,8 @@ from .text import (  # noqa: F401 - 测试按旧路径取用
 
 
 def build_pages(name: str, kind: str, data: bytes, text: str,
-                documents: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int], list[str]]:
+                documents: list[dict[str, Any]], on_crash: Any = None
+                ) -> tuple[list[dict[str, Any]], list[int], list[str]]:
     """一个文件 → (页面图清单, 每道题来自第几页, 警告)。
 
     页面图清单的每一项都能直接回给插件：``{"name","uri","page"}``。
@@ -91,7 +92,7 @@ def build_pages(name: str, kind: str, data: bytes, text: str,
         return [_entry(name_on_disk, 1)], [1] * count, warnings
     if kind == "pdf":
         # PDF 只出原卷大图：文本层不参与，渲染不出来就交白卷，绝不拿字凑页面。
-        entries, pdf_warnings = _pdf_pages(data)
+        entries, pdf_warnings = _pdf_pages(data, on_crash=on_crash)
         warnings.extend(pdf_warnings)
         return entries, _spread_pages(len(entries), count), warnings
     if not text.strip():
@@ -110,7 +111,8 @@ def _image_mime(raw: bytes) -> str:
     return ""
 
 
-def _pdf_pages(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
+def _pdf_pages(data: bytes, on_crash: Any = None
+               ) -> tuple[list[dict[str, Any]], list[str]]:
     """PDF 逐页出 PNG：先走随包分发的 pypdfium2，出不了图再找本机 ``pdftoppm``。
 
     ``pdftoppm`` 只是开发机（TeX Live / Poppler）的兜底，不是产品依赖；
@@ -119,7 +121,7 @@ def _pdf_pages(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
     两条实现按本模块的全局名查：测试用 ``mock.patch.object`` 打桩时，
     替换的是本模块属性，包装函数必须跟着换。
     """
-    entries, warnings = _pdf_pages_builtin(data)
+    entries, warnings = _pdf_pages_builtin(data, on_crash=on_crash)
     if entries:
         return entries, warnings
     fallback, fallback_warnings = _pdf_pages_pdftoppm(data)

@@ -21,6 +21,9 @@ from .furniture import (_PDF_BARE_PAGE,
 # 文本层只认「行」：每一行拿到 PDF 点坐标后换算成页面图像素坐标。题号连续
 # 递增的一串才算一列题，页眉页脚的说明数字不参与；找不到任何题号就交空清单，
 # 前端仍可手动框选——绝不按猜出来的区域硬切。
+# 结尾必须允许「点后没有任何字」的行尾匹配：真卷里有整行只有「4.」的题头（题干是
+# 公式图，文字层就剩这一截）。长春外国语 2025-11 月考 p1 实测，收窄成「点后必须有字」
+# 会把这页读成 1,2,3，第 4 题整个消失——别为了躲分数碎片去收窄它。
 _PDF_HEAD = re.compile(r"^\s*(\d{1,2})\s*[.．、]\s*(?:\S|$)")
 # 文本层常把题号并进上一句或大节标题：「…要求的. 1．」「…答题卡… 12．」。
 # 只认句末标点后的 1-2 位数字，且数字后不能紧跟数字——「1.5」不是题号。
@@ -244,6 +247,18 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
         if embedded:
             heads.append((position, int(embedded.group(1))))
     run = _longest_number_run(heads)
+    # heads 是按 PDF 内容流顺序攒的，不等于纸面自上而下：断在卷首的短链会被
+    # 「取最长」直接丢掉，页顶就留个洞（题在，框没了）。链头之上若有题号正好
+    # 接得上的孤块，就一条条补回链头。只认紧贴链头的孤立题号，绝不改全局
+    # 顺序——双栏页按 top 全局重排会把左右两栏的题号串成假链（实测 14 块掉到 2-3 块）。
+    while run:
+        first = run[0]
+        above = [h for h in heads
+                 if h not in run and h[1] == first[1] - 1
+                 and content[h[0]]["top"] > content[first[0]]["top"]]
+        if not above:
+            break
+        run = [max(above, key=lambda h: content[h[0]]["top"])] + run
     if not run:
         return []
 

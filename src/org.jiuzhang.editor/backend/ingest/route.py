@@ -42,8 +42,9 @@ def save_route(service: Any, batch_id: str, route: dict[str, Any]) -> None:
                 if key not in route and stored.get(key):
                     route[key] = stored[key]
         service.set_batch_route(batch_id, route)
-    except Exception:  # noqa: BLE001 - 老批次/并发删除都不该拖垮解析
-        pass
+    except Exception as error:  # noqa: BLE001 - 老批次/并发删除都不该拖垮解析
+        # 进度写不进去老师就会看到「一直停在同一拍」：必须留一行服务端日志。
+        logger.warning("批次路由没写进去（%s）：%s", batch_id, error)
 
 
 def start_route(route: dict[str, Any]) -> dict[str, Any]:
@@ -107,17 +108,20 @@ def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
                elapsed: int) -> str:
     """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有就沿用旧文案。"""
     stage = str(prog.get("stage") or "")
+    pipeline = str(prog.get("pipeline") or "")
     if not stage:
         if total > 0:
-            return "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
-        return "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
+            text = "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
+        else:
+            text = "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
+        # 引擎没给阶段名也要带上流水线名：否则永远是「识别中 0/17」看着像冻住。
+        return (pipeline + " · " + text) if pipeline else text
     label = str(prog.get("stage_text") or stage)
     parts = (["已回 %d/%d" % (done, total)] if total > 0 else []) \
         + ["已用 " + _elapsed_text(elapsed)]
     eta = str(prog.get("eta_text") or "")
     if eta:
         parts.append(eta)
-    pipeline = str(prog.get("pipeline") or "")
     head = (pipeline + " · " + label) if pipeline else label
     return "%s（%s）" % (head, "；".join(parts))
 
@@ -181,7 +185,7 @@ def failure_detail(error: BaseException) -> str:
 
 def ledger_failure(ledger: dict[str, Any], *, file: str, page_no: int, step: str,
                    reason: str, detail: str, retryable: bool = True,
-                   severity: str = "error") -> None:
+                   severity: str = "error", code: str = "") -> None:
     """记一条成因：按 file+step 去重追加，同时落一条对应级别的过程行。
 
     ``severity="info"``（解析页已跳过）/``"warn"``（漏题提醒）只做提示，
@@ -192,11 +196,14 @@ def ledger_failure(ledger: dict[str, Any], *, file: str, page_no: int, step: str
         if (entry.get("file"), entry.get("step")) == key:
             return
     level = severity if severity in ("info", "warn") else "error"
-    ledger["failures"].append({
+    entry = {
         "file": str(file), "page_no": int(page_no or 0), "step": str(step),
         "reason": str(reason)[:400], "detail": str(detail)[:4000],
         "retryable": bool(retryable), "severity": level,
-    })
+    }
+    if code:
+        entry["code"] = str(code)
+    ledger["failures"].append(entry)
     verb = "失败：" if level == "error" else "提示："
     ledger_progress(ledger, "%s %s%s%s" % (file, step, verb, reason), level)
 
@@ -359,7 +366,14 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
                                           ledger=ledger, file=name)
     notes += guards.apply_chain_guards(page_images, lines_by_page,
                                        ledger=ledger, file=name)
-    crops, crop_notes = page_render.crop_pdf_regions(data, page_images)
+    def report_pdf_crash(crash: Any) -> None:
+        if ledger is None:
+            return
+        ledger_failure(ledger, file=name, page_no=crash.page_no, step="pdf_crash",
+                       reason=crash.note(), detail=crash.detail(), code="pdf_crash")
+
+    crops, crop_notes = page_render.crop_pdf_regions(
+        data, page_images, on_crash=report_pdf_crash)
     notes += crop_notes
     if not crops:
         return notes

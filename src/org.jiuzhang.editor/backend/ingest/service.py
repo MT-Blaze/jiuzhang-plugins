@@ -317,6 +317,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             if _hb(snapshot):
                 save_route(service, _batch, attach_surface(snapshot, ledger))
 
+        def report_pdf_crash(crash: Any) -> None:
+            """PDFium 子进程崩了：这一页/这份文件记 pdf_crash，后面的文件照跑。"""
+            ledger_failure(ledger, file=name, page_no=crash.page_no, step="pdf_crash",
+                           reason=crash.note(), detail=crash.detail(), code="pdf_crash")
+            save_route(service, batch_id, attach_surface(route, ledger))
+
         progress(f"开始解析 {name}")
         if page_only:
             documents, kind, source_text = [], "pdf", ""
@@ -350,7 +356,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         # 原卷页在识别之后立刻出：哪怕一道题都没拆出来，老师也得能对着原卷补录。
         try:
             page_images, doc_pages, page_notes = page_render.build_pages(
-                name, kind, data, source_text, documents)
+                name, kind, data, source_text, documents, on_crash=report_pdf_crash)
             if page_images:
                 progress(f"{name} 原卷页图渲染完成，共 {len(page_images)} 页")
             for note in page_notes:
@@ -362,7 +368,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             page_images, doc_pages = [], []
 
         if scan_mode:
-            health = page_render.pdf_text_health(data)
+            health = page_render.pdf_text_health(data, on_crash=report_pdf_crash)
             # 健康度仍算：供版面探测与提示；PDF 一律切图识别，不再按文本层分流。
             route = scan_route(picked_layout, picked_recognize, health, gate_note)
             start_route(route)

@@ -304,16 +304,29 @@ def source_kind_of(conn: sqlite3.Connection, stem_id: str, *,
     return next((kind for kind in SOURCE_KIND_PRIORITY if kind in kinds), "real_exam")
 
 
-def _school_of_exam(conn: sqlite3.Connection, exam_id: int):
-    return _fetchone(conn, "SELECT s.short_name, s.name, s.region FROM exam_school_map m "
-                           "JOIN dim_schools s ON s.id = m.school_id WHERE m.exam_id = ? "
-                           "ORDER BY s.id LIMIT 1", (exam_id,))
+# 契约 source.school_id / school_ids 只认字典号：形状同 app/core/question_contract_source.py
+# 的 _SCHOOL_ID_RE，数组上限 24。dim_schools.code 存的就是字典里的那个号。
+_SCHOOL_ID_RE = re.compile(r"^sch_[A-Za-z0-9_-]{4,40}$")
+MAX_SOURCE_SCHOOLS = 24
+
+
+def _schools_of_exam(conn: sqlite3.Connection, exam_id: int) -> list:
+    """一张卷挂的全部学校行（dim_schools.code 即批次元数据里的 sch_ 号）。"""
+    return _fetch(conn, "SELECT s.id, s.code, s.short_name, s.name, s.region FROM exam_school_map m "
+                        "JOIN dim_schools s ON s.id = m.school_id WHERE m.exam_id = ? "
+                        "ORDER BY s.id", (exam_id,))
+
+
+def _school_code(row: Any) -> str:
+    """学校行的字典号：形状不合的老行（空号 / 手工号）一律当没有，绝不带进契约对象。"""
+    code = str(_value(row, "code") or "").strip()
+    return code if _SCHOOL_ID_RE.match(code) else ""
 
 
 def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
                        names: dict[str, dict[int, str]], kind: str) -> dict[str, Any]:
-    """一张卷 → 契约来源对象：卷名 / 题号 / 年 / 类型 / 主体 / 学校 / 地区。"""
-    school = _school_of_exam(conn, int(exam["id"]))
+    """一张卷 → 契约来源对象：卷名 / 题号 / 年 / 类型 / 主体 / 学校（名 + 字典号）/ 地区。"""
+    schools = _schools_of_exam(conn, int(exam["id"]))
     # 卷名以库里存的为准；老数据 name 为空才退原文件名，绝不再按元数据现拼。
     title = str(_value(exam, "name") or _value(exam, "file_name") or "").strip()
     source: dict[str, Any] = {"kind": kind}
@@ -332,10 +345,24 @@ def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
             source[key] = int(exam[key])
     if exam["semester"] is not None:
         source["semester"] = str(exam["semester"])
-    if school is not None:
+    if schools:
+        school = schools[0]
         source["school"] = str(school["short_name"] or school["name"])
         if school["region"]:
             source["region"] = str(school["region"])
+        # 批次元数据里的 school_id 落库时只剩 exam_school_map 关系；读回时按
+        # dim_schools.code 还原成契约要的 sch_ 号。形状不合的历史行丢掉、不报错：
+        # 一条脏字典行不该让整道题读不出来。
+        codes: list[str] = []
+        for row in schools:
+            code = _school_code(row)
+            if code and code not in codes:
+                codes.append(code)
+        primary = _school_code(school)
+        if primary:
+            source["school_id"] = primary
+        if codes:
+            source["school_ids"] = codes[:MAX_SOURCE_SCHOOLS]
     if "region" not in source and exam["region_id"] is not None:
         source["region"] = names["region"].get(int(exam["region_id"]), "")
     return {key: value for key, value in source.items() if value not in ("", None)}

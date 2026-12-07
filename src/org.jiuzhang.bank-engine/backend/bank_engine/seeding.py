@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from . import regions
+from . import regions, school_top100
 from .seeds.books.registry import CHAPTER_ROWS
 from .seeds.curriculum import (
     CORE_COMPETENCY_ROWS,
@@ -45,6 +45,26 @@ from .seeds.textbook_snapshot import (
     SNAPSHOT_VERSION_ROWS,
 )
 
+# 中国百强中学（2023 第十届）：对出厂 347 行算一次落库计划，重名 / 同校异写 /
+# 同地区简称冲突的行在这里就筛掉。新库与重建库一次带上这批全国学校；
+# 现成库由 school_top100.import_schools 补（同一份 plan，二次执行 0 新增）。
+_TOP100_BASELINE = tuple(
+    (row[1], row[2], regions.match_region_id(row[4]), row[3]) for row in SCHOOL_ROWS
+)
+_TOP100_PLANNED, _TOP100_SKIPPED = school_top100.plan(_TOP100_BASELINE)
+_TOP100_ROWS = tuple(
+    (
+        len(SCHOOL_ROWS) + index + 1,
+        item.name,
+        item.short_name,
+        item.code,
+        item.region,
+        None,
+        item.region_id,
+    )
+    for index, item in enumerate(_TOP100_PLANNED)
+)
+
 # 版本与册次以出厂快照为准：库里沿用了历史签发编号（含已删号的空档），
 # 重新按 spec 推演无法复刻，故 2026-11-12 已从活跃库反向固化为字面量表。
 ALL_VERSION_ROWS = SNAPSHOT_VERSION_ROWS
@@ -75,7 +95,7 @@ EXPECTED_COUNTS: dict[str, int] = {
     "exam_focus_nodes": 0,
     "chapter_knowledge_map": 0,
     "dim_regions": len(REGION_ROWS),
-    "dim_schools": 347,
+    "dim_schools": len(SCHOOL_ROWS) + len(_TOP100_ROWS),
     "dim_modules": len(MODULE_ROWS),
     "exams": 1,
     "exam_school_map": 2,
@@ -93,7 +113,7 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
     qualities = tuple((row[0], row[1], row[2], row[0]) for row in QUALITY_SEED_ROWS)
     textbooks = ALL_BOOK_ROWS
     chapters = tuple(CHAPTER_ROWS) + tuple(MIGRATED_CHAPTER_ROWS)
-    schools = tuple((*row, regions.match_region_id(row[4])) for row in SCHOOL_ROWS)
+    schools = tuple((*row, regions.match_region_id(row[4])) for row in SCHOOL_ROWS) + _TOP100_ROWS
     exam_points = (
         tuple(EXAM_POINT_ROWS)
         + tuple(MATH_EXAM_POINT_ROWS)

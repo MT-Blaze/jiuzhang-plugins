@@ -24,8 +24,8 @@
     var seenSeq = {};
     var seenFail = {};
     // 心跳合并：同一阶段只留最后一条。阶段首条立刻播；同阶段先按住，
-    // 满 60 秒或遇到普通流水、换阶段、收口时再吐最新一条，运行日志不刷屏。
-    var HB_REFRESH_MS = 60000;
+    // 满 5 秒或遇到普通流水、换阶段、收口时再吐最新一条，运行日志不刷屏。
+    var HB_REFRESH_MS = 5000;
     var hbState = {};
 
     function phaseOf(step, text) {

@@ -1,0 +1,656 @@
+# 中国百强中学「2023 第十届」名单种子（100 所，按省份、不排名）。
+# 只读数据文件，不是配置：改这里等于改历史快照；落库口径见 bank_engine/school_top100.py。
+# 榜单只收学校全称与省份；城市按 dim_regions 反查，校名不含地名的 22 所按学校官网/政府公开页校址确定（见 [meta.city_sources]）。
+# 原文表格里「马鞍山二中+蚌埠二中+安庆一中+合肥一六八中」挤在同一格，抓取时按四所拆开。
+# 简称口径：沿用出厂种子的「城市+序号+中 / 城市+实验 / X师大附中」俗写；拿不准的用全称占位（schema 要求 short_name 非空且同地区唯一）。
+
+[meta]
+title = "2023 第十届《中国百强中学》入选名单"
+edition = "第十届（2023）"
+organizer = "中学名校校长论坛组委会、品牌时代国际传媒"
+publisher = "凤凰网安徽"
+source_title = "再度上榜！合肥六中荣膺第十届“中国百强中学”称号！"
+source_url = "https://ah.ifeng.com/c/8VpcZZBAYfQ"
+published_at = "2023-12-26T17:02:04+08:00"
+fetched_at = "2026-12-07T08:29:21+08:00"
+entries_in_source = 100
+provinces = 31
+note = "榜单按省份推出、不排名；原文「河南（五所）」只列出四所，全表实收 100 所，与榜单名一致。"
+name_note = "榜单原文的 3 处缩写在种子里补成规范全称：华中师范大学一附中→华中师范大学第一附属中学、华东师大二附中→华东师范大学第二附属中学、包头北重三中→内蒙古北方重工业集团有限公司第三中学；未增删任何学校。"
+city_note = "市级归属优先按校名中的地级市/县区名在 dim_regions 里反查；校名不含地名的 22 所按学校官网/政府公开页校址确定。"
+license_note = "只收学校全称、省份与城市这类事实性信息，不转载原文表述。"
+
+[meta.city_sources]
+"华南师范大学附属中学" = "http://mp.weixin.qq.com/s?__biz=MzAwOTI2MzM0Ng==&mid=2668240958&idx=1&sn=1b50c76a5b27730f14d63a0c3370ad84"
+"广东省实验中学" = "http://www.gdsyzx.edu.cn/index/introduce"
+"贵州师范大学附属中学" = "http://mp.weixin.qq.com/s?__biz=MzUzNjc3MDAxMA==&mid=2247507611&idx=1&sn=3998c9712f68bebcaf499c264710024c"
+"海南中学" = "https://edu.hainan.gov.cn/edu/sydw/202211/4372433871f04b5daa58e233f0592fb0.shtml"
+"嘉积中学" = "http://www.ccgp.gov.cn/cggg/dfgg/gkzb/202401/t20240105_21388454.htm"
+"河南省实验中学" = "http://www.hnssyxx.cn/a/5120"
+"华中师范大学第一附属中学" = "https://mp.weixin.qq.com/s/w_0PN3LjeOslUx34siHPdA"
+"湖南省雅礼中学" = "http://www.yali.hn.cn/xwzx/ylxw/content_481465"
+"东北师范大学附属中学" = "https://www.msannu.cn/index.html"
+"吉林省实验中学" = "http://jyt.jl.gov.cn/jgsz/zsdw/201711/t20171126_5433825.html"
+"天一中学" = "http://mp.weixin.qq.com/s?__biz=MzA3MTA3NzczMw==&mid=2650036802&idx=1&sn=6005a24bcb0ae2517889d92f7e17811f"
+"江西师范大学附属中学" = "http://bszs.conac.cn/sitename?method=show&id=40EA68F01F963061E053022819ACCA1F"
+"东北育才中学" = "https://www.neyc.cn/lxwm"
+"宁夏六盘山高级中学" = "http://mp.weixin.qq.com/s?__biz=MzIxNTM3NjEwOA==&mid=2247484835&idx=1&sn=61859591af20c6381ba9db05ae23b844"
+"湟川中学" = "http://www.qinghai.gov.cn/msfw/system/2013/12/13/010091024.shtml"
+"山东省实验中学" = "https://sdshiyan.jinan-edu.cn/colqsy5071/art/2024/art_qsy5071_qsy298460.html"
+"山东师范大学附属中学" = "http://www.fuzhong.sdnu.edu.cn/xyw1/lxfs/lxfs.htm"
+"山西省实验中学" = "https://jyt.shanxi.gov.cn/jgsz/zsdw/sxssyzx/"
+"西北工业大学附属中学" = "http://www.beilin.gov.cn/zwgk/fdzdgk/ggqsydw/xx/zx/1722440741378596865.html"
+"石室中学" = "https://www.cdshishi.net/news_show.aspx?id=117&channel=news"
+"云南师范大学附属中学" = "https://ynsdfz.ynnu.edu.cn/fzgk/szll/ggjs/sjggjs1.htm"
+"学军中学" = "https://www.hangzhou.gov.cn/art/2023/12/4/art_1229753127_34208.html"
+
+[[schools]]
+name = "合肥市第六中学"
+short_name = "合肥六中"
+province = "安徽"
+city = "合肥"
+
+[[schools]]
+name = "芜湖市第一中学"
+short_name = "芜湖一中"
+province = "安徽"
+city = "芜湖"
+
+[[schools]]
+name = "马鞍山市第二中学"
+short_name = "马鞍山二中"
+province = "安徽"
+city = "马鞍山"
+
+[[schools]]
+name = "蚌埠市第二中学"
+short_name = "蚌埠二中"
+province = "安徽"
+city = "蚌埠"
+
+[[schools]]
+name = "安庆市第一中学"
+short_name = "安庆一中"
+province = "安徽"
+city = "安庆"
+
+[[schools]]
+name = "合肥一六八中学"
+short_name = "合肥一六八中"
+province = "安徽"
+city = "合肥"
+
+[[schools]]
+name = "中国人民大学附属中学"
+short_name = "人大附中"
+province = "北京"
+city = "北京"
+
+[[schools]]
+name = "北京市第四中学"
+short_name = "北京四中"
+province = "北京"
+city = "北京"
+
+[[schools]]
+name = "北京大学附属中学"
+short_name = "北大附中"
+province = "北京"
+city = "北京"
+
+[[schools]]
+name = "清华大学附属中学"
+short_name = "清华附中"
+province = "北京"
+city = "北京"
+
+[[schools]]
+name = "重庆南开中学"
+short_name = "重庆南开"
+province = "重庆"
+city = "重庆"
+
+[[schools]]
+name = "重庆市巴蜀中学校"
+short_name = "巴蜀中学"
+province = "重庆"
+city = "重庆"
+
+[[schools]]
+name = "重庆外国语学校"
+short_name = "重庆外国语"
+province = "重庆"
+city = "重庆"
+
+[[schools]]
+name = "福州市第一中学"
+short_name = "福州一中"
+province = "福建"
+city = "福州"
+
+[[schools]]
+name = "厦门双十中学"
+short_name = "厦门双十"
+province = "福建"
+city = "厦门"
+
+[[schools]]
+name = "泉州市第五中学"
+short_name = "泉州五中"
+province = "福建"
+city = "泉州"
+
+[[schools]]
+name = "福州市第三中学"
+short_name = "福州三中"
+province = "福建"
+city = "福州"
+
+[[schools]]
+name = "兰州市第一中学"
+short_name = "兰州一中"
+province = "甘肃"
+city = "兰州"
+
+[[schools]]
+name = "华南师范大学附属中学"
+short_name = "华师附中"
+province = "广东"
+city = "广州"
+
+[[schools]]
+name = "广东省实验中学"
+short_name = "广东实验"
+province = "广东"
+city = "广州"
+
+[[schools]]
+name = "深圳中学"
+short_name = "深圳中学"
+province = "广东"
+city = "深圳"
+
+[[schools]]
+name = "深圳外国语学校（集团）"
+short_name = "深圳外国语"
+province = "广东"
+city = "深圳"
+
+[[schools]]
+name = "南宁市第三中学"
+short_name = "南宁三中"
+province = "广西"
+city = "南宁"
+
+[[schools]]
+name = "桂林中学"
+short_name = "桂林中学"
+province = "广西"
+city = "桂林"
+
+[[schools]]
+name = "柳州铁一中学"
+short_name = "柳州铁一中"
+province = "广西"
+city = "柳州"
+
+[[schools]]
+name = "贵阳市第一中学"
+short_name = "贵阳一中"
+province = "贵州"
+city = "贵阳"
+
+[[schools]]
+name = "贵州师范大学附属中学"
+short_name = "贵州师大附中"
+province = "贵州"
+city = "贵阳"
+
+[[schools]]
+name = "海南中学"
+short_name = "海南中学"
+province = "海南"
+city = "海口"
+
+[[schools]]
+name = "嘉积中学"
+short_name = "嘉积中学"
+province = "海南"
+city = "琼海"
+
+[[schools]]
+name = "石家庄市第二中学"
+short_name = "石家庄二中"
+province = "河北"
+city = "石家庄"
+
+[[schools]]
+name = "河北衡水中学"
+short_name = "衡水中学"
+province = "河北"
+city = "衡水"
+
+[[schools]]
+name = "河北定州中学"
+short_name = "定州中学"
+province = "河北"
+city = "保定"
+
+[[schools]]
+name = "唐山市第一中学"
+short_name = "唐山一中"
+province = "河北"
+city = "唐山"
+
+[[schools]]
+name = "邯郸市第一中学"
+short_name = "邯郸一中"
+province = "河北"
+city = "邯郸"
+
+[[schools]]
+name = "郑州市第一中学"
+short_name = "郑州一中"
+province = "河南"
+city = "郑州"
+
+[[schools]]
+name = "河南省实验中学"
+short_name = "河南省实验"
+province = "河南"
+city = "郑州"
+
+[[schools]]
+name = "鹤壁市高中"
+short_name = "鹤壁高中"
+province = "河南"
+city = "鹤壁"
+
+[[schools]]
+name = "郑州外国语学校"
+short_name = "郑州外国语"
+province = "河南"
+city = "郑州"
+
+# 同校异写：库里已有「哈尔滨市第三中学校」，导入时跳过
+[[schools]]
+name = "哈尔滨市第三中学"
+short_name = "哈三中"
+province = "黑龙江"
+city = "哈尔滨"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "大庆铁人中学"
+short_name = "大庆铁人"
+province = "黑龙江"
+city = "大庆"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "鹤岗市第一中学"
+short_name = "鹤岗一中"
+province = "黑龙江"
+city = "鹤岗"
+
+[[schools]]
+name = "华中师范大学第一附属中学"
+short_name = "华师一附中"
+province = "湖北"
+city = "武汉"
+
+[[schools]]
+name = "湖北省黄冈中学"
+short_name = "黄冈中学"
+province = "湖北"
+city = "黄冈"
+
+[[schools]]
+name = "孝感高级中学"
+short_name = "孝感高中"
+province = "湖北"
+city = "孝感"
+
+[[schools]]
+name = "襄阳市第四中学"
+short_name = "襄阳四中"
+province = "湖北"
+city = "襄阳"
+
+[[schools]]
+name = "黄石市第二中学"
+short_name = "黄石二中"
+province = "湖北"
+city = "黄石"
+
+[[schools]]
+name = "长沙市第一中学"
+short_name = "长沙一中"
+province = "湖南"
+city = "长沙"
+
+[[schools]]
+name = "湖南省雅礼中学"
+short_name = "雅礼中学"
+province = "湖南"
+city = "长沙"
+
+[[schools]]
+name = "衡阳市第八中学"
+short_name = "衡阳八中"
+province = "湖南"
+city = "衡阳"
+
+[[schools]]
+name = "株洲市第二中学"
+short_name = "株洲二中"
+province = "湖南"
+city = "株洲"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "东北师范大学附属中学"
+short_name = "东北师大附中"
+province = "吉林"
+city = "长春"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "吉林省实验中学"
+short_name = "吉林省实验"
+province = "吉林"
+city = "长春"
+
+# 同校异写：库里已有「长春市第十一高中」，导入时跳过
+[[schools]]
+name = "长春市第十一中学"
+short_name = "长春十一中"
+province = "吉林"
+city = "长春"
+
+[[schools]]
+name = "南京师范大学附属中学"
+short_name = "南师附中"
+province = "江苏"
+city = "南京"
+
+[[schools]]
+name = "江苏省海门中学"
+short_name = "海门中学"
+province = "江苏"
+city = "南通"
+
+[[schools]]
+name = "天一中学"
+short_name = "天一中学"
+province = "江苏"
+city = "无锡"
+
+[[schools]]
+name = "淮阴中学"
+short_name = "淮阴中学"
+province = "江苏"
+city = "淮安"
+
+[[schools]]
+name = "江西师范大学附属中学"
+short_name = "江西师大附中"
+province = "江西"
+city = "南昌"
+
+[[schools]]
+name = "九江市第一中学"
+short_name = "九江一中"
+province = "江西"
+city = "九江"
+
+[[schools]]
+name = "新余市第一中学"
+short_name = "新余一中"
+province = "江西"
+city = "新余"
+
+[[schools]]
+name = "南昌县莲塘第一中学"
+short_name = "莲塘一中"
+province = "江西"
+city = "南昌"
+
+# 同校异写：库里已有「东北育才学校」，导入时跳过
+[[schools]]
+name = "东北育才中学"
+short_name = "东北育才"
+province = "辽宁"
+city = "沈阳"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "大连市第二十四中学"
+short_name = "大连二十四中"
+province = "辽宁"
+city = "大连"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "阜新市实验中学"
+short_name = "阜新实验"
+province = "辽宁"
+city = "阜新"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "呼和浩特市第二中学"
+short_name = "呼和浩特二中"
+province = "内蒙古"
+city = "呼和浩特"
+
+# 重名：库里已有同全称的学校，导入时跳过
+[[schools]]
+name = "内蒙古北方重工业集团有限公司第三中学"
+short_name = "北重三中"
+province = "内蒙古"
+city = "包头"
+
+[[schools]]
+name = "银川一中"
+short_name = "银川一中"
+province = "宁夏"
+city = "银川"
+
+[[schools]]
+name = "宁夏六盘山高级中学"
+short_name = "六盘山高中"
+province = "宁夏"
+city = "固原"
+
+[[schools]]
+name = "湟川中学"
+short_name = "湟川中学"
+province = "青海"
+city = "西宁"
+
+[[schools]]
+name = "山东省实验中学"
+short_name = "山东省实验"
+province = "山东"
+city = "济南"
+
+[[schools]]
+name = "山东师范大学附属中学"
+short_name = "山师附中"
+province = "山东"
+city = "济南"
+
+[[schools]]
+name = "青岛市第二中学"
+short_name = "青岛二中"
+province = "山东"
+city = "青岛"
+
+[[schools]]
+name = "滕州市第一中学"
+short_name = "滕州一中"
+province = "山东"
+city = "枣庄"
+
+[[schools]]
+name = "山西省实验中学"
+short_name = "山西省实验"
+province = "山西"
+city = "太原"
+
+[[schools]]
+name = "太原市第五中学"
+short_name = "太原五中"
+province = "山西"
+city = "太原"
+
+[[schools]]
+name = "忻州市第一中学校"
+short_name = "忻州一中"
+province = "山西"
+city = "忻州"
+
+[[schools]]
+name = "晋城市第一中学校"
+short_name = "晋城一中"
+province = "山西"
+city = "晋城"
+
+[[schools]]
+name = "西北工业大学附属中学"
+short_name = "西工大附中"
+province = "陕西"
+city = "西安"
+
+[[schools]]
+name = "西安市铁一中学"
+short_name = "西安铁一中"
+province = "陕西"
+city = "西安"
+
+[[schools]]
+name = "西安中学"
+short_name = "西安中学"
+province = "陕西"
+city = "西安"
+
+[[schools]]
+name = "西安高新第一中学"
+short_name = "西安高新一中"
+province = "陕西"
+city = "西安"
+
+[[schools]]
+name = "华东师范大学第二附属中学"
+short_name = "华二"
+province = "上海"
+city = "上海"
+
+[[schools]]
+name = "上海中学"
+short_name = "上海中学"
+province = "上海"
+city = "上海"
+
+[[schools]]
+name = "上海交通大学附属中学"
+short_name = "上海交大附中"
+province = "上海"
+city = "上海"
+
+[[schools]]
+name = "复旦大学附属中学"
+short_name = "复旦附中"
+province = "上海"
+city = "上海"
+
+[[schools]]
+name = "成都市第七中学"
+short_name = "成都七中"
+province = "四川"
+city = "成都"
+
+[[schools]]
+name = "石室中学"
+short_name = "石室中学"
+province = "四川"
+city = "成都"
+
+[[schools]]
+name = "南充高级中学"
+short_name = "南充高中"
+province = "四川"
+city = "南充"
+
+[[schools]]
+name = "四川省阆中中学校"
+short_name = "阆中中学"
+province = "四川"
+city = "南充"
+
+[[schools]]
+name = "南开中学"
+short_name = "南开中学"
+province = "天津"
+city = "天津"
+
+[[schools]]
+name = "耀华中学"
+short_name = "耀华中学"
+province = "天津"
+city = "天津"
+
+[[schools]]
+name = "新华中学"
+short_name = "新华中学"
+province = "天津"
+city = "天津"
+
+[[schools]]
+name = "拉萨中学"
+short_name = "拉萨中学"
+province = "西藏"
+city = "拉萨"
+
+[[schools]]
+name = "乌鲁木齐市第一中学"
+short_name = "乌鲁木齐一中"
+province = "新疆"
+city = "乌鲁木齐"
+
+[[schools]]
+name = "昆明市第一中学"
+short_name = "昆明一中"
+province = "云南"
+city = "昆明"
+
+[[schools]]
+name = "云南师范大学附属中学"
+short_name = "云南师大附中"
+province = "云南"
+city = "昆明"
+
+[[schools]]
+name = "杭州市第二中学"
+short_name = "杭州二中"
+province = "浙江"
+city = "杭州"
+
+[[schools]]
+name = "宁波效实中学"
+short_name = "宁波效实"
+province = "浙江"
+city = "宁波"
+
+[[schools]]
+name = "浙江省镇海中学"
+short_name = "镇海中学"
+province = "浙江"
+city = "宁波"
+
+[[schools]]
+name = "学军中学"
+short_name = "学军中学"
+province = "浙江"
+city = "杭州"

@@ -54,9 +54,14 @@ async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
     documents, notes = build_documents(markdown)
     if not documents:
         return _fail(name, ledger, route, "MinerU 回来的 Markdown 里没拆出题目")
+    def report_pdf_crash(crash: Any) -> None:
+        ledger_failure(ledger, file=name, page_no=crash.page_no, step="pdf_crash",
+                       reason=crash.note(), detail=crash.detail(),
+                       severity="warn", code="pdf_crash")
+
     try:
         page_images, doc_pages, page_notes = page_render.build_pages(
-            name, "docx", data, markdown, documents)
+            name, "docx", data, markdown, documents, on_crash=report_pdf_crash)
     except Exception as error:  # noqa: BLE001 - 页图失败只影响左栏，不耽误落题
         page_images, doc_pages, page_notes = [], [], []
         ledger_failure(ledger, file=name, page_no=1, step="渲染页图",
