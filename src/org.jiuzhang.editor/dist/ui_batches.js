@@ -55,6 +55,33 @@
     var toast = deps.toast;
     var validateForSave = deps.validateForSave;
 
+    // ---------- 批次卡片的一行式工具条（2026-12-07 用户拍板） ----------
+    // 三颗动作按钮只留图标，文字进 title / aria-label；图标是手写路径的内联 SVG。
+    // W3C 的 SVG 命名空间标识符不是网络地址（浏览器不会去取），拼出来免得被当成外链。
+    var ICON_NS = "http" + "://www.w3.org/2000/svg";
+    var ICON_PATHS = {
+      // 删除重复：两份重叠方框＋斜杠；删除批次：垃圾桶；重新识别：循环箭头。
+      dedupe: "M8 8V5.5A1.5 1.5 0 0 1 9.5 4h9A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H16"
+        + "M4 9.5A1.5 1.5 0 0 1 5.5 8h9A1.5 1.5 0 0 1 16 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 18.5z"
+        + "M4 20 20 4",
+      trash: "M4 7h16M9.5 4.5h5V7h-5z"
+        + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
+      return: "M3 12a9 9 0 0 1 15.3-6.4L21 8M21 3v5h-5"
+    };
+    // 排序与「只看未完成」交宿主草稿代持（draft.save / draft.load）；插件不碰本地存储、不出网。
+    var BATCH_VIEW_DRAFT_KEY = "editor:v2:batch_view";
+    var SORT_DEFAULT_DIR = { time: "desc", name: "asc" };
+    var SORT_LABELS = { time: "时间", name: "名称" };
+    var batchView = { key: "time", dir: "desc", filter: "all" };
+    var sortButtons = {};
+    // 中文卷名按拼音序（ICU 的 zh-Hans-CN 规则）；不自己造比较函数。
+    var zhCollator = null;
+    try {
+      zhCollator = new window.Intl.Collator("zh-Hans-CN", { numeric: true, sensitivity: "base" });
+    } catch (error) {
+      zhCollator = null;
+    }
+
   // ---------- 载入真题（三端分离入口：题库点「去编辑」/ AI 命令） ----------
   function loadForEdit(questionId, from) {
     var id = String(questionId || "");
@@ -178,8 +205,14 @@
       text = "初查结果未出，存入前仍会强校验";
       loading = true;
     }
-    var note = el("span", "ed-batch-dedupe", text);
+    // 卡片只有一行：徽标压成「疑重 3」/「初查未完成」，完整那句搬进 title 与读屏标签。
+    var shortText = status === "done"
+      ? "疑重 " + (Number(info.redundant) || 0)
+      : (status === "failed" ? "初查未完成" : "初查中…");
+    var note = el("span", "ed-batch-dedupe", shortText);
     note.setAttribute("data-dedupe-status", status);
+    note.title = text;
+    note.setAttribute("aria-label", text);
     if (loading) note.setAttribute("aria-busy", "true");
     row.appendChild(note);
   }
@@ -202,30 +235,194 @@
 
   function renderBatchAutofill(card, row) {
     if (!autofillPending(card)) return;
-    var text = fillSweepCount >= FILL_SWEEP_LIMIT
+    var full = fillSweepCount >= FILL_SWEEP_LIMIT
       ? "元数据补全超时，请手动填写"
       : "元数据补全中…";
-    var note = el("span", "ed-batch-fill", text);
+    var note = el("span", "ed-batch-fill",
+      fillSweepCount >= FILL_SWEEP_LIMIT ? "补全超时" : "补全中…");
     note.setAttribute("data-autofill-status", "degraded");
     note.setAttribute("role", "status");
-    note.title = "字典刚就绪：学校 / 地区 / 考试层级正在后台补全，完成后这一行会自动更新";
+    note.title = "字典刚就绪：学校 / 地区 / 考试层级正在后台补全，完成后这一行会自动更新（" + full + "）";
+    note.setAttribute("aria-label", full);
     row.appendChild(note);
   }
 
+  // ---------- 一行式批次卡：内联图标、排序、只看未完成 ----------
+
+  /** 内联 SVG 图标（24 网格，描边吃 currentColor；不引外部图标库、不出网）。 */
+  function batchIcon(kind) {
+    var svg = document.createElementNS(ICON_NS, "svg");
+    svg.setAttribute("class", "ed-batch-icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    var path = document.createElementNS(ICON_NS, "path");
+    path.setAttribute("d", ICON_PATHS[kind] || "");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  /** 删除 / 重新识别由兄弟模块渲染：文字换图标，文字搬进 title 与 aria-label；
+   *  等待期它们会改 textContent，MutationObserver 把图标补回，等待文案留在 title。 */
+  function iconizeBatchButton(button, kind) {
+    if (!button) return;
+    var label = String(button.textContent || "").trim();
+    if (label && !button.title) button.title = label;
+    if (label && !button.getAttribute("aria-label")) button.setAttribute("aria-label", label);
+    button.setAttribute("data-icon", kind);
+    function paint() {
+      if (button.getAttribute("data-icon") !== kind) return;
+      var busy = String(button.textContent || "").trim();
+      if (busy && busy !== label) button.title = busy;
+      if (button.querySelector("svg.ed-batch-icon")) return;
+      while (button.firstChild) button.removeChild(button.firstChild);
+      button.appendChild(batchIcon(kind));
+    }
+    paint();
+    if (typeof window.MutationObserver !== "function") return;
+    var observer = new window.MutationObserver(function () {
+      observer.disconnect(); paint();
+      observer.observe(button, { childList: true, characterData: true, subtree: true });
+    });
+    observer.observe(button, { childList: true, characterData: true, subtree: true });
+  }
+
+  /** 卷名：原文件名优先，老批次才退到批次标签。 */
+  function batchNameOf(card) {
+    return String(card.source_name || card.label || ("批次 #" + card.batch_id));
+  }
+
+  /** 审核完成＝待审归零且不是纯图卷待框选（与卡片变灰同一判据）。 */
+  function batchDone(card) {
+    return (Number(card.pending_count) || 0) === 0 && !card.page_only;
+  }
+
+  /** 名称列：中文按拼音序（zh-Hans-CN），数字按数值；不自己造比较函数。 */
+  function compareBatchName(left, right) {
+    var a = batchNameOf(left), b = batchNameOf(right);
+    return zhCollator ? zhCollator.compare(a, b) : a.localeCompare(b, "zh-Hans-CN");
+  }
+
+  function compareBatchCards(left, right) {
+    var order = batchView.key === "name"
+      ? compareBatchName(left, right)
+      : String(left.created_at || "").localeCompare(String(right.created_at || ""));
+    if (batchView.dir === "desc") order = -order;
+    if (order) return order;
+    // 同名 / 同一秒的两批固定「新的在前」，两次绘制不会互换位置。
+    var newest = String(right.created_at || "").localeCompare(String(left.created_at || ""));
+    if (newest) return newest;
+    return -String(left.batch_id || "").localeCompare(String(right.batch_id || ""));
+  }
+
+  function saveBatchView() {
+    hostCall("draft.save", { key: BATCH_VIEW_DRAFT_KEY,
+      value: { key: batchView.key, dir: batchView.dir, filter: batchView.filter } })
+      .catch(function () { /* 草稿代持失败只影响下次开机，不拦当场排序 */ });
+  }
+
+  /** 时间 / 名称：点同一颗翻转升降序，换一颗按该列默认方向重排。 */
+  function chooseBatchSort(key) {
+    if (!Object.prototype.hasOwnProperty.call(SORT_DEFAULT_DIR, key)) return;
+    if (batchView.key === key) batchView.dir = batchView.dir === "asc" ? "desc" : "asc";
+    else { batchView.key = key; batchView.dir = SORT_DEFAULT_DIR[key]; }
+    paintBatchView();
+    renderBatchList();
+    saveBatchView();
+  }
+
+  /** 第三颗：整批已审完的藏起来，只留还没审完的（不渲染，不是挪到末尾）。 */
+  function toggleOnlyPending() {
+    batchView.filter = batchView.filter === "pending" ? "all" : "pending";
+    paintBatchView();
+    renderBatchList();
+    saveBatchView();
+  }
+
+  function paintBatchView() {
+    Object.keys(SORT_LABELS).forEach(function (key) {
+      var button = sortButtons[key];
+      if (!button) return;
+      var active = batchView.key === key;
+      var tail = active ? "（当前" + (batchView.dir === "asc" ? "升序" : "降序") + "，再点反向）" : "";
+      button.textContent = SORT_LABELS[key]
+        + (active ? (batchView.dir === "asc" ? " ▲" : " ▼") : "");
+      button.className = "ed-batch-sort" + (active ? " is-active" : "");
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+      button.setAttribute("data-sort-dir", active ? batchView.dir : "");
+      button.title = "按" + SORT_LABELS[key] + "排序" + tail;
+      button.setAttribute("aria-label", button.title);
+    });
+    var only = sortButtons.filter;
+    if (!only) return;
+    var on = batchView.filter === "pending";
+    only.className = "ed-batch-sort ed-batch-only-pending" + (on ? " is-active" : "");
+    only.textContent = "只看未完成" + (on ? " ✓" : "");
+    only.setAttribute("aria-pressed", on ? "true" : "false");
+    only.title = on ? "当前只看未审完的批次；再点恢复全部" : "隐藏已审完的批次，只看未审完";
+    only.setAttribute("aria-label", only.title);
+  }
+
+  /** 标题行右端的三颗轻量钮（时间 / 名称 / 只看未完成），与模型配置同一行。 */
+  function installBatchView() {
+    var head = batchesEl && batchesEl.querySelector(".ed-batches-head");
+    if (!head) return;
+    var group = el("div", "ed-batch-sort-group");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "批次排序与筛选");
+    Object.keys(SORT_LABELS).forEach(function (key) {
+      var button = el("button", "ed-batch-sort");
+      button.type = "button";
+      button.setAttribute("data-sort", key);
+      button.addEventListener("click", function () { chooseBatchSort(key); });
+      sortButtons[key] = button;
+      group.appendChild(button);
+    });
+    var only = el("button", "ed-batch-sort ed-batch-only-pending");
+    only.type = "button";
+    only.setAttribute("data-filter", "pending");
+    only.addEventListener("click", toggleOnlyPending);
+    sortButtons.filter = only;
+    group.appendChild(only);
+    head.appendChild(group);
+    paintBatchView();
+  }
+
+  /** 标题下那行操作说明整行撤除（2026-12-07）：把高度留给卡片。 */
+  function removeBatchHint() {
+    var hint = document.getElementById("edBatchesHint");
+    if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
+  }
+
+  /** 只认两种排序键 / 两种方向 / 两种筛选；草稿写坏就回默认。 */
+  function sanitizeBatchView(raw) {
+    var source = (raw && typeof raw === "object") ? raw : {};
+    var key = (source.key === "time" || source.key === "name") ? source.key : "time";
+    var dir = (source.dir === "asc" || source.dir === "desc") ? source.dir : SORT_DEFAULT_DIR[key];
+    return { key: key, dir: dir, filter: source.filter === "pending" ? "pending" : "all" };
+  }
+
   /**
-   * 首屏：批次列表。一张卡片先说「这是哪份卷子」（原始文件名），
-   * 再给时间和批次号，右边是待审题数。审完的整行变灰沉底、点不动。
+   * 首屏：批次列表。一张卡片只用一行：左边卷名＋小字（时间 / 批次号 / 待审 N/M），
+   * 右边三颗图标按钮（剔除重复 / 删除批次 / 重新识别）＋状态徽标。审完的整行变灰、点不动。
+   *
+   * 排序与「只看未完成」都在内存里做（批次数最多几十条，一次 batch_list 就全拿到了），
+   * 选择由宿主草稿代持，下次开机照旧。被筛掉的卡片不渲染，不是挪到列表末尾。
    */
   function renderBatchList() {
     if (!batchListEl) return;
     batchListEl.textContent = "";
-    var cards = state.batches.slice();
-    cards.sort(function (left, right) {
-      var leftDone = Number(left.pending_count) === 0 && !left.page_only ? 1 : 0;
-      var rightDone = Number(right.pending_count) === 0 && !right.page_only ? 1 : 0;
-      if (leftDone !== rightDone) return leftDone - rightDone;
-      return String(right.created_at || "").localeCompare(String(left.created_at || ""));
+    var all = state.batches.slice();
+    var cards = all.filter(function (card) {
+      return batchView.filter !== "pending" || !batchDone(card);
     });
+    cards.sort(compareBatchCards);
     cards.forEach(function (card) {
       var pending = Number(card.pending_count) || 0;
       var total = Number(card.total) || 0;
@@ -246,19 +443,17 @@
         open.setAttribute("aria-label", "批次 " + card.batch_id + "，" + ledgerText(ledger) + "，点开审核");
         open.addEventListener("click", function () { openBatch(card.batch_id); });
       }
-      // 第一行是卷子自己的名字；没有原文件名（老批次 / 手工录入）才退到批次名。
-      var title = String(card.source_name || card.label || ("批次 #" + card.batch_id));
+      // 卷名正常字重；时间 / 批次号 / 待审 N/M 都缩成同一行小灰字。
       var main = el("span", "ed-batch-main");
-      main.appendChild(el("span", "ed-batch-name", title));
+      main.appendChild(el("span", "ed-batch-name", batchNameOf(card)));
       main.appendChild(el("span", "ed-batch-meta",
         shortBatchStamp(card.created_at) + " | 批次 #" + card.batch_id));
-      // 抽进池、已保存、已裁删的账只在真发生时补一行；等式任何时刻都成立。
+      // 抽进池、已保存、已裁删的账只在真发生时补一小段；等式任何时刻都成立。
       var extra = [];
       if (ledger.pooled) extra.push("池内 " + ledger.pooled);
       if (ledger.stored) extra.push("已保存 " + ledger.stored);
       if (ledger.gone) extra.push("已裁删 " + ledger.gone);
       if (extra.length) main.appendChild(el("span", "ed-batch-extra", extra.join(" · ")));
-      open.appendChild(main);
       var right = el("span", "ed-batch-right");
       if (pageOnly) {
         // 纯图片卷：还没有题，右侧说的是「原卷几页、等你框选」，不是 0/0。
@@ -273,35 +468,49 @@
         right.appendChild(el("span", "ed-batch-num ed-batch-total", String(total)));
         if (done && !ledger.pooled) right.appendChild(el("span", "ed-batch-check", "✅"));
       }
-      open.appendChild(right);
+      // 待审 N/M 跟时间和批次号同住左半边，老师最关心的数字不必再横跨整行去找。
+      main.appendChild(right);
+      open.appendChild(main);
       row.appendChild(open);
       if (!done && pending >= 1) {
         renderBatchDedupe(card, row);
-        var purge = el("button", "ed-batch-purge", "剔除重复");
+        var purge = el("button", "ed-batch-purge");
         purge.type = "button";
+        purge.title = "剔除重复：批内重复默认勾选，主库重复另列";
         purge.setAttribute("aria-label", "批次 " + card.batch_id + " 一键剔除重复题");
+        purge.setAttribute("data-icon", "dedupe");
+        purge.appendChild(batchIcon("dedupe"));
         purge.addEventListener("click", function () { openPurge(card); });
         row.appendChild(purge);
       }
-      // 删除整批：独立渲染，下架与否只动这一行。
+      // 删除整批 / 重新识别：兄弟模块各自渲染，这里只把文字换成内联图标。
       renderDeleteBatchButton(card, row);
       // 失败徽标与清单：独立渲染，下架与否只动这一行。
       renderBatchFailure(card, row);
-      // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一行状态。
+      // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一个小徽标。
       renderBatchAutofill(card, row);
-      // 行改成了 div（多一颗按钮后按钮不能再套按钮），整行的内边距与缝隙就没人接了：
+      iconizeBatchButton(row.querySelector(".btn-delete-batch"), "trash");
+      iconizeBatchButton(row.querySelector(".btn-return-batch"), "return");
+      // 行改成了 div（多颗按钮后按钮不能再套按钮），整行的内边距与缝隙就没人接了：
       // hover 还亮着、点下去却不动，老师只当卡了。这里补一层行级点击，
-      // 两颗按钮已经各自绑好动作，只收它们没吃到的那部分。
+      // 按钮与徽标已经各自绑好动作，只收它们没吃到的那部分。
       row.addEventListener("click", function (event) {
         if (done) return;
         var hit = event.target && event.target.closest
-          ? event.target.closest(".ed-batch-open, .ed-batch-purge, .btn-delete-batch") : null;
+          ? event.target.closest(".ed-batch-open, .ed-batch-purge, .btn-delete-batch,"
+            + " .btn-return-batch, .ed-batch-failbadge") : null;
         if (hit) return;
         openBatch(card.batch_id);
       });
       batchListEl.appendChild(row);
     });
-    if (batchesEmptyEl) batchesEmptyEl.hidden = cards.length > 0;
+    if (batchesEmptyEl) {
+      batchesEmptyEl.hidden = cards.length > 0;
+      batchesEmptyEl.textContent = cards.length === 0 && all.length
+        ? "没有未审完的批次——点上方「只看未完成」恢复全部。"
+        : "中转站里还没有批次。";
+    }
+    paintBatchView();
   }
 
   // ---------- 一键剔除本批次重复题（军令 #31 · 3.5） ----------
@@ -821,6 +1030,16 @@
     }
     refreshBatches();
   }
+
+  // 开机：先撤掉标题下那行说明，再把三颗排序/筛选钮钉上，最后取回上次的选择。
+  // 草稿晚到也不闪：默认值（时间 ▼ / 全部）本来就是老师最熟的旧顺序。
+  removeBatchHint();
+  installBatchView();
+  hostCall("draft.load", { key: BATCH_VIEW_DRAFT_KEY }).then(function (result) {
+    batchView = sanitizeBatchView(result && result.value);
+    paintBatchView();
+    if (state.batches.length) renderBatchList();
+  }).catch(function () { /* 取不到就按默认视图跑，不挡任何录题动作 */ });
 
     return {
       autoSaveIdle: autoSaveIdle,

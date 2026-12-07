@@ -115,7 +115,7 @@ body {
   display: flex;
   flex-direction: row;
   flex-wrap: wrap;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex: none;
@@ -143,6 +143,46 @@ body {
   gap: 8px;
   margin-left: auto;
   flex: none;
+}
+
+/* 批次排序 / 筛选（Excel 表头口径）：三颗轻量小字钮并排钉在标题行右端。
+   当前生效的那颗高亮并带 ▲ / ▼；其余保持低对比，不抢「待审核批次」的重心。 */
+.ed-batch-sort-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  flex: none;
+}
+
+.ed-batch-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.ed-batch-sort:hover {
+  background: var(--accent-soft);
+  color: var(--ink);
+}
+
+.ed-batch-sort.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 /* 双引擎选择器（整块可下架：删掉这组样式与 index.html 的 .ed-basket-engines 即可）。
@@ -187,30 +227,24 @@ body {
   font-weight: 700;
 }
 
-.ed-batches-hint {
-  margin: 0;
-  font-size: 12px;
-  color: var(--ink-soft);
-}
-
 .ed-batch-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
-/* 一行一个批次：左栏「卷子叫什么」（原文件名），第二行时间与编号，右「待审 n / N」。
-   行是容器，主按钮负责进批次，次按钮负责一键剔除重复（弱化成虚线灰字，不抢重心）。 */
+/* 一行一个批次：左边卷名＋小字（时间 / 批次号 / 待审 N/M），右边三颗图标按钮。
+   行是容器，主按钮负责进批次，其余三颗只管动作；整行含内边距压到 48px 以内。 */
 .ed-batch-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 6px 10px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--card);
   color: var(--ink);
   transition: background 120ms ease, border-color 120ms ease;
@@ -222,20 +256,20 @@ body {
 }
 
 .ed-batch-open {
-  flex: 1 1 auto;
+  order: 1;
+  /* basis 必须是 0：flex 先按基准尺寸排行、再收缩；basis:auto 会让长卷名把徽标和
+     三颗按钮整组挤到第二行，卡片立刻又变成 66px 高。 */
+  flex: 1 1 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
-  min-height: 44px;
   padding: 0;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 13px;
   text-align: left;
   cursor: pointer;
 }
@@ -246,90 +280,112 @@ body {
 
 .ed-batch-open:focus-visible,
 .ed-batch-purge:focus-visible,
-.btn-delete-batch:focus-visible {
+.btn-delete-batch:focus-visible,
+.btn-return-batch:focus-visible,
+.ed-batch-sort:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
 
-/* 删除批次：独立的一颗按钮（.btn-delete-batch）。要整颗下架，给这条加
-   display:none 即可；核心渲染里的调用点也只是一行。 */
-.btn-delete-batch {
+/* 三颗动作按钮只留图标：28×28 的可点区域、默认低对比、悬停才加深（不逐个描边）。
+   文字放在 title / aria-label 里；SVG 是内联图形，不引任何外部图标库。
+   用 .ed-batch-row 前缀压住 panel_batch_return.css / failure_surface.css 后加载的
+   .btn-return-batch 旧规则（44px 高、带描边），三颗才会一样高。 */
+.ed-batch-row .ed-batch-purge,
+.ed-batch-row .btn-delete-batch,
+.ed-batch-row .btn-return-batch {
+  order: 3;
   flex: none;
-  margin-left: auto;
-  /* 与【剔除重复】同排时由那一颗占住自动外边距，两颗才对得紧。 */
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
   border-radius: 6px;
   background: transparent;
   color: var(--ink-soft);
   font: inherit;
-  font-size: 12px;
+  font-size: 0;
+  line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+  opacity: 0.66;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
 }
 
-.btn-delete-batch:hover {
-  border-color: var(--danger);
-  background: rgba(176, 54, 54, 0.08);
-  color: var(--danger);
-}
-
-.btn-delete-batch:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
-/* 两颗同排时只留【剔除重复】的自动外边距，免得平分空隙把两颗拉开。 */
-.ed-batch-purge + .btn-delete-batch {
-  margin-left: 0;
-}
-
-.ed-batch-purge {
-  flex: none;
-  margin-left: auto;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-soft);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-  cursor: pointer;
-  opacity: 0.8;
-}
-
-.ed-batch-purge:hover {
-  border-color: var(--danger);
-  color: var(--danger);
+.ed-batch-row .ed-batch-purge:hover,
+.ed-batch-row .btn-delete-batch:hover,
+.ed-batch-row .btn-return-batch:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
   opacity: 1;
 }
 
-/* 左栏三段：卷名最大最黑，时间/编号退成小灰字，池内/已保存只在真发生时补一行。 */
+/* 两个「删」字辈悬停转红：它们的语义就是危险操作。 */
+.ed-batch-row .ed-batch-purge:hover,
+.ed-batch-row .btn-delete-batch:hover {
+  background: var(--danger-soft, #fdecec);
+  color: var(--danger);
+}
+
+.ed-batch-row .btn-delete-batch:disabled,
+.ed-batch-row .btn-return-batch:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* 兄弟模块等待期会把文字写回按钮（删除中… / 打回中…）：给个能容下文字的最小宽度，
+   图标由 ui_batches.js 的 MutationObserver 补回；真到这一步也不会把 28px 的格子撑爆。 */
+.ed-batch-row .btn-delete-batch:not([data-icon]),
+.ed-batch-row .btn-return-batch:not([data-icon]) {
+  width: auto;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.ed-batch-icon {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  pointer-events: none;
+}
+
+/* 左半边一行：卷名正常字重，时间 / 批次号 / 待审 N/M 都是 12px 灰字。
+   名字先吃宽度、超长打省略号；小字排在同一基线上，卡片因此只有一行。 */
 .ed-batch-main {
   flex: 1 1 auto;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .ed-batch-name {
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.35;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 20px;
+  color: var(--ink);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-.ed-batch-meta {
-  font-size: 11.5px;
-  line-height: 1.4;
+.ed-batch-meta,
+.ed-batch-extra {
+  /* 时间 / 批次号是固定信息：不让它跟着卷名一起被压缩，卷名先打省略号。 */
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 62%;
+  font-size: 12px;
+  line-height: 16px;
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
   overflow: hidden;
@@ -338,13 +394,7 @@ body {
 }
 
 .ed-batch-extra {
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--ink-soft);
   opacity: 0.85;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .ed-batch-left {
@@ -360,7 +410,9 @@ body {
   display: flex;
   align-items: baseline;
   gap: 2px;
-  font-size: 13px;
+  margin-left: 2px;
+  font-size: 12px;
+  line-height: 16px;
   white-space: nowrap;
 }
 
@@ -704,17 +756,36 @@ body {
   color: var(--danger, #d33);
 }
 
-/* 3.1a 导入批次后台初查：批次卡片上的一行文字状态（带文字，不只靠颜色）。 */
+/* 3.1a 后台初查 / 预填降级 / 识别失败：一行式卡片上只留短徽标
+   （「疑重 3」「初查未完成」「补全中…」「⚠ 1 份未自动切出」）。
+   完整说明在 title 与 aria-label 里，悬停与读屏都读得到——状态不只看颜色。 */
+.ed-batch-row > .ed-batch-dedupe,
+.ed-batch-row > .ed-batch-fill,
+.ed-batch-row > .ed-batch-failbadge {
+  order: 2;
+  flex: none;
+  max-width: 34%;
+  min-height: 20px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 失败清单展开时另起一行（100% 宽）：卡片只在老师点开诊断时才变高。 */
+.ed-batch-row > .ed-fail-list {
+  order: 4;
+}
+
+/* 初查：有疑似重复才出现，红字短徽标。 */
 .ed-batch-dedupe {
-  flex: 0 1 auto;
-  padding: 4px 10px;
-  border: 1px solid var(--danger, #d33);
-  border-radius: 8px;
+  border-color: var(--danger, #d33);
   background: var(--danger-soft, #fdecec);
   color: var(--danger, #9b3b2d);
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
 }
 
 .ed-batch-dedupe[data-dedupe-status="pending"] {
@@ -723,17 +794,21 @@ body {
   color: #6b6459;
 }
 
-/* 预填降级：学校 / 地区 / 考试层级还在后台补全（文字 + 圆点，不只靠颜色）。 */
+/* 预填降级：暖黄短徽标。 */
 .ed-batch-fill {
-  flex: 0 1 auto;
-  padding: 4px 10px;
-  border: 1px dashed #b07d2b;
-  border-radius: 8px;
+  border-color: rgba(176, 125, 43, 0.45);
   background: #fdf6e7;
   color: #8a5a12;
-  font-size: 13px;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
+}
+
+/* 失败徽标沿用 failure_surface.css 的琥珀色，只把高度与内边距压到一行里。
+   那支 CSS 后加载，这里用 .ed-batch-row 前缀提高特异度，不复制它的配色。 */
+.ed-batch-row > .ed-batch-failbadge {
+  gap: 4px;
+  border-color: rgba(178, 122, 48, 0.35);
+  background: rgba(178, 122, 48, 0.10);
+  color: #8a5a1e;
+  font-weight: 600;
 }
 
 .ed-basket-foot {
