@@ -65,4 +65,7 @@ def clean(text: Any) -> str:
         return ""
     if not text:
         return text
+    # 结构归一（分段函数 cases、数集粗体 mathbf）与底座同一口径；
+    # 这里是纯函数，不读写字典库，回填链仍然只读。
+    text = latex_norm.normalize_notation(text)
     return latex_style_dict.clean_for_write(text, aliases())["text"]
