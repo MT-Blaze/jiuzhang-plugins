@@ -6,7 +6,9 @@
 3. 名称是原行政区划名，不裁剪后缀、不改写民族名；
 4. 父级挂载：先按代码前四位找地级，直辖市下辖区 / 省直管县 / 兵团市退回省级；
 5. 台湾 / 香港 / 澳门不进 level=3（国标只有省级占位码）；
-6. 落库后 dim_regions 的层级分布与 foreign_key_check 都对得上。
+6. 落库后 dim_regions 的层级分布与 foreign_key_check 都对得上；学校的 region_id 只查
+   「指向的行真实存在」，不限制层级（旧契约「学校只能挂省 / 地」已于 2026-12-07 用户
+   裁决取消，理由见 test_school_region_ids_resolve_to_existing_regions 的 docstring）。
 
 运行：.venv/Scripts/python.exe -m unittest tests.test_regions_county -v
 """
@@ -26,7 +28,6 @@ from backend.bank_engine.seeds.region_seed import (
     COUNTY_ROWS,
     REGION_ROWS,
 )
-from backend.bank_engine.seeds.school_seed import SCHOOL_ROWS
 
 from tests._bootstrap import SCHEMA  # noqa: E402
 
@@ -179,29 +180,58 @@ class CountySeedInDatabaseTest(unittest.TestCase):
         finally:
             conn.close()
 
-    def test_school_region_ids_still_point_at_city_rows(self) -> None:
+    def test_school_region_ids_resolve_to_existing_regions(self) -> None:
+        """学校挂哪一级区划都行：只查「指向的行真实存在」，未定地区留计数。
+
+        旧契约「出厂学校只能挂省（level1）或地级市（level2）」已于 **2026-12-07 用户裁决
+        直接取消**：v22 引入县区（level3，2844 行）之后，学校落在县级是合法事实——嘉积中学
+        就挂琼海（code 469002 / level3）。上一轮把这条断言收窄成「只管基线 347 行」是绕开
+        而不是解决，本次连收窄版一起删除，换成下面两条真实判据：
+
+        ① 外键完整性：非空 region_id 必须能在 dim_regions 里查到，缺一行就判红并给出明细；
+        ② 未定地区允许存在：region_id IS NULL 的学校不判红（老师的库里可以有还没认领地区的
+           学校），但数量必须显式打印留痕，且「已定地区 + 未定地区 = 学校总数」不许对不上。
+
+        别把这里当成漏测：层级不设限是 2026-12-07 裁决的有意为之，不是没人管。
+        """
         conn = sqlite3.connect(self.db_path)
         try:
-            self.assertEqual(
+            total = int(conn.execute("SELECT COUNT(*) FROM dim_schools").fetchone()[0])
+            orphans = conn.execute(
+                "SELECT s.id, s.name, s.region_id FROM dim_schools s "
+                "WHERE s.region_id IS NOT NULL AND NOT EXISTS ("
+                "SELECT 1 FROM dim_regions r WHERE r.id = s.region_id) "
+                "ORDER BY s.id LIMIT 5"
+            ).fetchall()
+            unknown = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM dim_schools WHERE region_id IS NULL"
-                ).fetchone()[0],
-                0,
+                ).fetchone()[0]
             )
-            # v22 的底线是「别把老学校吸进县区」。2026-12-07 百强批并入后，新学校
-            # 若只有县级市可挂（海南琼海没有地级行），按现有 match_region_id 口径
-            # 就该落县级；这条底线只管基线 347 行。
-            self.assertEqual(
+            by_level = dict(
                 conn.execute(
-                    "SELECT COUNT(*) FROM dim_schools WHERE region_id >= 371 "
-                    "AND id <= ?",
-                    (len(SCHOOL_ROWS),),
-                ).fetchone()[0],
-                0,
-                "基线学校只挂省 / 地，不该被县级行吸走",
+                    "SELECT r.level, COUNT(*) FROM dim_schools s "
+                    "JOIN dim_regions r ON r.id = s.region_id GROUP BY r.level"
+                ).fetchall()
             )
         finally:
             conn.close()
+        self.assertEqual(
+            orphans, [], "学校的 region_id 必须指向 dim_regions 里真实存在的行"
+        )
+        self.assertEqual(
+            total, int(self.report.counts["dim_schools"]), "建库回执的学校数必须与落库一致"
+        )
+        self.assertEqual(
+            sum(by_level.values()) + unknown,
+            total,
+            "已定地区 + 未定地区 = 学校总数，计数不许悄悄丢",
+        )
+        # 层级分布只留痕、不设限：level 0 / 1 / 2 / 3 任意一级都合法，县级也在内。
+        print(
+            f"\n[学校地区] 共 {total} 所；未定地区(region_id IS NULL)={unknown}；"
+            f"按区划层级分布={dict(sorted(by_level.items()))}"
+        )
 
 
 if __name__ == "__main__":
