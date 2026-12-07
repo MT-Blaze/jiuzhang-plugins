@@ -172,10 +172,16 @@ def find_duplicate(provider_id: str, document: dict[str, Any],
 HIGH_SIMILARITY = bank_dedupe.SKELETON_LEVELS["very_similar"]
 # 一次最多逐字比多少行：老师的库上万行时，宁可报「扫到上限」也不许把请求拖死。
 MAX_COMPARE = 4000
-# 跨批候选的规模上限：本批 + 别批未审行合计不超过这个数才逐对算骨架相似度；
-# 超过就只比指纹（等号），O(n²) 的代价到此为止。368 行（2026-12-07 本机真实
-# 中转站的全部未审行）仍走全量档，实测见交付证据；再涨到 400 行以上就切省电档。
+# 跨批候选的规模上限。只看行数并不足以挡住 O(n²)：21 行对 347 行的成对比较就有
+# 7000 多对，而 184×184 也是 33856 对。所以两道闸一起上：
+#   ① 行数：本批 + 别批合计超过 PEER_FULL_COMPARE_LIMIT（400）就只比等号；
+#   ② 成对预算：own × peers 超过 PEER_FULL_COMPARE_PAIRS（800）也切省电档。
+# 省电档仍比「指纹全等」与「文字键全等」两条等号，只是不算骨架相似度——
+# 实测 2026-12-07 本机真实中转站 368 行（B-025 = 21 行、别批 347 行）：
+# 全量档约 7.3 s、省电档约 0.5 s（见交付证据），而 B-025/B-040 的 3 对同题
+# 文字键全等，省电档照样列得出来（档位「很像」：配图裁切不同，四要素指纹不等）。
 PEER_FULL_COMPARE_LIMIT = 400
+PEER_FULL_COMPARE_PAIRS = 800
 # 一轮初查里跨批逐对比的总次数上限：撞上就如实报 truncated，不许把后台线程钉死。
 MAX_PEER_COMPARE = 20000
 
@@ -303,6 +309,10 @@ def _candidate_entry(row: Any) -> dict[str, Any]:
         "type": str(document.get("type") or ""),
         "surface": bank_dedupe.surface_text(document.get("stem"), document.get("options")),
         "answer": document.get("answer"),
+        # 文字键（题型 + 归一题干 + 归一选项）：跨批比较的**第二条等号快速路**。
+        # 配图裁切不同会导致四要素指纹不等，但文字键全等仍值得报「很像」。
+        "text_key": _text_key(document.get("type"), document.get("stem"),
+                              document.get("options")),
     }
 
 
@@ -350,22 +360,29 @@ def peer_pool_candidates(pooled: dict[str, dict[str, Any]],
     这一条只回传 reason=pool 的候选（带 peer_batch_id），连一个 p_ 号都不许塞进
     drop_ids——跨批自动删是明令禁止的，老师只能看见「别批也有一道像它」，自己决定。
 
-    判据仍是同一把尺子：指纹全等直接 certain；否则走 _pair_confidence。
+    判据仍是同一把尺子：指纹全等直接 certain；文字键全等走一次 _pair_confidence
+    （配图裁切不同会让指纹不等，但题面一字不差的这一对必须列得出来）；
+    其余配对只在预算内（行数 × 成对预算两道闸）逐对比骨架相似度。
     own_entries 里已经有批内／主库候选的题**不再覆盖**（除非跨批那一对档位更硬），
     一条题在候选清单里只留最强的一条——与 findings 表一条 item_id 一行的口径一致。
 
-    full_compare 由调用方按本批行数 + 别批行数是否超过 PEER_FULL_COMPARE_LIMIT 决定；
-    超过时只认指纹全等，别把上百行的两两相似度算到天荒地老。
+    full_compare 由两道闸共同决定：本批 + 别批行数超过 PEER_FULL_COMPARE_LIMIT，
+    或 own × peers 超过 PEER_FULL_COMPARE_PAIRS，就切省电档——只比指纹全等与
+    文字键全等两条等号，别把几千对骨架相似度算到天荒地老。
     """
     if not peer_rows:
         return {"candidates": {}, "compared": 0, "truncated": False,
                 "mode": "off", "peer_scanned": 0, "peer_batches": 0}
     peers = sorted((_peer_entry(row) for row in peer_rows),
                    key=lambda item: (item["batch_id"], item["seq"], item["id"]))
-    full_compare = (len(own_entries) + len(peers)) <= PEER_FULL_COMPARE_LIMIT
+    full_compare = (
+        (len(own_entries) + len(peers)) <= PEER_FULL_COMPARE_LIMIT
+        and len(own_entries) * len(peers) <= PEER_FULL_COMPARE_PAIRS)
     by_fingerprint: dict[str, list[dict[str, Any]]] = {}
+    by_text_key: dict[Any, list[dict[str, Any]]] = {}
     for peer in peers:
         by_fingerprint.setdefault(peer["fingerprint"], []).append(peer)
+        by_text_key.setdefault(peer["text_key"], []).append(peer)
     out: dict[str, dict[str, Any]] = {}
     compared = 0
     truncated = False
@@ -386,27 +403,39 @@ def peer_pool_candidates(pooled: dict[str, dict[str, Any]],
                 "percent": 100, "fingerprint": fingerprint, "similarity": 1.0,
                 "signals": [],
             }
-        elif full_compare:
+        else:
             found = None
             best: dict[str, Any] | None = None
-            for peer in peers:
-                if peer["type"] != entry["type"]:
-                    continue
-                if compared >= MAX_PEER_COMPARE:
-                    truncated = True
-                    break
+            same_text = by_text_key.get(entry.get("text_key")) or []
+            if same_text and compared < MAX_PEER_COMPARE:
+                # 文字键全等：无论省电档还是全量档都要报。只调一次置信度，
+                # 这一对骨架必然 100%，贵的逐字比不在这一步。
+                peer = same_text[0]
                 compared += 1
                 verdict = _pair_confidence(
                     entry, peer,
                     answer_state=answers_agree(peer["answer"], entry["answer"]))
-                if not _better(verdict, best, limit):
-                    continue
-                best = {**verdict, "item_id": item_id, "reason": "pool",
-                        "keep_id": "", "existing_id": "",
-                        "peer_batch_id": peer["batch_id"], "fingerprint": ""}
+                if _better(verdict, None, limit):
+                    best = {**verdict, "item_id": item_id, "reason": "pool",
+                            "keep_id": "", "existing_id": "",
+                            "peer_batch_id": peer["batch_id"], "fingerprint": ""}
+            if full_compare:
+                for peer in peers:
+                    if peer["type"] != entry["type"]:
+                        continue
+                    if compared >= MAX_PEER_COMPARE:
+                        truncated = True
+                        break
+                    compared += 1
+                    verdict = _pair_confidence(
+                        entry, peer,
+                        answer_state=answers_agree(peer["answer"], entry["answer"]))
+                    if not _better(verdict, best, limit):
+                        continue
+                    best = {**verdict, "item_id": item_id, "reason": "pool",
+                            "keep_id": "", "existing_id": "",
+                            "peer_batch_id": peer["batch_id"], "fingerprint": ""}
             found = best
-        else:
-            found = None
         if found is None:
             continue
         current = pooled.get(item_id)

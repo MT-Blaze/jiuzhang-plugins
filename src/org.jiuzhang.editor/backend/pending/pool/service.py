@@ -322,6 +322,9 @@ def admit_from_scan(batch_id: str, *, provider_id: Any = None, tier: Any = None,
         }
     limit = bank_dedupe.normalize_tier(tier if tier else state.get("tier"))
     resolved_provider = str(provider_id or state.get("provider_id") or "")
+    # 只收 reason=bank：批内互重走「一键剔除」，v14 的 reason=pool（别批也有同题）
+    # **一条都不许抽**——跨批候选没有主库原题（existing_id 恒为空），也没有「搬走」的
+    # 语义；它只是给老师看的提示。两道闸同时挡：reason 与 existing_id 双条件。
     candidates = [
         item for item in (state.get("candidates") or [])
         if str(item.get("reason") or "") == "bank"

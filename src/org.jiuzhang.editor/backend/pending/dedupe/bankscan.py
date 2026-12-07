@@ -482,10 +482,17 @@ def _snapshot(pool: list[dict[str, Any]], batch_groups: list[dict[str, Any]],
             candidate = bank
         if candidate is not None:
             pooled[item_id] = candidate
-    # 跨批候选只补「还没有批内／主库候选」的题：同一条题在清单里只留最强的一条，
-    # 可执行的那两条（批内剔除 / 主库抽走）优先，跨批仅提示。
+    # 跨批候选与批内／主库候选同场竞争，一条题只留最强的一条：跨批**更硬**才顶掉
+    # 可执行的那两条（批内剔除 / 主库抽走），同档或更弱一律让位。这一步必须按档位比，
+    # 不能「有批内候选就跳过跨批」——同题在别批是「很像」、在本批只是「可能」时，
+    # 老师要看到的恰恰是别批那条。
     for item_id, candidate in (pool_best or {}).items():
-        if item_id in pooled:
+        if item_id in certain:
+            continue
+        current = pooled.get(item_id)
+        if current is not None and (
+                bank_dedupe.level_rank(candidate["level"])
+                >= bank_dedupe.level_rank(str(current.get("level") or ""))):
             continue
         pooled[item_id] = candidate
     ranked = sorted(pooled.values(),

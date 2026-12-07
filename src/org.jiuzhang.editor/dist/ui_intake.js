@@ -32,6 +32,28 @@
     var root = deps.dom.root;
     // 两栏分隔条的拖动 / 比例代持住同目录兄弟模块；模块不在时两栏按 CSS 默认比例走。
     var batchSplit = deps.batchSplit || null;
+    // 文件级查重（v14）的收集筐那一块：拆在 ui_intake_dup.js，守住本文件 1000 行线。
+    // 画与转交都在那边，判据在底座；这里只把同一套依赖交过去。
+    var basketDup = (global.JzoEditorIntakeDup
+        && typeof global.JzoEditorIntakeDup.create === "function")
+      ? global.JzoEditorIntakeDup.create({
+          el: el,
+          dock: dock,
+          dockWarn: dockWarn,
+          errorDetail: errorDetail,
+          fileEntry: fileEntry,
+          ingestEntries: ingestEntries,
+          currentLayoutEngine: currentLayoutEngine,
+          currentRecognizeEngine: currentRecognizeEngine,
+          refreshBatches: refreshBatches,
+          basketRemove: basketRemove,
+          renderBasket: renderBasket,
+          state: state,
+          isBusy: function () { return basketBusy; },
+          setBusy: function (on) { basketBusy = Boolean(on); setBasketBusy(Boolean(on)); },
+          basketClear: basketClear,
+        })
+      : null;
 
   // ---------- 接收区：拖入 / 粘贴 / 截屏 ----------
 
@@ -688,65 +710,6 @@
     return ext.length > 5 ? ext.slice(0, 5) : ext;
   }
 
-  /**
-   * 文件级查重挡下的那几份：留在收集筐里、标上「已导入过（批次 B-0xx）」，
-   * 并给一颗【仍要导入】。其余的（成功建批的）照旧离开收集筐。
-   *
-   * 标记来源只有一个：底座返回的 skipped（name + batch_id），插件不自己猜。
-   */
-  function keepSkippedInBasket(result) {
-    var skipped = Array.isArray(result && result.skipped) ? result.skipped : [];
-    if (!skipped.length) { basketClear(); return 0; }
-    var byName = {};
-    skipped.forEach(function (item) {
-      var name = String((item && item.name) || "");
-      if (name) byName[name] = String((item && item.batch_id) || "");
-    });
-    var kept = [];
-    state.basket.forEach(function (entry) {
-      if (!Object.prototype.hasOwnProperty.call(byName, entry.name)) return;
-      entry.duplicateBatch = byName[entry.name];
-      kept.push(entry);
-    });
-    state.basket = kept;
-    renderBasket();
-    return kept.length;
-  }
-
-  /**
-   * 【仍要导入】：只把这一份重新递一次，并带 meta.force_import。
-   *
-   * 为什么走 meta：插件拿不到宿主写令牌，force 这类顶层字段会被宿主 relay 挡掉；
-   * meta 是宿主原样透传给后端的那一格，force_import 就是写在里面的私有标记，
-   * 后端落批前会把它摘掉，不进公共元数据。
-   */
-  function basketReingest(entry) {
-    if (!entry || !entry.file || basketBusy) return Promise.resolve(null);
-    basketBusy = true;
-    setBasketBusy(true);
-    renderBasket();
-    return fileEntry(entry.file, entry.name).then(function (payload) {
-      if (!payload) throw new Error("读取文件失败");
-      payload.meta = Object.assign({}, payload.meta || {}, { force_import: true });
-      return ingestEntries([payload], currentLayoutEngine(), currentRecognizeEngine());
-    }).then(function (result) {
-      if (result) {
-        basketRemove(entry.id);
-        refreshBatches();
-        dock("已按【仍要导入】重新建批：" + ((result.batch_ids || []).join("、") || "完成") + "。");
-      }
-      return result;
-    }, function (error) {
-      dockWarn("仍要导入失败：" + ((error && error.message) || "未知原因"), errorDetail(error));
-      return null;
-    }).then(function (value) {
-      basketBusy = false;
-      setBasketBusy(false);
-      renderBasket();
-      return value;
-    });
-  }
-
   function renderBasket() {
     if (!basketListEl) return;
     basketListEl.textContent = "";
@@ -780,21 +743,10 @@
       nameEl.title = entry.name;
       item.appendChild(nameEl);
       if (entry.duplicateBatch) {
-        // 文件级查重挡下的那一份：状态不只用颜色传达，文字直接写在筐里。
-        var dup = el("span", "ed-basket-dup",
-          "已导入过（" + entry.duplicateBatch + "）");
-        dup.title = "同一份文件（sha256 相同）已经导入到批次 " + entry.duplicateBatch
-          + "，那一批还有未审题，本次没有重复建批。点【仍要导入】确认要重录。";
-        item.appendChild(dup);
-        var again = el("button", "ed-basket-again", "仍要导入");
-        again.type = "button";
-        again.setAttribute("aria-label", "仍要导入 " + entry.name + "（原批次 " + entry.duplicateBatch + "）");
-        again.addEventListener("click", function (event) {
-          event.preventDefault();
-          event.stopPropagation();
-          basketReingest(entry);
-        });
-        item.appendChild(again);
+        // 文件级查重挡下的那一份：状态不只用颜色传达，文字与按钮都在筐里。
+        if (basketDup) basketDup.appendNodes(item, entry);
+        else item.appendChild(el("span", "ed-basket-dup",
+          "已导入过（" + entry.duplicateBatch + "）"));
       }
       var remove = el("button", "ed-basket-x", "×");
       remove.type = "button";
@@ -864,7 +816,7 @@
         }).then(function (result) {
           if (result) {
             // 被文件级查重挡下的那几份留在筐里并打标；其余（成功建批的）照旧清掉。
-            keepSkippedInBasket(result);
+            if (basketDup) basketDup.keepSkippedInBasket(result); else basketClear();
             refreshBatches();
             if (result.parsing) {
               // 页图在后台渲染：隔几拍再刷，纯图片批次的「原卷 N 页」会自己长出来。
@@ -1002,7 +954,9 @@
       applyRegistry: applyRegistry,
       basketAdd: basketAdd,
       basketBusy: basketBusy,
-      basketReingest: basketReingest,
+      basketReingest: function (entry) {
+        return basketDup ? basketDup.reingest(entry) : Promise.resolve(null);
+      },
       basketClear: basketClear,
       basketGo: basketGo,
       basketName: basketName,
@@ -1016,7 +970,9 @@
       hasFiles: hasFiles,
       ingestEntries: ingestEntries,
       intakeWired: intakeWired,
-      keepSkippedInBasket: keepSkippedInBasket,
+      keepSkippedInBasket: function (result) {
+        return basketDup ? basketDup.keepSkippedInBasket(result) : 0;
+      },
       isTypingTarget: isTypingTarget,
       markDrop: markDrop,
       paintThumb: paintThumb,

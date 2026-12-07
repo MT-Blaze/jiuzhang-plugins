@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import math
 import re
 import unicodedata
@@ -43,6 +44,14 @@ _REGION_LABEL_LIMIT = 48
 # 题块上下各留一点呼吸位；相邻题之间至少留 5pt（约 14 像素 @200dpi），
 # 绿框不再首尾相接，老师不会把下一题的选项误看成这一题的。
 _HEAD_PAD_PT = 1.5
+# 「跨题大块」（斜排水印、装饰章）的行高下限：既是页面中位行高的倍数，
+# 又得占住页高这一成——真水印实测占 30%–58%，同排公式堆叠最高只到 9%，
+# 两条一起卡才不会把「又高又真同排」的公式行筛掉。
+_HEAD_BLOCK_FACTOR = 2.0
+_HEAD_BLOCK_PAGE_RATIO = 0.1
+# 2-up 分栏支路的坐标是 #2UP-CUT 的验收基线（docs/handoff/receipts/2up-cut.md），
+# 分栏切块时沿用分栏前的题头上沿口径，水印判据只在整页单栏路生效。
+_IN_COLUMN = contextvars.ContextVar("jzo_region_in_column", default=False)
 _REGION_GAP_PT = 5.0
 _INK_PAD_PX = 6
 # 页面图背景是白的；行内只要有明显偏暗的像素就算「有墨」，用于裁掉题块尾部空白。
@@ -219,9 +228,13 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
     if twoup.ENABLE_TWO_UP:
         split = twoup.detect_two_up(lines, page_width)
         if split is not None:
-            return twoup.column_regions(
-                lines, split, page_width, page_height, pixel_width, pixel_height,
-                ink_rows=ink_rows, first_page=first_page, words=words)
+            token = _IN_COLUMN.set(True)
+            try:
+                return twoup.column_regions(
+                    lines, split, page_width, page_height, pixel_width, pixel_height,
+                    ink_rows=ink_rows, first_page=first_page, words=words)
+            finally:
+                _IN_COLUMN.reset(token)
     footer_lines = [line for line in lines if _PDF_FOOTER.search(line["text"])]
     footer_lines.extend(_bare_page_footer_lines(lines, page_height))
     # 多条页脚时取最高那条的上沿：框底要停在所有页脚之上。
@@ -275,20 +288,38 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
     page_bottom = (footer_top + _REGION_GAP_PT if footer_top is not None
                    else max(0.0, min(line["bottom"] for line in content) - _REGION_GAP_PT))
 
+    # 中位行高：正常正文行高两倍以内的都算「同行兄弟」，高出一大截的是
+    # 跨题大块。取靠下的中位数，两行页遇到「一行正文 + 一整块水印」时不会
+    # 被水印自己抬高中位数。
+    heights = sorted(max(0.0, item["top"] - item["bottom"]) for item in content)
+    median_height = heights[(len(heights) - 1) // 2] if heights else 0.0
+    block_height = median_height * _HEAD_BLOCK_FACTOR
+    page_block_height = page_height * _HEAD_BLOCK_PAGE_RATIO
+    skip_blocks = not _IN_COLUMN.get()
     regions: list[dict[str, Any]] = []
     for order, (position, number) in enumerate(run):
         line = content[position]
         # 同一视觉行常被拆成多段：公式行往往比题号行更高。纵向区间与题号行
         # 重叠的行取最高那条的 top，公式上沿才不会在框外；只往重叠行看，
         # 上一题（在题号行上方且不重叠）与下一行（top 更低）都扩不进来。
+        # 唯一的坑是跨题大块：斜排水印（「龙考网」）纵向跨半页，和每个题号
+        # 行都重叠，认它当同行就把整页题头拉到水印上沿（B-001 第 1 页实测
+        # Q3/Q4/Q5 全变 y=831）。行高同时越过两条线（中位行高两倍、页高
+        # 一成）的才算大块，不参与扩展：答案页里又高又真同排的公式堆叠
+        # 只占页高几个百分点，照老规矩仍把上沿抬起来。
         head_top = line["top"]
         for other in content:
             if other is line:
                 continue
             overlap = min(other["top"], line["top"]) - max(other["bottom"],
                                                              line["bottom"])
-            if overlap > 0:
-                head_top = max(head_top, other["top"])
+            if overlap <= 0:
+                continue
+            other_height = other["top"] - other["bottom"]
+            if (skip_blocks and median_height > 0 and other_height > block_height
+                    and other_height > page_block_height):
+                continue
+            head_top = max(head_top, other["top"])
         top_pt = head_top + _HEAD_PAD_PT
         if order + 1 < len(run):
             stop = run[order + 1][0]

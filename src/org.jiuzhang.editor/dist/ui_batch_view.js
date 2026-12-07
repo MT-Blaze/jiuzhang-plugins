@@ -111,13 +111,16 @@
       var peers = Number(info.pool_redundant) || 0;
       if (redundant <= 0 && peers <= 0) return;
       var peerText = peers > 0
-        ? "，另有 " + peers + " 道在别的批次里（跨批只提示，不会自动剔除）"
+        ? "另有 " + peers + " 道在别的批次里（跨批只提示，不会自动剔除）"
         : "";
-      text = "后台初查：疑似重复 " + redundant + " 道"
-        + "（批内重复 " + (Number(info.batch_redundant) || 0) + " 题"
-        + " / 主库已有 " + (Number(info.bank_redundant) || 0) + " 题）"
-        + peerText
-        + "，已初查 " + (Number(info.scanned) || 0) + " 题，仍待你拍板";
+      text = redundant > 0
+        ? ("后台初查：疑似重复 " + redundant + " 道"
+           + "（批内重复 " + (Number(info.batch_redundant) || 0) + " 题"
+           + " / 主库已有 " + (Number(info.bank_redundant) || 0) + " 题）"
+           + (peerText ? "，" + peerText : "")
+           + "，已初查 " + (Number(info.scanned) || 0) + " 题，仍待你拍板")
+        : ("后台初查：本批没有重复；" + peerText
+           + "，已初查 " + (Number(info.scanned) || 0) + " 题");
     } else if (status === "failed") {
       text = "初查未完成（主库读不通），存入前仍会强校验";
     } else {
