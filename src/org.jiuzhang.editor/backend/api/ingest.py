@@ -101,7 +101,8 @@ async def ingest_files(background: BackgroundTasks,
             recognize_engine = recognize_router.from_legacy_channel(payload.get("channel"))
         recognize_engine = recognize_router.normalize_engine(recognize_engine)
         staged = ingest.stage_ingest(files, layout_engine=layout_engine,
-                                     recognize_engine=recognize_engine)
+                                     recognize_engine=recognize_engine,
+                                     force=payload.get("force") is True)
         job_groups = staged.pop("jobs", [])
         # 全局设置兜底：文件名里没有学科时用老师选的那一科补上（上传那一刻就落库）。
         _apply_globals(staged, payload.get("globals"))

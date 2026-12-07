@@ -106,10 +106,17 @@
     var loading = false;
     if (status === "done") {
       var redundant = Number(info.redundant) || 0;
-      if (redundant <= 0) return;
+      // v14 第三类：别的批次里也有像它的题。只提示、不参与一键剔除，
+      // 所以单独报数，绝不加进 redundant（那是「已初查、可剔除」的账）。
+      var peers = Number(info.pool_redundant) || 0;
+      if (redundant <= 0 && peers <= 0) return;
+      var peerText = peers > 0
+        ? "，另有 " + peers + " 道在别的批次里（跨批只提示，不会自动剔除）"
+        : "";
       text = "后台初查：疑似重复 " + redundant + " 道"
         + "（批内重复 " + (Number(info.batch_redundant) || 0) + " 题"
         + " / 主库已有 " + (Number(info.bank_redundant) || 0) + " 题）"
+        + peerText
         + "，已初查 " + (Number(info.scanned) || 0) + " 题，仍待你拍板";
     } else if (status === "failed") {
       text = "初查未完成（主库读不通），存入前仍会强校验";
@@ -119,10 +126,15 @@
     }
     // 卡片只有一行：徽标压成「疑重 3」/「初查未完成」，完整那句搬进 title 与读屏标签。
     var shortText = status === "done"
-      ? "疑重 " + (Number(info.redundant) || 0)
+      ? ("疑重 " + (Number(info.redundant) || 0)
+         + ((Number(info.pool_redundant) || 0) > 0
+            ? " · 别批 " + (Number(info.pool_redundant) || 0) : ""))
       : (status === "failed" ? "初查未完成" : "初查中…");
     var note = el("span", "ed-batch-dedupe", shortText);
     note.setAttribute("data-dedupe-status", status);
+    if (status === "done" && (Number(info.pool_redundant) || 0) > 0) {
+      note.setAttribute("data-dedupe-peer", "1");
+    }
     note.title = text;
     note.setAttribute("aria-label", text);
     if (loading) note.setAttribute("aria-busy", "true");
@@ -296,7 +308,7 @@
   }
 
   /** 标题右侧的三颗轻量钮（时间 / 名称 / 只看未完成）：紧贴标题、整行仍靠左，
-   *  「模型配置 / API 配置」继续钉在行尾。 */
+   *  右端整组（两颗引擎下拉 + 「模型配置 / API 配置」）继续钉在行尾。 */
   function installBatchView() {
     var head = batchesEl && batchesEl.querySelector(".ed-batches-head");
     if (!head) return;
@@ -317,9 +329,10 @@
     only.addEventListener("click", toggleOnlyPending);
     sortButtons.filter = only;
     group.appendChild(only);
-    // 插在标题与右侧配置组之间：标题 → 三颗 → …留白… → 模型配置 / API 配置。
-    var actions = head.querySelector(".ed-batches-actions");
-    if (actions) head.insertBefore(group, actions);
+    // 插在标题与右侧工具组之间：标题 → 三颗 → …留白… → 引擎下拉 + 模型配置 / API 配置。
+    var anchor = head.querySelector(".ed-batches-tools")
+      || head.querySelector(".ed-batches-actions");
+    if (anchor) head.insertBefore(group, anchor);
     else head.appendChild(group);
     paintBatchView();
   }

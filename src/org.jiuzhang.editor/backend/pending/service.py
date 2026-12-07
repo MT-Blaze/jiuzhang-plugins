@@ -71,6 +71,7 @@ from .batch.batches import (
     batch_card,
     batch_list,
     batch_row,
+    find_source_batch,
     get_pending,
     item_parts,
     list_batch_questions,
@@ -85,6 +86,7 @@ from .db import (
     MAX_BATCH_QUESTIONS,
     PENDING_ASSET_URI_PREFIX,
     PENDING_ID_RE,
+    SOURCE_SHA256_RE,
     PendingConflict,
     PendingDuplicate,
     PendingDuplicateAnswer,
@@ -118,8 +120,18 @@ from .meta.rules import (
 )
 
 
+def find_source_batch_by_sha(source_sha256: Any) -> dict[str, Any] | None:
+    """文件级查重（v14）：同 sha 且仍有未审题的批次；没有就回 None。
+
+    只是把批次层的只读查询抬到审核动作层的门面上，解析器（ingest）不必知道
+    批次表长什么样。判据全在 pending.batch.batches.find_source_batch。
+    """
+    return find_source_batch(source_sha256)
+
+
 def create_batch(*, source_backup: Any = "", source_name: Any = "",
-                 scan: bool = False, file_time: Any = None) -> dict[str, Any]:
+                 scan: bool = False, file_time: Any = None,
+                 source_sha256: Any = "") -> dict[str, Any]:
     """立批次后立刻按原文件名预填公共元数据（值 + 字典 ID + 每个字段的来源）。
 
     预填是**加法**：失败一个字都不写，绝不把已经立好的批次带崩；
@@ -128,7 +140,8 @@ def create_batch(*, source_backup: Any = "", source_name: Any = "",
     没写的年份与月份兜底，拿不到就留空，绝不用「当前时间」瞎填。
     """
     result = _create_batch_impl(source_backup=source_backup,
-                                source_name=source_name, scan=scan)
+                                source_name=source_name, scan=scan,
+                                source_sha256=source_sha256)
     from .meta import autofill_store
 
     try:
@@ -154,7 +167,7 @@ def _page_no(item: Any) -> int | None:
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
                source_name: Any = "", origin: Any = "",
                page_images: Any = None, position: Any = "",
-               file_time: Any = None) -> dict[str, Any]:
+               file_time: Any = None, source_sha256: Any = "") -> dict[str, Any]:
     """把一道题或一批题存进中转站（**存为待审**）。
 
     - ``batch_id`` 给了就并进那一批；没给就新开一批（``B-001`` 起）。
@@ -179,6 +192,11 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
     backup_text = str(source_backup or "").strip()
     backup = backup_path(backup_text)
     name_text = clean_text(source_name, 120)
+    # 原文件内容指纹（v14）：只有解析通道知道原文件字节；手写暂存传空串，
+    # 空串就是「这一批没有内容指纹」，绝不与别的批次误配。
+    sha_text = str(source_sha256 or "").strip().lower()
+    if sha_text and not SOURCE_SHA256_RE.match(sha_text):
+        raise PendingError("原文件指纹不合法")
     pages = _page_entries(page_images)
 
     prepared: list[tuple[dict[str, Any], list[dict[str, Any]], str, int | None]] = []
@@ -203,10 +221,11 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
             con.execute(
                 "INSERT INTO batches"
                 " (batch_id, label, created_at, updated_at, source_backup, source_name,"
-                "  total, pending_count, assets_json, page_assets_json)"
-                " VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
+                "  source_sha256, total, pending_count, assets_json, page_assets_json)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)",
                 (target_batch, batch_label(local_now()), now, now, backup_text, name_text,
-                 "[]", wire.dumps(pages or [], ensure_ascii=False, separators=(",", ":"))),
+                 sha_text, "[]",
+                 wire.dumps(pages or [], ensure_ascii=False, separators=(",", ":"))),
             )
         if pages is not None:
             # 重导 / 解析完成：这一批的原卷页以本次为准，旧清单整体换掉。
@@ -235,6 +254,14 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
             con.execute(
                 "UPDATE batches SET source_name = ? WHERE batch_id = ?",
                 (name_text, target_batch),
+            )
+        # 老批次（v14 前建的、或回填时副本已不在）没有内容指纹：这次带了就补上，
+        # 下次再拖同一份文件才认得出。已有指纹的批次一个字都不动。
+        if sha_text and current is not None and "source_sha256" in current.keys() \
+                and not str(current["source_sha256"] or ""):
+            con.execute(
+                "UPDATE batches SET source_sha256 = ? WHERE batch_id = ?",
+                (sha_text, target_batch),
             )
         names: list[str] = []
         inserted = 0

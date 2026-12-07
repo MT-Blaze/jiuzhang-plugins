@@ -134,14 +134,26 @@ body {
   flex: none;
 }
 
-/* 批次列表右上角的按钮组（模型配置 / API 配置）：两颗并排、间距一致。
-   窄屏整组跟着 .ed-batches-head 的 flex-wrap 换行；组内再兜一层 wrap，
-   375px 下也不会把标题挤出可视区。按钮外观一律沿用 .ep-btn，不另起一套。 */
+/* 批次列表标题行右端的工具组：两颗引擎下拉在左、【模型配置 / API 配置】在右。
+   整组靠右；窄窗整组跟着 .ed-batches-head 的 flex-wrap 换行，组内再兜一层 wrap，
+   空间真不够时按钮落到引擎组下一行、仍贴最右；两个下拉不拆成碎块。
+   按钮外观一律沿用 .ep-btn，不另起一套。 */
+.ed-batches-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+/* 工具组右端的两颗按钮（模型配置 / API 配置）：两颗并排、间距一致。 */
 .ed-batches-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-left: auto;
   flex: none;
 }
 
@@ -189,19 +201,22 @@ body {
 }
 
 /* 双引擎选择器（整块可下架：删掉这组样式与 index.html 的 .ed-basket-engines 即可）。
-   并排悬在收集筐上方；窄屏自动换行，不把筐挤出横向滚动。 */
+   2026-12-07 从收集筐上方搬进批次标题行：两个块并排、间距 8px；
+   窄窗优先整组换行，块内「标签 + 下拉」不拆开，标签仍是小灰字紧贴下拉。 */
 .ed-basket-engines {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .ed-engine {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 1 1 0;
+  flex: 0 1 auto;
   min-width: 0;
   font-size: 12px;
   color: var(--ink-soft);
@@ -213,7 +228,10 @@ body {
 }
 
 .ed-engine-select {
-  flex: 1 1 auto;
+  /* 固定一档宽度：选项由 registry 动态注入，宽度不许随名单长短跳动；
+     极窄时允许收缩（min-width: 0），块内文字宁裁不溢出。 */
+  flex: 0 1 132px;
+  width: 132px;
   min-width: 0;
   height: 32px;
   padding: 0 8px;
@@ -603,7 +621,7 @@ body {
   overflow-y: auto;
 }
 
-/* 右栏：双引擎选择在上、收集筐吃掉余下整块（竖排，不是左右并排）。 */
+/* 右栏：收集筐吃掉整块（竖排，不是左右并排）；引擎选择已搬去批次标题行。 */
 .ed-basket-col {
   display: flex;
   flex-direction: column;
@@ -825,6 +843,50 @@ body.ed-batch-splitting * {
 .ed-basket-x:hover {
   background: var(--danger-soft, #fdecec);
   color: var(--danger, #d33);
+}
+
+/* 文件级查重（v14）：同一份文件已经导入过、那一批还有未审题时，筐里那一行
+   不消失，改成黄线框 + 文字标记 + 【仍要导入】；状态不只靠颜色传达。 */
+.ed-basket-item[data-dup="1"] {
+  flex-wrap: wrap;
+  border-color: var(--warn, #d9a53a);
+  background: var(--warn-soft, #fff8e8);
+}
+
+.ed-basket-dup {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--warn-ink, #7a5200);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ed-basket-again {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--warn, #d9a53a);
+  border-radius: 8px;
+  background: var(--card, #fff);
+  color: var(--warn-ink, #7a5200);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ed-basket-again:hover {
+  background: var(--warn-soft-strong, #ffefc8);
+}
+
+.ed-basket-again:focus-visible {
+  outline: 2px solid var(--accent, #1a73e8);
+  outline-offset: 2px;
 }
 
 /* 3.1a 后台初查 / 预填降级 / 识别失败：一行式卡片上只留短徽标

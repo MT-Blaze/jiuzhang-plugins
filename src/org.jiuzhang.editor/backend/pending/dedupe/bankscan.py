@@ -42,6 +42,7 @@ from .compare import (
     _candidate_entry,
     _pair_confidence,
     answers_agree,
+    peer_pool_candidates,
 )
 from .fingerprintcache import keys_for_row, reset_fingerprints, row_stamp  # noqa: F401
 from .groups import _pool_entry, group_duplicates
@@ -55,6 +56,9 @@ BATCH_SIZE_ENV = "JZO_DEDUPE_BATCH"
 MAX_PAGES = 200000
 # 候选上限：一批最多回投这么多条（按题号 + 档位成序截断），truncated 如实报截了多少。
 MAX_CANDIDATES = 200
+# 跨批候选的输入上限：一次初查最多读多少行「别批未审题」。只读行、只产提示，
+# 绝不进 drop_ids / 一键剔除；超出的部分如实报 peer_truncated，不假装扫全。
+PEER_SCAN_LIMIT = 2000
 # 主库插件没实现分页读时的退化路径标记（client.py 的原话，见 BackendUnavailable）。
 _MISSING_METHOD_MARK = "没有实现"
 # 页行里的配图挂在 extensions 的哪个条目下：extension_entry 只按字段名找，不认插件 id。
@@ -196,7 +200,8 @@ def scan_batch(pool_rows: list[Any], provider_id: str, *,
                batch_size: Any = None,
                resume: dict[str, Any] | None = None,
                on_progress: Callable[[dict[str, Any]], None] | None = None,
-               tier: Any = None) -> dict[str, Any]:
+               tier: Any = None,
+               peer_rows: list[Any] | None = None) -> dict[str, Any]:
     """池内行 × 主库逐页扫描：出候选摘要 ＋ 账目，主库原文不跨页留存。
 
     与 engine.collect_candidates 同一把尺子，只是把「整库摆出来一次算完」换成
@@ -282,6 +287,18 @@ def scan_batch(pool_rows: list[Any], provider_id: str, *,
             truncated = True
             break
 
+    # ③ 跨批候选（治本）：别批未审题只产 reason=pool 的提示，绝不进 groups / drop_ids。
+    #    放在主库分页之前算一次：别批行是开扫时读好的静态快照，续扫重跑是幂等的；
+    #    逐页重复算一遍就是把同一份 O(本批×别批) 再交一遍，没有第二份信息。
+    existing: dict[str, dict[str, Any]] = {
+        item_id: {"level": "certain"} for item_id in covered}
+    existing.update(peer_best)
+    peer_result = peer_pool_candidates(
+        existing, candidates_in,
+        {entry["id"]: entry["fingerprint"] for entry in pool},
+        list(peer_rows or []), limit=level)
+    pool_best = dict(peer_result["candidates"])
+
     # ② 主库逐页：主库原文只在这一页里存活。
     total = 0
     # 批次号按「整体第几批」编号：续扫从第 2 页开始，这一页就是第 2 批，不从 1 重数。
@@ -340,7 +357,8 @@ def scan_batch(pool_rows: list[Any], provider_id: str, *,
                              page=page, batch_index=batch_index, size=size,
                              cursor={"page": page, "id": last_id},
                              compared=compared, truncated=truncated,
-                             stats=stats, resumed_from=resumed_from)
+                             stats=stats, resumed_from=resumed_from,
+                             pool_best=pool_best, peer_result=peer_result)
         if on_progress is not None:
             on_progress(snapshot)
         if total and done >= total:
@@ -352,7 +370,8 @@ def scan_batch(pool_rows: list[Any], provider_id: str, *,
                      batch_index=batch_index, size=size,
                      cursor={"page": page, "id": last_id},
                      compared=compared, truncated=truncated, stats=stats,
-                     resumed_from=resumed_from)
+                     resumed_from=resumed_from, pool_best=pool_best,
+                     peer_result=peer_result)
 
 
 def _seed_candidate(item: Any, main_hits: dict[str, set[str]],
@@ -400,8 +419,14 @@ def _snapshot(pool: list[dict[str, Any]], batch_groups: list[dict[str, Any]],
               level: str, *, done: int, total: int, page: int, batch_index: int,
               size: int, cursor: dict[str, Any], compared: int, truncated: bool,
               stats: dict[str, int],
-              resumed_from: dict[str, Any] | None) -> dict[str, Any]:
-    """把累加器拍成本轮摘要：候选（含确定档）＋账目＋进度游标。"""
+              resumed_from: dict[str, Any] | None,
+              pool_best: dict[str, dict[str, Any]] | None = None,
+              peer_result: dict[str, Any] | None = None) -> dict[str, Any]:
+    """把累加器拍成本轮摘要：候选（含确定档）＋账目＋进度游标。
+
+    pool_best 是跨批候选（reason=pool）。它只往 candidates 里补，绝不进 certain /
+    groups / drop_ids / 各类 redundant 计数——跨批不自动删，是硬约束。
+    """
     certain: dict[str, dict[str, Any]] = {}
     for group in batch_groups:
         fingerprint = str(group.get("fingerprint") or "")
@@ -457,12 +482,20 @@ def _snapshot(pool: list[dict[str, Any]], batch_groups: list[dict[str, Any]],
             candidate = bank
         if candidate is not None:
             pooled[item_id] = candidate
+    # 跨批候选只补「还没有批内／主库候选」的题：同一条题在清单里只留最强的一条，
+    # 可执行的那两条（批内剔除 / 主库抽走）优先，跨批仅提示。
+    for item_id, candidate in (pool_best or {}).items():
+        if item_id in pooled:
+            continue
+        pooled[item_id] = candidate
     ranked = sorted(pooled.values(),
                     key=lambda item: (item["item_id"],
                                       bank_dedupe.level_rank(item["level"])))
     kept = ranked[:MAX_CANDIDATES]
     dropped = max(0, len(ranked) - len(kept))
     bank_drops = sorted(group["drop"][0] for group in bank_groups)
+    pool_count = sum(1 for item in kept if str(item.get("reason") or "") == "pool")
+    peer_stats = dict(peer_result or {})
     return {
         "scanned": len(pool),
         "main_scanned": int(total or done),
@@ -486,6 +519,13 @@ def _snapshot(pool: list[dict[str, Any]], batch_groups: list[dict[str, Any]],
         "redundant": len(batch_drops) + len(bank_drops),
         "batch_redundant": len(batch_drops),
         "bank_redundant": len(bank_drops),
+        # 跨批「别批也有」的条数：只作提示，与上面三个 redundant 不是同一个账本。
+        "pool_redundant": pool_count,
+        "pool_candidate_count": pool_count,
+        "peer_scanned": int(peer_stats.get("peer_scanned") or 0),
+        "peer_compared": int(peer_stats.get("compared") or 0),
+        "peer_mode": str(peer_stats.get("mode") or "off"),
+        "peer_truncated": bool(peer_stats.get("truncated")),
         "text_keys_reused": int(stats["text_reused"]),
         "text_keys_recomputed": int(stats["text_recomputed"]),
         "fingerprints_reused": int(stats["fp_reused"]),

@@ -147,9 +147,10 @@
 
 
   /** 文件交给宿主建批次：识别与题库都在宿主那边，插件只递字节与两个引擎名。 */
-  function ingestEntries(entries, layoutEngine, recognizeEngine) {
+  function ingestEntries(entries, layoutEngine, recognizeEngine, options) {
     var files = (entries || []).filter(function (entry) { return entry && entry.data_url; });
     if (!files.length) return Promise.resolve(null);
+    var opts = options || {};
     var pickedLayout = layoutAllowed.indexOf(String(layoutEngine || "")) < 0
       ? currentLayoutEngine() : String(layoutEngine);
     var pickedRecognize = recognizeAllowed.indexOf(String(recognizeEngine || "")) < 0
@@ -163,10 +164,21 @@
       var ids = Array.isArray(result && result.batch_ids)
         ? result.batch_ids
         : (result && result.batch_id ? [result.batch_id] : []);
+      var warnings = Array.isArray(result && result.warnings) ? result.warnings : [];
+      var skipped = Array.isArray(result && result.skipped) ? result.skipped : [];
+      // 文件级查重挡下的那几份：底座给了逐条人话，直接播进【运行日志】；
+      // 收集筐里那几行会留「已导入过（批次 B-0xx）」标记，不静默吞掉。
+      if (skipped.length) {
+        warnings.slice(0, 3).forEach(function (text) { dockWarn(String(text)); });
+      }
       // 一个文件一个批次：拖 9 份就是 9 个批次，各认各的。
       var label = ids.length > 1
         ? ids.length + " 个批次（" + ids.join("、") + "）"
-        : "批次 " + (ids[0] || "");
+        : (ids.length ? "批次 " + ids[0] : "没有新建批次");
+      if (!ids.length && skipped.length) {
+        dock("这一批文件都已导入过，没有新建批次：" + skipped.length + " 份留在收集筐里。", "warn");
+        return result;
+      }
       // parsing=true：批次已经立起来了，识别在后台跑。
       if (result && result.parsing) {
         dock("已收下 " + files.length + " 份，分成 " + label + "，正在后台解析。");
@@ -676,6 +688,65 @@
     return ext.length > 5 ? ext.slice(0, 5) : ext;
   }
 
+  /**
+   * 文件级查重挡下的那几份：留在收集筐里、标上「已导入过（批次 B-0xx）」，
+   * 并给一颗【仍要导入】。其余的（成功建批的）照旧离开收集筐。
+   *
+   * 标记来源只有一个：底座返回的 skipped（name + batch_id），插件不自己猜。
+   */
+  function keepSkippedInBasket(result) {
+    var skipped = Array.isArray(result && result.skipped) ? result.skipped : [];
+    if (!skipped.length) { basketClear(); return 0; }
+    var byName = {};
+    skipped.forEach(function (item) {
+      var name = String((item && item.name) || "");
+      if (name) byName[name] = String((item && item.batch_id) || "");
+    });
+    var kept = [];
+    state.basket.forEach(function (entry) {
+      if (!Object.prototype.hasOwnProperty.call(byName, entry.name)) return;
+      entry.duplicateBatch = byName[entry.name];
+      kept.push(entry);
+    });
+    state.basket = kept;
+    renderBasket();
+    return kept.length;
+  }
+
+  /**
+   * 【仍要导入】：只把这一份重新递一次，并带 meta.force_import。
+   *
+   * 为什么走 meta：插件拿不到宿主写令牌，force 这类顶层字段会被宿主 relay 挡掉；
+   * meta 是宿主原样透传给后端的那一格，force_import 就是写在里面的私有标记，
+   * 后端落批前会把它摘掉，不进公共元数据。
+   */
+  function basketReingest(entry) {
+    if (!entry || !entry.file || basketBusy) return Promise.resolve(null);
+    basketBusy = true;
+    setBasketBusy(true);
+    renderBasket();
+    return fileEntry(entry.file, entry.name).then(function (payload) {
+      if (!payload) throw new Error("读取文件失败");
+      payload.meta = Object.assign({}, payload.meta || {}, { force_import: true });
+      return ingestEntries([payload], currentLayoutEngine(), currentRecognizeEngine());
+    }).then(function (result) {
+      if (result) {
+        basketRemove(entry.id);
+        refreshBatches();
+        dock("已按【仍要导入】重新建批：" + ((result.batch_ids || []).join("、") || "完成") + "。");
+      }
+      return result;
+    }, function (error) {
+      dockWarn("仍要导入失败：" + ((error && error.message) || "未知原因"), errorDetail(error));
+      return null;
+    }).then(function (value) {
+      basketBusy = false;
+      setBasketBusy(false);
+      renderBasket();
+      return value;
+    });
+  }
+
   function renderBasket() {
     if (!basketListEl) return;
     basketListEl.textContent = "";
@@ -684,6 +755,7 @@
       var item = el("li", "ed-basket-item");
       item.setAttribute("data-kind", isImage ? "image" : "file");
       item.setAttribute("data-name", entry.name);
+      if (entry.duplicateBatch) item.setAttribute("data-dup", "1");
       if (isImage) {
         // 图就走 44px 缩略图：左边一眼认出是哪道题。
         var thumb = document.createElement("canvas");
@@ -707,6 +779,23 @@
       var nameEl = el("span", "ed-basket-name", entry.name);
       nameEl.title = entry.name;
       item.appendChild(nameEl);
+      if (entry.duplicateBatch) {
+        // 文件级查重挡下的那一份：状态不只用颜色传达，文字直接写在筐里。
+        var dup = el("span", "ed-basket-dup",
+          "已导入过（" + entry.duplicateBatch + "）");
+        dup.title = "同一份文件（sha256 相同）已经导入到批次 " + entry.duplicateBatch
+          + "，那一批还有未审题，本次没有重复建批。点【仍要导入】确认要重录。";
+        item.appendChild(dup);
+        var again = el("button", "ed-basket-again", "仍要导入");
+        again.type = "button";
+        again.setAttribute("aria-label", "仍要导入 " + entry.name + "（原批次 " + entry.duplicateBatch + "）");
+        again.addEventListener("click", function (event) {
+          event.preventDefault();
+          event.stopPropagation();
+          basketReingest(entry);
+        });
+        item.appendChild(again);
+      }
       var remove = el("button", "ed-basket-x", "×");
       remove.type = "button";
       remove.setAttribute("aria-label", "移除 " + entry.name);
@@ -774,7 +863,8 @@
           return ingestEntries(payloads.filter(Boolean), pickedLayout, pickedRecognize);
         }).then(function (result) {
           if (result) {
-            basketClear();
+            // 被文件级查重挡下的那几份留在筐里并打标；其余（成功建批的）照旧清掉。
+            keepSkippedInBasket(result);
             refreshBatches();
             if (result.parsing) {
               // 页图在后台渲染：隔几拍再刷，纯图片批次的「原卷 N 页」会自己长出来。
@@ -912,6 +1002,7 @@
       applyRegistry: applyRegistry,
       basketAdd: basketAdd,
       basketBusy: basketBusy,
+      basketReingest: basketReingest,
       basketClear: basketClear,
       basketGo: basketGo,
       basketName: basketName,
@@ -925,6 +1016,7 @@
       hasFiles: hasFiles,
       ingestEntries: ingestEntries,
       intakeWired: intakeWired,
+      keepSkippedInBasket: keepSkippedInBasket,
       isTypingTarget: isTypingTarget,
       markDrop: markDrop,
       paintThumb: paintThumb,

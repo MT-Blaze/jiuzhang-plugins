@@ -66,16 +66,40 @@
         <div class="ed-batches-headtext">
           <h2 class="ed-batches-title">待审核批次</h2>
         </div>
-        <!-- 批次列表右上角的两颗入口并排成一组（窄屏整组换行，按钮不拉伸）：
-             模型配置与 API 配置都住画布这一帧，配置视图内联展开，不跨帧发令。
-             API 配置入口从辅助栏头部平移到这里，辅助栏不再留重复入口。 -->
-        <div class="ed-batches-actions" role="group" aria-label="画布工具">
-          <!-- 模型配置入口（可整块下架）：删这颗按钮、#edModelConfigModal 视图段与 ui_model_config.js 即可。 -->
-          <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epModelConfigList"
-                  title="模型就绪状态与下载/指派入口">模型配置</button>
-          <!-- API 配置入口：老师一进画布先配模型，再开始录题。 -->
-          <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epAiConfigList"
-                  title="密钥池与任务指派">API 配置</button>
+        <!-- 标题行右端工具组：两颗引擎下拉在左、【模型配置 / API 配置】在右，整组贴右；
+             窄窗里整组换行、按钮仍钉在最右，组内不断成碎块。 -->
+        <div class="ed-batches-tools">
+          <!-- 双引擎选择（可整块下架：删掉这段与 layout.css 的 .ed-basket-engines 即可）。
+               静态只留「自动」；就绪引擎由模型配置页按宿主 registry 动态注入（ui_model_config.js），
+               没配置/没下载/没指派的条目不进下拉。只影响下一次【开始解析】，旧批次绝不重跑。
+               2026-12-07 从收集筐上方搬到批次标题行，排在【模型配置 / API 配置】左边。 -->
+          <div class="ed-basket-engines" aria-label="解析引擎">
+            <label class="ed-engine">
+              <span class="ed-engine-label">版面引擎</span>
+              <select class="ed-engine-select" id="edLayoutEngine">
+                <option value="auto" selected
+                        title="自动：图片卷先本地 OCR 切题，不达标退回文本层 → 本机 YOLO → 云端。">自动</option>
+              </select>
+            </label>
+            <label class="ed-engine">
+              <span class="ed-engine-label">识别引擎</span>
+              <select class="ed-engine-select" id="edRecognizeEngine">
+                <option value="auto" selected
+                        title="自动：按卷型分流——纯图卷走默认整题座；文字卷文字直取＋公式裁图送默认公式座，失败显性不偷换。">自动</option>
+              </select>
+            </label>
+          </div>
+          <!-- 批次列表右上角的两颗入口并排成一组（窄屏整组换行，按钮不拉伸）：
+               模型配置与 API 配置都住画布这一帧，配置视图内联展开，不跨帧发令。
+               API 配置入口从辅助栏头部平移到这里，辅助栏不再留重复入口。 -->
+          <div class="ed-batches-actions" role="group" aria-label="画布工具">
+            <!-- 模型配置入口（可整块下架）：删这颗按钮、#edModelConfigModal 视图段与 ui_model_config.js 即可。 -->
+            <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epModelConfigList"
+                    title="模型就绪状态与下载/指派入口">模型配置</button>
+            <!-- API 配置入口：老师一进画布先配模型，再开始录题。 -->
+            <button type="button" class="ep-btn ep-mini-btn ed-batches-ai" id="epAiConfigList"
+                    title="密钥池与任务指派">API 配置</button>
+          </div>
         </div>
       </div>
       <div class="ed-batches-body" id="edBatchesBody">
@@ -94,25 +118,6 @@
              图片贴进来直接出大缩略图，老师一眼看得出贴的是哪道题；
              每项带一个 × 移除；底部的【开始解析】才是唯一的建批次入口。 -->
         <div class="ed-basket-col" id="edBasketCol">
-          <!-- 双引擎选择（可整块下架：删掉这段与 layout.css 的 .ed-basket-engines 即可）。
-               静态只留「自动」；就绪引擎由模型配置页按宿主 registry 动态注入（ui_model_config.js），
-               没配置/没下载/没指派的条目不进下拉。只影响下一次【开始解析】，旧批次绝不重跑。 -->
-          <div class="ed-basket-engines" aria-label="解析引擎">
-            <label class="ed-engine">
-              <span class="ed-engine-label">版面引擎</span>
-              <select class="ed-engine-select" id="edLayoutEngine">
-                <option value="auto" selected
-                        title="自动：图片卷先本地 OCR 切题，不达标退回文本层 → 本机 YOLO → 云端。">自动</option>
-              </select>
-            </label>
-            <label class="ed-engine">
-              <span class="ed-engine-label">识别引擎</span>
-              <select class="ed-engine-select" id="edRecognizeEngine">
-                <option value="auto" selected
-                        title="自动：按卷型分流——纯图卷走默认整题座；文字卷文字直取＋公式裁图送默认公式座，失败显性不偷换。">自动</option>
-              </select>
-            </label>
-          </div>
           <div class="ed-basket" id="edBasket" data-count="0" tabindex="0" role="button"
                aria-label="文件收集筐：点此选择文件，或把文件拖到这里">
             <input type="file" id="edBasketFile" class="ed-basket-file" multiple

@@ -143,7 +143,7 @@ def _row_assets(row: Any) -> list[dict[str, Any]]:
 
 
 def create_batch(*, source_backup: Any = "", source_name: Any = "",
-                 scan: bool = False) -> dict[str, Any]:
+                 scan: bool = False, source_sha256: Any = "") -> dict[str, Any]:
     """只立批次、不放题：PDF 在页面图渲染出来之前先要一个批次号。
 
     老师的原卷一个文件一个批次；PDF 一律当原卷大图，批次里**一道占位题都不放**，
@@ -152,6 +152,8 @@ def create_batch(*, source_backup: Any = "", source_name: Any = "",
     backup_text = str(source_backup or "").strip()
     backup_path(backup_text)
     name_text = clean_text(source_name, 120)
+    # 原文件内容指纹（v14）：解析通道把 sha256 递进来，文件级查重据此认「同一份卷子」。
+    sha_text = str(source_sha256 or "").strip().lower()
     now = questions.now_iso()
     con = connect()
     try:
@@ -160,10 +162,10 @@ def create_batch(*, source_backup: Any = "", source_name: Any = "",
         con.execute(
             "INSERT INTO batches"
             " (batch_id, label, created_at, updated_at, source_backup, source_name,"
-            "  total, pending_count, assets_json, page_assets_json, scan_batch)"
-            " VALUES (?, ?, ?, ?, ?, ?, 0, 0, '[]', '[]', ?)",
+            "  source_sha256, total, pending_count, assets_json, page_assets_json, scan_batch)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, '[]', '[]', ?)",
             (target_batch, batch_label(local_now()), now, now, backup_text, name_text,
-             1 if scan else 0),
+             sha_text, 1 if scan else 0),
         )
         card = batch_card(batch_row(con, target_batch), 0,
                           pooled=dedupe.pooled_counts(con).get(target_batch, 0),

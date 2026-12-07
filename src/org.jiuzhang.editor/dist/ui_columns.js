@@ -412,16 +412,16 @@
   //   ① w(A)+w(B)+w(C)+w(D) + 3×gap ≤ W_avail → 4 列一排；
   //   ② 否则 (w(A)+gap+w(B) ≤ W_avail) 且 (w(C)+gap+w(D) ≤ W_avail) → 2×2（A B / C D）；
   //   ③ 两行里有任意一行放不下 → 1×4，每项独占一行（超宽的那项在格内折行）。
-  // gap 与 indent 都取 CSS 变量（2em），JS 只读算出来的像素值，不另立数字。
+  // gap 与 indent 都取 CSS 变量（各 2em），JS 只读算出来的像素值，不另立数字。
   // 连分数 \cfrac 三层高：允许那一行变高，列数仍只看宽度；写 \cfrac 是合法写法，
   // 渲染层不许拦，也不许因为某一项高就去改列数。
   var CHOICES_COLS_WIDE = 4;
   var CHOICES_COLS_MID = 2;
   var CHOICES_COLS_NARROW = 1;
-  // 两把尺子都在 CSS 里（--ed-choice-gap: 2em / --ed-choice-indent: 4em，按字号联动）；
-  // 只有在读不到计算样式时才用这里的兜底值（14px 字号下的 2em / 4em）。
+  // 两把尺子都在 CSS 里（--ed-choice-gap: 2em / --ed-choice-indent: 2em，按字号联动）；
+  // 只有在读不到计算样式时才用这里的兜底值（14px 字号下都是 2em = 28px）。
   var CHOICES_GAP_FALLBACK = 28;
-  var CHOICES_INDENT_FALLBACK = 56;
+  var CHOICES_INDENT_FALLBACK = 28;
   var CHOICES_NARROW = "(max-width: 768px)";
   var CHOICES_FIT_TOLERANCE = 0.5; // 亚像素：四舍五入差半像素不该掉一整档
   // 自然宽度只跟内容与字号有关，与栏宽无关：量一次挂在元素上，

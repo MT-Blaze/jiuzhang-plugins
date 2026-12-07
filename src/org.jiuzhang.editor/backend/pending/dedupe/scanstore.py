@@ -86,14 +86,15 @@ def _replace_findings(con: Any, batch_id: str, candidates: list[dict[str, Any]],
         con.execute(
             "INSERT OR REPLACE INTO dedupe_findings (batch_id, item_id, reason,"
             " keep_id, existing_id, level, percent, similarity, fingerprint,"
-            " signals_json, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " signals_json, peer_batch_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (batch_id, str(item["item_id"]), str(item["reason"]),
              str(item.get("keep_id") or ""), str(item.get("existing_id") or ""),
              str(item["level"]), int(item.get("percent") or 0),
              float(item.get("similarity") or 0.0),
              str(item.get("fingerprint") or ""),
              wire.dumps(item.get("signals") or [], ensure_ascii=False),
+             str(item.get("peer_batch_id") or ""),
              created_at))
 
 
@@ -237,6 +238,9 @@ def _load_scan(batch_id: str, con: Any = None) -> dict[str, Any] | None:
         candidates = _read_findings(con, batch_id)
         state["candidates"] = candidates
         state["candidate_count"] = len(candidates)
+        # 跨批提示条数由已落盘的候选现数：不另开列，表结构少改一处就少一处对不齐。
+        state["pool_redundant"] = sum(
+            1 for item in candidates if str(item.get("reason") or "") == "pool")
         return state
     finally:
         if own:
@@ -248,8 +252,9 @@ def _read_findings(con: Any, batch_id: str) -> list[dict[str, Any]]:
     candidates: list[dict[str, Any]] = []
     for found in con.execute(
             "SELECT item_id, reason, keep_id, existing_id, level, percent,"
-            " fingerprint, similarity, signals_json FROM dedupe_findings"
-            " WHERE batch_id = ? ORDER BY item_id ASC", (batch_id,)):
+            " fingerprint, similarity, signals_json, peer_batch_id"
+            " FROM dedupe_findings WHERE batch_id = ? ORDER BY item_id ASC",
+            (batch_id,)):
         candidates.append({
             "item_id": str(found["item_id"]),
             "reason": str(found["reason"]),
@@ -260,6 +265,8 @@ def _read_findings(con: Any, batch_id: str) -> list[dict[str, Any]]:
             "percent": int(found["percent"] or 0),
             "fingerprint": str(found["fingerprint"] or ""),
             "similarity": float(found["similarity"] or 0.0),
+            # 跨批候选的对端批次号（v14）：只对 reason=pool 有意义，其余为空串。
+            "peer_batch_id": str(found["peer_batch_id"] or ""),
             "signals": wire.loads(found["signals_json"] or "[]"),
         })
     candidates.sort(key=lambda item: (item["item_id"],

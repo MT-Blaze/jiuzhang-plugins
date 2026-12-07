@@ -172,6 +172,12 @@ def find_duplicate(provider_id: str, document: dict[str, Any],
 HIGH_SIMILARITY = bank_dedupe.SKELETON_LEVELS["very_similar"]
 # 一次最多逐字比多少行：老师的库上万行时，宁可报「扫到上限」也不许把请求拖死。
 MAX_COMPARE = 4000
+# 跨批候选的规模上限：本批 + 别批未审行合计不超过这个数才逐对算骨架相似度；
+# 超过就只比指纹（等号），O(n²) 的代价到此为止。368 行（2026-12-07 本机真实
+# 中转站的全部未审行）仍走全量档，实测见交付证据；再涨到 400 行以上就切省电档。
+PEER_FULL_COMPARE_LIMIT = 400
+# 一轮初查里跨批逐对比的总次数上限：撞上就如实报 truncated，不许把后台线程钉死。
+MAX_PEER_COMPARE = 20000
 
 LEVEL_IDENTICAL = "identical"
 LEVEL_HIGH = "high"
@@ -308,6 +314,116 @@ def _bank_entry(row: Any) -> dict[str, Any]:
         "type": str(row["type"] or ""),
         "surface": bank_dedupe.surface_text(row["stem"], row["options"]),
         "answer": answer_from_storage(answer, row["type"]),
+    }
+
+
+def _peer_entry(row: Any) -> dict[str, Any]:
+    """别批的一条未审行 → 跨批候选行（在 _candidate_entry 之上补批次号与指纹）。
+
+    doc_json / assets_json 只解一次：候选层要题面与答案，指纹层要文字键与配图哈希，
+    两边共用同一份解析结果，别为了省事把同一行解两遍。
+    """
+    document = wire.loads(row["doc_json"] or "{}")
+    assets = wire.loads(row["assets_json"] or "[]") if row["assets_json"] else []
+    text_key = _text_key(document.get("type"), document.get("stem"), document.get("options"))
+    batch_id = str(row["batch_id"] or "") if "batch_id" in row.keys() else ""
+    return {
+        "id": str(row["id"]),
+        "batch_id": batch_id,
+        "seq": int(row["seq"] or 0),
+        "type": str(document.get("type") or ""),
+        "surface": bank_dedupe.surface_text(document.get("stem"), document.get("options")),
+        "answer": document.get("answer"),
+        "text_key": text_key,
+        "fingerprint": _fingerprint(text_key, _pending_image_hashes(document, assets)),
+    }
+
+
+def peer_pool_candidates(pooled: dict[str, dict[str, Any]],
+                         own_entries: list[dict[str, Any]],
+                         own_fingerprints: dict[str, str],
+                         peer_rows: list[Any], *,
+                         limit: str) -> dict[str, Any]:
+    """跨批候选（治本级）：本批每道题 vs 别批未审行，**只产候选、绝不产剔除项**。
+
+    与批内／主库两条通道的分工：那两条的 drop 会进 groups / drop_ids / 一键剔除；
+    这一条只回传 reason=pool 的候选（带 peer_batch_id），连一个 p_ 号都不许塞进
+    drop_ids——跨批自动删是明令禁止的，老师只能看见「别批也有一道像它」，自己决定。
+
+    判据仍是同一把尺子：指纹全等直接 certain；否则走 _pair_confidence。
+    own_entries 里已经有批内／主库候选的题**不再覆盖**（除非跨批那一对档位更硬），
+    一条题在候选清单里只留最强的一条——与 findings 表一条 item_id 一行的口径一致。
+
+    full_compare 由调用方按本批行数 + 别批行数是否超过 PEER_FULL_COMPARE_LIMIT 决定；
+    超过时只认指纹全等，别把上百行的两两相似度算到天荒地老。
+    """
+    if not peer_rows:
+        return {"candidates": {}, "compared": 0, "truncated": False,
+                "mode": "off", "peer_scanned": 0, "peer_batches": 0}
+    peers = sorted((_peer_entry(row) for row in peer_rows),
+                   key=lambda item: (item["batch_id"], item["seq"], item["id"]))
+    full_compare = (len(own_entries) + len(peers)) <= PEER_FULL_COMPARE_LIMIT
+    by_fingerprint: dict[str, list[dict[str, Any]]] = {}
+    for peer in peers:
+        by_fingerprint.setdefault(peer["fingerprint"], []).append(peer)
+    out: dict[str, dict[str, Any]] = {}
+    compared = 0
+    truncated = False
+    for entry in own_entries:
+        item_id = entry["id"]
+        if not entry["surface"]:
+            continue
+        if item_id in pooled and str(pooled[item_id].get("level") or "") == "certain":
+            continue
+        fingerprint = str(own_fingerprints.get(item_id) or "")
+        exact = by_fingerprint.get(fingerprint) if fingerprint else None
+        if exact:
+            hit = exact[0]
+            found = {
+                "item_id": item_id, "reason": "pool", "keep_id": "",
+                "existing_id": "", "peer_batch_id": hit["batch_id"],
+                "level": "certain", "label": LEVEL_LABELS_TEXT["certain"],
+                "percent": 100, "fingerprint": fingerprint, "similarity": 1.0,
+                "signals": [],
+            }
+        elif full_compare:
+            found = None
+            best: dict[str, Any] | None = None
+            for peer in peers:
+                if peer["type"] != entry["type"]:
+                    continue
+                if compared >= MAX_PEER_COMPARE:
+                    truncated = True
+                    break
+                compared += 1
+                verdict = _pair_confidence(
+                    entry, peer,
+                    answer_state=answers_agree(peer["answer"], entry["answer"]))
+                if not _better(verdict, best, limit):
+                    continue
+                best = {**verdict, "item_id": item_id, "reason": "pool",
+                        "keep_id": "", "existing_id": "",
+                        "peer_batch_id": peer["batch_id"], "fingerprint": ""}
+            found = best
+        else:
+            found = None
+        if found is None:
+            continue
+        current = pooled.get(item_id)
+        if current is not None and (
+                bank_dedupe.level_rank(found["level"])
+                >= bank_dedupe.level_rank(str(current.get("level") or ""))):
+            # 已有批内／主库候选：同档或更弱就不顶掉。那两条会被一键剔除／抽走进池，
+            # 跨批只负责提示，不许把可执行的那条换成只读的那条。
+            continue
+        out[item_id] = found
+    return {
+        "candidates": out,
+        "compared": compared,
+        "truncated": truncated,
+        "mode": "full" if full_compare else "fingerprint",
+        "peer_scanned": len(peers),
+        "peer_batches": len({peer["batch_id"] for peer in peers}),
     }
 
 

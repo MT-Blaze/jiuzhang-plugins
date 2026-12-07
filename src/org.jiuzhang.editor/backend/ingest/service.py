@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from pathlib import Path
 from typing import Any
@@ -66,7 +67,8 @@ __all__ = ["classify", "decode_text", "extract_docx_text", "build_documents",
 
 
 async def ingest_files(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
-                       recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> dict[str, Any]:
+                       recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
+                       force: bool = False) -> dict[str, Any]:
     """把拖进来的一批文件变成中转站里的待审题（**同步跑完**）。
 
     ``files`` 形如 ``[{"name": "卷子.pdf", "data_url": "data:application/pdf;base64,..."}]``。
@@ -77,7 +79,7 @@ async def ingest_files(files: Any, layout_engine: str = layout_router.LAYOUT_AUT
     识别放后台，老师不用盯着屏幕等 OCR。这里保留同步版给脚本与测试用。
     """
     staged = stage_ingest(files, layout_engine=layout_engine,
-                          recognize_engine=recognize_engine)
+                          recognize_engine=recognize_engine, force=force)
     groups = staged.pop("jobs", [])
     for group in groups:
         await run_ingest_jobs(group["batch_id"], group["jobs"],
@@ -103,7 +105,8 @@ async def ingest_files(files: Any, layout_engine: str = layout_router.LAYOUT_AUT
 
 
 def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
-                 recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> dict[str, Any]:
+                 recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
+                 force: bool = False) -> dict[str, Any]:
     """第一段：分拣、解码，**按文件各立一个批次**。
 
     老师拖进 9 份卷子就立 9 个批次（B-002、B-003……），各认各的、各解析各的。
@@ -141,15 +144,50 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
 
     if not loaded:
         return {"batch_id": "", "batch_ids": [], "batches": [], "saved_ids": [],
-                "warnings": [], "ignored": ignored, "kinds": [], "jobs": []}
+                "warnings": [], "ignored": ignored, "kinds": [], "jobs": [],
+                "skipped": []}
+
+    from ..pending import service
 
     batches: list[dict[str, Any]] = []
     warnings: list[str] = []
     kinds: list[str] = []
     saved_ids: list[str] = []
     job_groups: list[dict[str, Any]] = []
+    # 文件级查重（v14）：同 sha 且那一批还有未审题 → 不建新批，交给收集筐标出来。
+    # 例外只有两条：① 每份文件可以带 force_import（前端「仍要导入」按钮走 meta 这条
+    # 宿主不改就能透传的路）；② 同一请求里该文件出现第二次——老师一次拖两份就是明说
+    # 要重录。第二次仍要先跳过第一份、再放行第二份，所以这里要分「本请求第几次见」。
+    skipped: list[dict[str, Any]] = []
+    seen_in_request: dict[str, str] = {}
+    created_in_request: set[str] = set()
     for name, data, meta, file_time in loaded:
-        one = _stage_one_batch(name, data, meta, file_time)
+        digest = hashlib.sha256(data).hexdigest()
+        repeated = digest in seen_in_request
+        first_name = seen_in_request.setdefault(digest, name)
+        force_one = bool(force) or _force_import(meta)
+        prior = None if force_one else service.find_source_batch_by_sha(digest)
+        if prior is not None:
+            if repeated and digest not in created_in_request:
+                warnings.append(
+                    f"{name}：与本次拖入里的 {first_name} 是同一份文件（sha256），"
+                    f"按「仍要导入」放行；原批次 {prior['batch_id']} 仍在，请确认确实要重录。")
+            else:
+                skipped.append({
+                    "name": name,
+                    "batch_id": str(prior["batch_id"]),
+                    "pending_count": int(prior.get("pending_count") or 0),
+                    "sha256": digest,
+                    "reason": "source_duplicate",
+                })
+                warnings.append(
+                    f"{name}：已导入过（批次 {prior['batch_id']}，还有 "
+                    f"{int(prior.get('pending_count') or 0)} 道未审），本次未再建批。"
+                    "要重录请点「仍要导入」。")
+                continue
+        one = _stage_one_batch(name, data, _without_ingest_flags(meta), file_time,
+                               source_sha256=digest)
+        created_in_request.add(digest)
         one_jobs = one.pop("jobs", [])
         if one_jobs:
             job_groups.append({"batch_id": one["batch_id"], "jobs": one_jobs,
@@ -159,6 +197,15 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
         warnings.extend(one.get("warnings") or [])
         kinds.extend(one.get("kinds") or [])
         saved_ids.extend(one.get("saved_ids") or [])
+
+    if not batches:
+        # 全部被文件级查重挡下：不建批、不排作业，把「为什么没建」原样交回去。
+        return {
+            "batch_id": "", "batch_ids": [], "batches": [], "saved_ids": [],
+            "warnings": warnings, "ignored": ignored, "kinds": [], "jobs": [],
+            "skipped": skipped, "layout_engine": picked_layout,
+            "recognize_engine": picked_recognize,
+        }
 
     first = batches[0]
     return {
@@ -170,10 +217,31 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
         "warnings": warnings,
         "ignored": ignored,
         "kinds": kinds,
+        "skipped": skipped,
         "layout_engine": picked_layout,
         "recognize_engine": picked_recognize,
         "jobs": job_groups,
     }
+
+
+INGEST_FORCE_KEY = "force_import"
+
+
+def _force_import(meta: Any) -> bool:
+    """这份文件是否带着「仍要导入」标记。
+
+    标记走每份文件的 meta 透传（宿主 relay 原样转交 meta，不必改底座），
+    只在解析入口消费，落批前由 _without_ingest_flags 摘掉，不进公共元数据。
+    """
+    return isinstance(meta, dict) and meta.get(INGEST_FORCE_KEY) is True
+
+
+def _without_ingest_flags(meta: Any) -> Any:
+    """摘掉只给解析入口看的私有键，剩下的才是这一批的公共元数据。"""
+    if not isinstance(meta, dict) or INGEST_FORCE_KEY not in meta:
+        return meta
+    cleaned = {key: value for key, value in meta.items() if key != INGEST_FORCE_KEY}
+    return cleaned
 
 
 def _file_time_of(entry: Any) -> Any:
@@ -196,7 +264,7 @@ def _is_scan_source(name: str) -> bool:
 
 
 def _stage_one_batch(name: str, data: bytes, meta: Any = None,
-                     file_time: Any = None) -> dict[str, Any]:
+                     file_time: Any = None, source_sha256: Any = "") -> dict[str, Any]:
     """一份文件立一个批次。
 
     Word / 文本类先放一条「正在解析」的占位题，识别完就地替换；
@@ -209,7 +277,7 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None,
     scan_only = _is_scan_source(name)
     if scan_only:
         result = service.create_batch(source_backup=backup, source_name=name, scan=True,
-                                     file_time=file_time)
+                                     file_time=file_time, source_sha256=source_sha256)
         warnings = [f"{name}：已按原卷大图导入。页面图渲染完成后，"
                     "识别出的每道题会自动裁好并排进待审池，左侧绿框可拖拽微调。"]
     else:
@@ -219,6 +287,7 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None,
             source_name=name,
             origin="ingest",
             file_time=file_time,
+            source_sha256=source_sha256,
         )
         warnings = []
     if isinstance(meta, dict) and meta:  # 打回重入（卡§2）：元数据原样落批，后切的题经 save_draft 继承

@@ -503,13 +503,17 @@
 
 /* 选项区按「放不放得下」分档：4 列一排 → 2×2 → 1×4（各占一行）。
    两把尺子都写成变量：--ed-choice-gap（选项间最小间距 2em）与
-   --ed-choice-indent（选项区悬挂缩进 2em）。判据里的 W_avail = W − indent，
+   --ed-choice-indent（选项区悬挂缩进 2em＝2 个字符，主公口径）。
+   判据里的 W_avail = W − indent，
    由 ui_columns.js 读这两个变量算出来的像素值，不写死任何 px 断点。
    没有 data-cols 时按 1 列排：JS 没跑或量不出来也只是一列到底，不会溢出。
    列宽用 minmax(0, max-content)：放得下就按内容撑开、放不下就收，绝不顶破容器。 */
 .ed-choices {
   --ed-choice-gap: 2em;    /* 选项盒与盒之间：2 个字符 */
-  --ed-choice-indent: 4em; /* 选项区整体缩进：4 个字符 */
+  /* 选项区整体缩进：2 个字符。改回 2em 前是 4em（14px 字号下 56px +
+     题卡内边距 18px = 从题卡左边缘到 A. 共 74px，看上去像 6 个字符，
+     2026-12-07 用户指认超宽；实测见 .system_generated/option_indent/）。 */
+  --ed-choice-indent: 2em;
   list-style: none;
   margin: 0 0 10px;
   padding: 0 0 0 var(--ed-choice-indent);

@@ -17,6 +17,7 @@ from ...questions import store as questions
 from ..db import (
     BATCH_ID_RE,
     PENDING_ID_RE,
+    SOURCE_SHA256_RE,
     PendingError,
     PendingNotFound,
     connect,
@@ -174,6 +175,42 @@ def _sort_key(created_at: str, batch_id: str) -> tuple[str, str]:
 
 def batch_row(con: sqlite3.Connection, batch_id: str) -> sqlite3.Row | None:
     return con.execute("SELECT * FROM batches WHERE batch_id = ?", (batch_id,)).fetchone()
+
+
+def find_source_batch(source_sha256: Any) -> dict[str, Any] | None:
+    """按原文件 sha256 找「仍有未审题」的批次（文件级查重，v14）。
+
+    只看**池子里真实还有行**的批次：老师把这一批审完（未审归零）之后，同一份卷子
+    再拖进来应当能重新录一遍，不能被历史批次永久卡死。pending_count 列只是缓存，
+    判据一律现数 pending_questions，与批次卡片同一本账。
+
+    同 sha 命中好几批时取建批最早的那一批（created_at + 批次号升序），
+    每次都指向同一个「原来那批」，界面上不会这次说 B-025、下次说 B-040。
+    """
+    text = str(source_sha256 or "").strip().lower()
+    if not SOURCE_SHA256_RE.match(text):
+        return None
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT b.batch_id, b.source_name, b.created_at,"
+            " (SELECT COUNT(*) FROM pending_questions q WHERE q.batch_id = b.batch_id) AS live"
+            " FROM batches b WHERE b.source_sha256 = ?"
+            " ORDER BY b.created_at ASC, b.batch_id ASC",
+            (text,),
+        ).fetchall()
+    finally:
+        con.close()
+    for row in rows:
+        live = int(row["live"] or 0)
+        if live > 0:
+            return {
+                "batch_id": str(row["batch_id"]),
+                "source_name": str(row["source_name"] or ""),
+                "created_at": str(row["created_at"] or ""),
+                "pending_count": live,
+            }
+    return None
 
 
 def refresh_batch(con: sqlite3.Connection, batch_id: str) -> None:

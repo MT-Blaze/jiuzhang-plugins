@@ -62,6 +62,7 @@ from .compare import (  # noqa: F401
     _better,
     _candidate_entry,
     _bank_entry,
+    peer_pool_candidates,
 )
 from .groups import (  # noqa: F401
     bank_fingerprint_map,
@@ -96,7 +97,9 @@ from .scanstore import (  # noqa: F401
 
 # 剔除器只认这两类口径：``batch`` 是「批内互相重复」，``bank`` 是「与主库命中」。
 # API 与前端一律按枚举值分支，不认识具体判定——将来加第三类口径只改枚举与分支。
-DUPLICATE_REASONS = ("batch", "bank")
+# pool 是 v14 的第三类：别的批次里也有像它的题。它**只进候选提示**，绝不进
+# drop_ids / recompute——跨批自动删是明令禁止的（一键剔除仍是批内语义）。
+DUPLICATE_REASONS = ("batch", "bank", "pool")
 
 
 def _read_bank_rows(method: str, provider_id: str) -> list[Any]:
@@ -292,7 +295,8 @@ def _scan_view(stored: dict[str, Any], *, strip_generation: bool) -> dict[str, A
 
 def collect_candidates(pool_rows: list[Any], main_rows: list[Any], *,
                        tier: str | None = None,
-                       fingerprints: dict[str, str] | None = None) -> dict[str, Any]:
+                       fingerprints: dict[str, str] | None = None,
+                       peer_rows: list[Any] | None = None) -> dict[str, Any]:
     """整批初查的**候选清单**（判据 3.1）：在既有判重口径之上产出「重题候选」。
 
     不新写第二个引擎：批内分组完全复用 :func:`group_duplicates`（指纹全等那套），
@@ -390,6 +394,21 @@ def collect_candidates(pool_rows: list[Any], main_rows: list[Any], *,
         if truncated:
             break
 
+    # 跨批候选（v14）：别批未审行只产 reason=pool 提示，带 peer_batch_id；
+    # 绝不进 groups / drop_ids / recompute，跨批不自动删。这条路径与分批扫描
+    # （bankscan.scan_batch）共用 compare.peer_pool_candidates，判据只有一份。
+    peer_result: dict[str, Any] = {
+        "candidates": {}, "compared": 0, "truncated": False,
+        "mode": "off", "peer_scanned": 0, "peer_batches": 0,
+    }
+    if peer_rows:
+        peer_result = peer_pool_candidates(
+            dict(pooled), entries,
+            {entry["id"]: entry["fingerprint"]
+             for entry in (_pool_entry(row) for row in pool_rows)},
+            list(peer_rows), limit=limit)
+        pooled.update(peer_result["candidates"])
+
     ranked = sorted(pooled.values(),
                     key=lambda item: (item["item_id"], bank_dedupe.level_rank(item["level"])))
     for item in ranked:
@@ -402,8 +421,14 @@ def collect_candidates(pool_rows: list[Any], main_rows: list[Any], *,
                                    or item.get("fingerprint") or "")
     kept = ranked[:MAX_CANDIDATES]
     dropped = max(0, len(ranked) - len(kept))
+    pool_count = sum(1 for item in kept if str(item.get("reason") or "") == "pool")
     return {
         "candidates": kept,
+        "pool_candidate_count": pool_count,
+        "peer_scanned": int(peer_result.get("peer_scanned") or 0),
+        "peer_compared": int(peer_result.get("compared") or 0),
+        "peer_mode": str(peer_result.get("mode") or "off"),
+        "peer_truncated": bool(peer_result.get("truncated")),
         "truncated": bool(truncated or dropped),
         "dropped": dropped,
         "compared": compared,
@@ -514,6 +539,14 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
     previous_findings: list[dict[str, Any]] = []
     try:
         pool_rows = _pool_rows_for_scan(key)
+        # 别批未审行（v14）：只喂跨批候选，绝不进 drop_ids。读不到就退化成「没有别批」，
+        # 不让一次读库失败把整批初查打成 failed——那是主库读不通才该有的严重度。
+        try:
+            peer_rows, peer_read_truncated = _peer_pool_rows_for_scan(key)
+        except Exception as error:  # noqa: BLE001 - 跨批提示是增强，不许拖垮初查
+            logging.getLogger("uvicorn.error").warning(
+                "待审批次初查取别批行失败 batch=%s err=%r", key, error)
+            peer_rows, peer_read_truncated = [], False
         # 上一轮被 kill 留下的检查点（同题库、running、游标可读）。接上之后这一轮就是
         # 「从第 N 页接着扫」，而不是把已经扫过的页再扫一遍。
         resume = _resume_point(key, provider)
@@ -534,6 +567,7 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
                     "candidates": resume["candidates"],
                 },
                 on_progress=_progress_writer(key, provider, seq),
+                peer_rows=peer_rows,
             )
         finally:
             with _active_lock:
@@ -571,6 +605,12 @@ def _run_scan(key: str, provider_id: str, seq: int) -> dict[str, Any]:
         "redundant": redundant_total,
         "batch_redundant": batch_count,
         "bank_redundant": bank_count,
+        # 跨批提示（v14）：与上面三个 redundant 不是同一个账本，不进「已剔除」预设。
+        "pool_redundant": int(result.get("pool_redundant") or 0),
+        "peer_scanned": int(result.get("peer_scanned") or 0),
+        "peer_compared": int(result.get("peer_compared") or 0),
+        "peer_mode": str(result.get("peer_mode") or "off"),
+        "peer_truncated": bool(result.get("peer_truncated") or peer_read_truncated),
         "main_scanned": int(result.get("main_scanned") or 0),
         "candidate_count": len(candidates),
         "truncated": bool(result.get("truncated")),
@@ -663,6 +703,34 @@ def _pool_rows_for_scan(batch_id: str) -> list[Any]:
         ).fetchall()
     finally:
         con.close()
+
+
+def _peer_pool_rows_for_scan(batch_id: str,
+                             limit: Any = None) -> tuple[list[Any], bool]:
+    """别批的未审行（跨批候选的输入，v14）：只读、只产提示，绝不进剔除。
+
+    与 _pool_rows_for_scan 分开读是硬约束：把别批行混进本批那一张列表，
+    group_duplicates 就会把两条不同批次的同题配成 batch 组，drop_ids 里立刻多出
+    「别的批次」的题号——跨批自动删是明令禁止的。所以这里是**第二份输入**，
+    只交给 compare.peer_pool_candidates。
+
+    读上限 bankscan.PEER_SCAN_LIMIT；超出时截断并回 truncated=True，如实报。
+    「还有没有更多」用 LIMIT cap+1 探一行，不另发 COUNT 查询。
+    """
+    cap = int(limit or bankscan.PEER_SCAN_LIMIT)
+    if cap <= 0:
+        return [], False
+    con = connect()
+    try:
+        rows = con.execute(
+            "SELECT id, batch_id, doc_json, assets_json, seq FROM pending_questions"
+            " WHERE batch_id <> ? ORDER BY batch_id ASC, seq ASC, id ASC LIMIT ?",
+            (str(batch_id or ""), cap + 1),
+        ).fetchall()
+    finally:
+        con.close()
+    truncated = len(rows) > cap
+    return list(rows[:cap]), truncated
 
 
 def bank_rows_for_candidates(provider_id: str) -> list[Any]:

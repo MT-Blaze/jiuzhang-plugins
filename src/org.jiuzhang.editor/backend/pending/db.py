@@ -31,6 +31,8 @@ POOL_ID_PREFIX = "pool_"
 POOL_ACTION_ID_PREFIX = "pa_"
 POOL_ID_RE = re.compile(r"^pool_[A-Za-z0-9_-]{8,64}$")
 BATCH_ID_RE = re.compile(r"^B-\d{3,}$")
+# 原文件内容指纹（v14）：小写十六进制 sha256，64 位。文件级查重只认它。
+SOURCE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PENDING_DB_FILENAME = "pending.db"
 PENDING_SQLITE_MAGIC = b"SQLite format 3\x00"
 LOCAL_TZ = timezone(timedelta(hours=8))
@@ -49,7 +51,7 @@ POOL_ASSET_PREFIX = "cimg_"
 POOL_ASSET_RE = re.compile(r"^cimg_[0-9a-f]{16}\.(?:png|jpg|webp)$")
 POOL_ASSET_URI_PREFIX = "/static/pool/"
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 MAX_BATCH_QUESTIONS = 500
 
 # 配图的口径与 uploads 那条通道保持一致：只认 PNG / JPEG / WebP 的魔数，
@@ -109,6 +111,9 @@ CREATE TABLE IF NOT EXISTS batches (
     updated_at    TEXT NOT NULL,
     source_backup TEXT NOT NULL DEFAULT '',
     source_name   TEXT NOT NULL DEFAULT '',
+    -- 原文件内容的 sha256（v14，文件级查重）：同一条 sha 且仍有未审题的批次，
+    -- 再拖同一份文件进来就不再建新批。老库由 v13→v14 迁移尽量回填，回填不到的留空串。
+    source_sha256 TEXT NOT NULL DEFAULT '',
     meta_json     TEXT NOT NULL DEFAULT '{}',
     approved_json TEXT NOT NULL DEFAULT '[]',
     total         INTEGER NOT NULL DEFAULT 0,
@@ -196,6 +201,9 @@ CREATE TABLE IF NOT EXISTS dedupe_findings (
     similarity   REAL NOT NULL DEFAULT 0,        -- 骨架相似度：候选行的可解释数字
     fingerprint  TEXT NOT NULL DEFAULT '',
     signals_json TEXT NOT NULL DEFAULT '[]',     -- 可展开的命中/未命中明细（原样回投）
+    -- 跨批候选的对端批次（v14）：reason=pool 时指向「别批」，其余 reason 恒为空串。
+    -- 只作提示，绝不参与 drop_ids / 一键剔除。
+    peer_batch_id TEXT NOT NULL DEFAULT '',
     created_at   TEXT NOT NULL,
     PRIMARY KEY (batch_id, item_id)
 );
@@ -414,6 +422,13 @@ _PAGE_COLUMN_PATCHES = {
     "pending_questions": (("page_no", "INTEGER NOT NULL DEFAULT 1"),),
 }
 
+# v14 新增的两列：批次记原文件 sha256（文件级查重），候选记对端批次号（跨批提示）。
+# 版本号已写着 14、库却还是 v13 形状的半成品（迁移中途断电），走同一个补列分支。
+_SOURCE_SHA_COLUMN_PATCHES = {
+    "batches": (("source_sha256", "TEXT NOT NULL DEFAULT ''"),),
+    "dedupe_findings": (("peer_batch_id", "TEXT NOT NULL DEFAULT ''"),),
+}
+
 
 _DEDUPE_TABLES = ("dedupe_scans", "dedupe_findings")
 # 重题池两张表（军令 #32 · S4）与上面两张同属「本轮新长出来的表」：
@@ -441,7 +456,8 @@ def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
         con.commit()
         return
     patched = False
-    for patches_by_table in (_DEDUPE_COLUMN_PATCHES, _PAGE_COLUMN_PATCHES):
+    for patches_by_table in (_DEDUPE_COLUMN_PATCHES, _PAGE_COLUMN_PATCHES,
+                             _SOURCE_SHA_COLUMN_PATCHES):
         for table, patches in patches_by_table.items():
             if table not in names:
                 continue
@@ -497,6 +513,8 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         _migrate_v11_school_pick_stats(con)
     if version < 13:
         _migrate_v12_region_pick_stats(con)
+    if version < 14:
+        _migrate_v13_source_sha(con)
     # 次序号的索引必须等迁移把列补上再建：
     # 老库里还没有 seq 这一列，先建索引就是一句「no such column: seq」，
     # 整个服务起不来。
@@ -659,6 +677,76 @@ def _migrate_v12_region_pick_stats(con: sqlite3.Connection) -> None:
         text = statement.strip()
         if text:
             con.execute(text)
+
+
+def _sha256_of_file(path: Path) -> str:
+    """算一份原文件副本的 sha256；读不出来回空串（回填失败不许把迁移带崩）。"""
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(65536), b""):
+                digest.update(chunk)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def _source_backup_file(source_backup: Any) -> Path | None:
+    """批次上的原文件副本 → 磁盘路径；认不出、越界、文件不在都回 None。
+
+    存法有两种（与 ``pending/assets.py`` 同一口径）：单个副本是普通相对路径，
+    多个副本是 JSON 数组。回填只认**恰好一份**可读文件——一批拖进好几份文件时，
+    一行 sha 说不清是哪一份，宁可留空也不替老师猜。
+    """
+    raw = str(source_backup or "").strip()
+    if not raw:
+        return None
+    if raw.startswith("["):
+        try:
+            items = wire.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(items, list) or len(items) != 1:
+            return None
+        raw = str(items[0] or "")
+    if not raw or raw.startswith("/") or "\\" in raw:
+        return None
+    parts = [part for part in raw.split("/") if part]
+    if not parts or any(part in (".", "..") for part in parts):
+        return None
+    root = Path(settings.data_dir).resolve()
+    target = root.joinpath(*parts)
+    try:
+        target.resolve().relative_to(root)
+    except ValueError:
+        return None
+    return target if target.is_file() else None
+
+
+def _migrate_v13_source_sha(con: sqlite3.Connection) -> None:
+    """v13 → v14：批次补 source_sha256、候选补 peer_batch_id，并回填旧批次。
+
+    回填口径：source_backup 能解析成**恰好一份**可读文件时才现算 sha256；
+    多文件批次 / 副本已被清掉的批次留空串——空串在查重里就是「这一批没有内容指纹」，
+    绝不会与别的批次误配。回填只读文件、只写这一列，不删任何一行。
+    """
+    have = {str(row[1]) for row in con.execute("PRAGMA table_info(batches)")}
+    if "source_sha256" not in have:
+        con.execute("ALTER TABLE batches ADD COLUMN source_sha256 TEXT NOT NULL DEFAULT ''")
+    have = {str(row[1]) for row in con.execute("PRAGMA table_info(dedupe_findings)")}
+    if "peer_batch_id" not in have:
+        con.execute("ALTER TABLE dedupe_findings ADD COLUMN peer_batch_id TEXT NOT NULL DEFAULT ''")
+    rows = con.execute(
+        "SELECT batch_id, source_backup FROM batches"
+        " WHERE COALESCE(source_sha256, '') = ''").fetchall()
+    for row in rows:
+        path = _source_backup_file(row["source_backup"])
+        if path is None:
+            continue
+        digest = _sha256_of_file(path)
+        if digest:
+            con.execute("UPDATE batches SET source_sha256 = ? WHERE batch_id = ?",
+                        (digest, row["batch_id"]))
 
 
 def _migrate_v2_columns(con: sqlite3.Connection) -> None:

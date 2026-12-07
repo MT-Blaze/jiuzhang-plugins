@@ -165,6 +165,8 @@
   var purgePlan = null;
   var purgeSelected = {};
   var purgeBatchId = "";
+  // 打开剔除面板时那张卡片：跨批提示（v14）只在卡片上有，不另开一次初查。
+  var purgeCard = null;
   var purgeBusy = false;
   // 预填降级的短轮询：补完就停，不做常驻定时器（最多 ~30s，与后台补写同一窗口）。
   var FILL_SWEEP_LIMIT = 25;
@@ -265,9 +267,15 @@
     var groups = Array.isArray(purgePlan.groups) ? purgePlan.groups : [];
     var scanned = Number(purgePlan.scanned) || 0;
     var mainScanned = Number(purgePlan.main_scanned) || 0;
+    // 跨批候选（v14）：只在卡片初查结论里，属于「别的批次」那一类，只提示、不剔除。
+    var peers = Number((purgeCard && purgeCard.dedupe && purgeCard.dedupe.pool_redundant) || 0);
+    var peerNote = peers > 0
+      ? "另有 " + peers + " 道与别的批次疑似重复（跨批只提示，不进入本次剔除）。"
+      : "";
     if (!groups.length) {
       if (batchPurgeSummaryEl) {
-        batchPurgeSummaryEl.textContent = "本批没有重复题（本批实读 " + scanned + " 道，主库 " + mainScanned + " 道已扫描）。";
+        batchPurgeSummaryEl.textContent = "本批没有可剔除的重复题（本批实读 " + scanned
+          + " 道，主库 " + mainScanned + " 道已扫描）。" + peerNote;
       }
       batchPurgeGroupsEl.appendChild(el("p", "ep-purge-empty", "没有可剔除的条目。"));
       if (batchPurgeOkEl) batchPurgeOkEl.hidden = true;
@@ -277,7 +285,7 @@
     if (batchPurgeSummaryEl) {
       batchPurgeSummaryEl.textContent = "本批实读 " + scanned + " 道，主库 " + mainScanned
         + " 道已扫描；共 " + (Number(purgePlan.redundant) || 0) + " 道重复，已默认勾选 "
-        + purgeCheckedIds().length + " 道。";
+        + purgeCheckedIds().length + " 道。" + peerNote;
     }
     groups.forEach(function (group) {
       var block = el("div", "ep-purge-group");
@@ -292,6 +300,7 @@
     purgePlan = null;
     purgeSelected = {};
     purgeBatchId = id;
+    purgeCard = card || null;
     if (batchPurgeSummaryEl) batchPurgeSummaryEl.textContent = "正在扫描本批重复题…";
     if (batchPurgeGroupsEl) batchPurgeGroupsEl.textContent = "";
     if (batchPurgeEmptyEl) batchPurgeEmptyEl.hidden = true;
