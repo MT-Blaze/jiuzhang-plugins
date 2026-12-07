@@ -115,22 +115,35 @@
   // ---------- 审核台（军令 #24）：首屏批次列表，二屏三栏审核 ----------
   var WEEKDAYS = "日一二三四五六";
 
-  /** 批次录入时间 → 「2024-10-31-星期四-15:30」。写的是原卷的本地时间，不做时区换算。 */
+  /**
+   * 完整时刻 → 「2024-10-31-星期四-15:30:27」。只进日期的 title / 读屏标签，不做时区换算。
+   *
+   * 卡片上只画到「日」，秒必须在这一格留着：同一天解析的两批要能分辨先后，
+   * 悬停看到的这一串就是库里的 started_at 原值（到秒）。
+   */
   function batchStamp(createdAt) {
     var text = String(createdAt == null ? "" : createdAt);
-    var hit = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(text);
-    if (!hit) return text.slice(0, 16) || "时间未知";
+    var hit = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/.exec(text);
+    if (!hit) return text.slice(0, 19) || "时间未知";
     var day = new Date(Number(hit[1]), Number(hit[2]) - 1, Number(hit[3]));
     return hit[1] + "-" + hit[2] + "-" + hit[3] + "-星期" + WEEKDAYS.charAt(day.getDay())
-      + "-" + hit[4] + ":" + hit[5];
+      + "-" + hit[4] + ":" + hit[5] + (hit[6] ? ":" + hit[6] : "");
   }
 
-  /** 卡片第二行的短时间：「11-05 12:19」。年份与星期都省掉，把宽度留给原文件名。 */
-  function shortBatchStamp(createdAt) {
-    var text = String(createdAt == null ? "" : createdAt);
-    var hit = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(text);
-    if (!hit) return text.slice(0, 16) || "时间未知";
-    return hit[2] + "-" + hit[3] + " " + hit[4] + ":" + hit[5];
+  /**
+   * 卡片上的日期：「12-07」；跨年才带年份「2025-12-07」。
+   *
+   * 只截到「日」：同一天解析的批次显示同一个日期，谁先谁后由列表顺序承担
+   * （排序仍按完整时刻比，精确到秒）。完整时刻在 title 与读屏标签里，卡片上不显示。
+   */
+  function batchDateLabel(moment) {
+    var text = String(moment == null ? "" : moment);
+    var hit = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+    if (!hit) return text.slice(0, 10) || "时间未知";
+    // 今年内不写年份：一年里的批次都是「月-日」，扫一列就够认。
+    return hit[1] === String(new Date().getFullYear())
+      ? hit[2] + "-" + hit[3]
+      : hit[1] + "-" + hit[2] + "-" + hit[3];
   }
 
   function currentBatch() {
@@ -293,9 +306,14 @@
     observer.observe(button, { childList: true, characterData: true, subtree: true });
   }
 
-  /** 卷名：原文件名优先，老批次才退到批次标签。 */
+  /**
+   * 卷名：原文件名优先，老批次才退到批次标签（标签本身就是时间戳）。
+   *
+   * 两样都没有的畸形批次也不再拿「批次 #B-001」顶上：批次编号不再显示，
+   * 缺名字就如实写「未命名卷」，编号只留在 title / 读屏与日志里。
+   */
   function batchNameOf(card) {
-    return String(card.source_name || card.label || ("批次 #" + card.batch_id));
+    return String(card.source_name || card.label || "未命名卷");
   }
 
   /** 审核完成＝待审归零且不是纯图卷待框选（与卡片变灰同一判据）。 */
@@ -309,14 +327,23 @@
     return zhCollator ? zhCollator.compare(a, b) : a.localeCompare(b, "zh-Hans-CN");
   }
 
+  /**
+   * 排序用的完整时刻（秒级）：开始解析的时刻为准，老批次才退到建批次时刻。
+   *
+   * 卡片上只画到「日」，排序一点精度都不砍——同一天的两批照样能分出先后。
+   */
+  function batchSortTime(card) {
+    return String((card && (card.parse_started_at || card.created_at)) || "");
+  }
+
   function compareBatchCards(left, right) {
     var order = batchView.key === "name"
       ? compareBatchName(left, right)
-      : String(left.created_at || "").localeCompare(String(right.created_at || ""));
+      : batchSortTime(left).localeCompare(batchSortTime(right));
     if (batchView.dir === "desc") order = -order;
     if (order) return order;
     // 同名 / 同一秒的两批固定「新的在前」，两次绘制不会互换位置。
-    var newest = String(right.created_at || "").localeCompare(String(left.created_at || ""));
+    var newest = batchSortTime(right).localeCompare(batchSortTime(left));
     if (newest) return newest;
     return -String(left.batch_id || "").localeCompare(String(right.batch_id || ""));
   }
@@ -409,8 +436,14 @@
   }
 
   /**
-   * 首屏：批次列表。一张卡片只用一行：左边卷名＋小字（时间 / 批次号 / 待审 N/M），
-   * 右边三颗图标按钮（剔除重复 / 删除批次 / 重新识别）＋状态徽标。审完的整行变灰、点不动。
+   * 首屏：批次列表。一张卡片只用一行：
+   *
+   *   卷名 ………… [疑重][初查未完成][待审 3/22]  12-07  [⧉][🗑][↻]
+   *
+   * 左边卷名吃掉余宽；右端依次是状态徽标、待审 N/M、日期、三颗图标按钮。日期是
+   * 固定的一列，所有卡片的日期竖直对齐。日期＝这一批**开始解析**的那一天（底座给
+   * `parse_started_at`，老批次才退到 `created_at`）：不显示时分、不显示批次号、
+   * 不显示池内 / 已保存 / 已裁删的账。审完的整行变灰、点不动。
    *
    * 排序与「只看未完成」都在内存里做（批次数最多几十条，一次 batch_list 就全拿到了），
    * 选择由宿主草稿代持，下次开机照旧。被筛掉的卡片不渲染，不是挪到列表末尾。
@@ -443,17 +476,38 @@
         open.setAttribute("aria-label", "批次 " + card.batch_id + "，" + ledgerText(ledger) + "，点开审核");
         open.addEventListener("click", function () { openBatch(card.batch_id); });
       }
-      // 卷名正常字重；时间 / 批次号 / 待审 N/M 都缩成同一行小灰字。
+      // 卷名吃掉整行余宽；徽标 / 待审 / 日期 / 三颗图标都由 layout.css 的 order 排在右边。
       var main = el("span", "ed-batch-main");
       main.appendChild(el("span", "ed-batch-name", batchNameOf(card)));
-      main.appendChild(el("span", "ed-batch-meta",
-        shortBatchStamp(card.created_at) + " | 批次 #" + card.batch_id));
-      // 抽进池、已保存、已裁删的账只在真发生时补一小段；等式任何时刻都成立。
-      var extra = [];
-      if (ledger.pooled) extra.push("池内 " + ledger.pooled);
-      if (ledger.stored) extra.push("已保存 " + ledger.stored);
-      if (ledger.gone) extra.push("已裁删 " + ledger.gone);
-      if (extra.length) main.appendChild(el("span", "ed-batch-extra", extra.join(" · ")));
+      open.appendChild(main);
+      row.appendChild(open);
+      // 三颗动作按钮统一放进一个固定宽的槽（见 layout.css 的 .ed-batch-actions）：
+      // 有的批次没有【剔除重复】（待审已归零）或没有【重新识别】（没有原卷副本），
+      // 位子照样留着——否则日期列会跟着按钮多少左右乱跳，日期就对不成一条竖线。
+      var actions = el("span", "ed-batch-actions");
+      if (!done && pending >= 1) {
+        renderBatchDedupe(card, row);
+        var purge = el("button", "ed-batch-purge");
+        purge.type = "button";
+        purge.title = "剔除重复：批内重复默认勾选，主库重复另列";
+        purge.setAttribute("aria-label", "批次 " + card.batch_id + " 一键剔除重复题");
+        purge.setAttribute("data-icon", "dedupe");
+        purge.appendChild(batchIcon("dedupe"));
+        purge.addEventListener("click", function () { openPurge(card); });
+        actions.appendChild(purge);
+      }
+      // 删除整批 / 重新识别：兄弟模块各自渲染（它们只往传进来的容器里 append），
+      // 这里把容器换成动作槽，按钮数随批次变、槽宽不变。
+      renderDeleteBatchButton(card, actions);
+      // 失败徽标与清单：独立渲染，下架与否只动这一行。
+      renderBatchFailure(card, row);
+      // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一个小徽标。
+      renderBatchAutofill(card, row);
+      row.appendChild(actions);
+      iconizeBatchButton(row.querySelector(".btn-delete-batch"), "trash");
+      iconizeBatchButton(row.querySelector(".btn-return-batch"), "return");
+      // 右端那一列：徽标（order 2）→ 待审 N/M（3）→ 日期（4）→ 三颗图标（5）。
+      // 待审贴着日期，老师最关心的数字和「哪一天解析的」一眼同框。
       var right = el("span", "ed-batch-right");
       if (pageOnly) {
         // 纯图片卷：还没有题，右侧说的是「原卷几页、等你框选」，不是 0/0。
@@ -468,29 +522,13 @@
         right.appendChild(el("span", "ed-batch-num ed-batch-total", String(total)));
         if (done && !ledger.pooled) right.appendChild(el("span", "ed-batch-check", "✅"));
       }
-      // 待审 N/M 跟时间和批次号同住左半边，老师最关心的数字不必再横跨整行去找。
-      main.appendChild(right);
-      open.appendChild(main);
-      row.appendChild(open);
-      if (!done && pending >= 1) {
-        renderBatchDedupe(card, row);
-        var purge = el("button", "ed-batch-purge");
-        purge.type = "button";
-        purge.title = "剔除重复：批内重复默认勾选，主库重复另列";
-        purge.setAttribute("aria-label", "批次 " + card.batch_id + " 一键剔除重复题");
-        purge.setAttribute("data-icon", "dedupe");
-        purge.appendChild(batchIcon("dedupe"));
-        purge.addEventListener("click", function () { openPurge(card); });
-        row.appendChild(purge);
-      }
-      // 删除整批 / 重新识别：兄弟模块各自渲染，这里只把文字换成内联图标。
-      renderDeleteBatchButton(card, row);
-      // 失败徽标与清单：独立渲染，下架与否只动这一行。
-      renderBatchFailure(card, row);
-      // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一个小徽标。
-      renderBatchAutofill(card, row);
-      iconizeBatchButton(row.querySelector(".btn-delete-batch"), "trash");
-      iconizeBatchButton(row.querySelector(".btn-return-batch"), "return");
+      row.appendChild(right);
+      // 日期只画到「日」（跨年才带年份）；完整时刻留给 title 与读屏标签。
+      var startedAt = String(card.parse_started_at || card.created_at || "");
+      var stamp = el("span", "ed-batch-time", batchDateLabel(startedAt));
+      stamp.title = "开始解析：" + batchStamp(startedAt);
+      stamp.setAttribute("aria-label", stamp.title);
+      row.appendChild(stamp);
       // 行改成了 div（多颗按钮后按钮不能再套按钮），整行的内边距与缝隙就没人接了：
       // hover 还亮着、点下去却不动，老师只当卡了。这里补一层行级点击，
       // 按钮与徽标已经各自绑好动作，只收它们没吃到的那部分。

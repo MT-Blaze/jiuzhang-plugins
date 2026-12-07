@@ -234,7 +234,11 @@ body {
   min-width: 0;
 }
 
-/* 一行一个批次：左边卷名＋小字（时间 / 批次号 / 待审 N/M），右边三颗图标按钮。
+/* 一行一个批次，横向四段靠 order 排（DOM 次序由各模块各管各的，谁也不必改谁）：
+
+   卷名（1，吃掉余宽） → 状态徽标（2） → 待审 N/M（3） → 日期（4） → 三颗图标（5）
+
+   日期是固定的一列：所有卡片的日期因此竖直对齐，扫一列就看得出谁先谁后。
    行是容器，主按钮负责进批次，其余三颗只管动作；整行含内边距压到 48px 以内。 */
 .ed-batch-row {
   display: flex;
@@ -287,6 +291,20 @@ body {
   outline-offset: 2px;
 }
 
+/* 动作按钮槽：固定占三个 28px 的位置（28×3 ＋ 两个 4px 缝 ＝ 92px）。
+   有的批次没有【剔除重复】（待审已归零）或没有【重新识别】（API 种进来的批次
+   没有原卷副本），位子照样留着——不这样，日期列会跟着按钮多少左右乱跳，
+   所有卡片的日期就对不成一条竖线。按钮少的时候靠右站，和满槽时同一竖线收尾。 */
+.ed-batch-actions {
+  order: 5;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 92px;
+}
+
 /* 三颗动作按钮只留图标：28×28 的可点区域、默认低对比、悬停才加深（不逐个描边）。
    文字放在 title / aria-label 里；SVG 是内联图形，不引任何外部图标库。
    用 .ed-batch-row 前缀压住 panel_batch_return.css / failure_surface.css 后加载的
@@ -294,7 +312,7 @@ body {
 .ed-batch-row .ed-batch-purge,
 .ed-batch-row .btn-delete-batch,
 .ed-batch-row .btn-return-batch {
-  order: 3;
+  order: 5;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -354,8 +372,7 @@ body {
   pointer-events: none;
 }
 
-/* 左半边一行：卷名正常字重，时间 / 批次号 / 待审 N/M 都是 12px 灰字。
-   名字先吃宽度、超长打省略号；小字排在同一基线上，卡片因此只有一行。 */
+/* 左半边只剩卷名：名字吃掉这一段的余宽、超长打省略号（徽标与日期另住右端那一列）。 */
 .ed-batch-main {
   flex: 1 1 auto;
   display: flex;
@@ -367,7 +384,7 @@ body {
 }
 
 .ed-batch-name {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   font-size: 14px;
   font-weight: 400;
@@ -378,23 +395,20 @@ body {
   text-overflow: ellipsis;
 }
 
-.ed-batch-meta,
-.ed-batch-extra {
-  /* 时间 / 批次号是固定信息：不让它跟着卷名一起被压缩，卷名先打省略号。 */
-  flex: 0 0 auto;
-  min-width: 0;
-  max-width: 62%;
+/* 日期：只写「月-日」（跨年才带年份），固定一列、右对齐，所有卡片竖直对齐。
+   宽度钉死 68px（容得下「2025-12-01」）：同一年的「12-05」在右边站，左边留白——
+   宁可留白也要让整列左右两边都不动，徽标与待审 N/M 才对得上同一条竖线。
+   完整时刻不画在卡片上，只在 title / aria-label 里；时分秒一秒都没丢，排序照它比。 */
+.ed-batch-time {
+  order: 4;
+  flex: none;
+  width: 68px;
   font-size: 12px;
   line-height: 16px;
   color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
-  overflow: hidden;
+  text-align: right;
   white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.ed-batch-extra {
-  opacity: 0.85;
 }
 
 .ed-batch-left {
@@ -405,7 +419,9 @@ body {
   text-overflow: ellipsis;
 }
 
+/* 待审 N/M：紧挨日期左边，和徽标、日期同住右端那一列。 */
 .ed-batch-right {
+  order: 3;
   flex: none;
   display: flex;
   align-items: baseline;
@@ -778,7 +794,7 @@ body {
 
 /* 失败清单展开时另起一行（100% 宽）：卡片只在老师点开诊断时才变高。 */
 .ed-batch-row > .ed-fail-list {
-  order: 4;
+  order: 6;
 }
 
 /* 初查：有疑似重复才出现，红字短徽标。 */

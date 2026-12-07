@@ -18,7 +18,7 @@ from ...questions import store as questions
 from jzo_plugin_sdk.errors import BankError, BankNotFound
 from ..assets import (backup_path, drop_assets,
                                      remove_batch_files)
-from .batches import batch_card, batch_row, refresh_batch
+from .batches import batch_card, batch_row, read_route, refresh_batch
 from ..db import (
     BATCH_ID_RE,
     PENDING_ASSET_RE,
@@ -208,17 +208,44 @@ def set_batch_pages(batch_id: Any, page_images: Any) -> dict[str, Any]:
     return {"batch_id": text, "batch": card, "page_images": pages}
 
 
+# 解析开工时刻在 ``route_json`` 里的键名。零 schema 迁移：route_json 本身就是先例
+# （``failures`` / ``progress`` 同住一格），批次表一个字节都不动。
+ROUTE_STARTED_KEY = "started_at"
+
+
+def _route_started_at(stored: dict[str, Any], incoming: dict[str, Any]) -> str:
+    """开工时刻只钉一次：先认库里已钉的，再认本次载荷带的，都没有才用当下这一刻。
+
+    解析第一次落盘路由就是开工的那一刻——``ingest.run_ingest_jobs`` 的第一句
+    ``progress`` 是「开始解析 <文件名>」，它立刻经 ``save_route`` 走到这里。
+    之后整份快照重写（识别心跳、失败账、收口）必须把这一格原样带回来，
+    否则每写一次时间就往后跳一次，卡片上的日期也跟着乱跳。
+    """
+    for source in (stored, incoming):
+        value = str(source.get(ROUTE_STARTED_KEY) or "").strip()
+        if value:
+            return value
+    return questions.now_iso()
+
+
 def set_batch_route(batch_id: Any, payload: Any) -> dict[str, Any]:
-    """记解析路由体检（通道 / 文本层 / 乱码）。内部探测器自己写，不接受前端输入。"""
+    """记解析路由体检（通道 / 文本层 / 乱码）。内部探测器自己写，不接受前端输入。
+
+    顺带把**解析开工时刻**钉进 ``route_json.started_at``（只钉第一次）：批次卡片的
+    日期取它而不是 ``created_at``——一次拖 20 个文件时，批次是同一个请求里一口气
+    立起来的（``created_at`` 只差零点几秒），真正开始解析却要排队一个一个来。
+    """
     text = str(batch_id or "").strip()
     if not BATCH_ID_RE.match(text):
         raise PendingNotFound("批次编号不合法")
-    route = payload if isinstance(payload, dict) else {}
+    route = dict(payload) if isinstance(payload, dict) else {}
     con = connect()
     try:
         con.execute("BEGIN IMMEDIATE")
-        if batch_row(con, text) is None:
+        row = batch_row(con, text)
+        if row is None:
             raise PendingNotFound("中转站里没有这个批次")
+        route[ROUTE_STARTED_KEY] = _route_started_at(read_route(row), route)
         con.execute(
             "UPDATE batches SET route_json = ?, updated_at = ? WHERE batch_id = ?",
             (wire.dumps(route, ensure_ascii=False, separators=(",", ":")),

@@ -95,11 +95,16 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
     from ..dedupe import engine as dedupe
 
     batch_id = str(row["batch_id"])
+    route = read_route(row)
     return {
         "batch_id": batch_id,
         "label": str(row["label"]),
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
+        # 开始解析的时刻：解析开工第一次落盘路由时钉进 ``route_json.started_at``
+        # （见 ``bank_batches.set_batch_route``），与建批次时刻可能差几秒到几分钟。
+        # 老批次与不经解析通道立起来的批次没有这一格，给空串——底座不替它编一个。
+        "parse_started_at": str(route.get("started_at") or ""),
         "source_backup": str(row["source_backup"] or ""),
         "source_name": str(row["source_name"] or ""),
         # 库里只有字典主键（region_id / exam_type_id …）：读回时先按字典反查名字，
@@ -118,7 +123,7 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
         # 纯图片卷：批次级永久标记（v10 起落库），左栏据此铺整卷页图而非逐题原图。
         "scan_batch": bool(row["scan_batch"]) if "scan_batch" in row.keys() else False,
         # 解析路由体检（v11）：通道、文本层、乱码提示；只做展示，不自动调 AI。
-        "route": read_route(row),
+        "route": route,
         "page_count": len(_page_images(row)),
         # 后台初查的进程内注解（3.1a）：纯读、不发 IO，无缓存即 pending。
         "dedupe": dedupe.scan_state(batch_id, pooled=pooled, con=con),
