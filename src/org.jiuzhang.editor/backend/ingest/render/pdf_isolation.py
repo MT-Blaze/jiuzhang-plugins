@@ -214,12 +214,25 @@ def windows_crash_event(attempts: int = 3, pause: float = 0.4) -> dict[str, str]
                  "/f:text", "/c:8"],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15,
                 check=False, creationflags=_NO_WINDOW)
-            text = (completed.stdout or b"").decode("utf-8", "replace")
+            raw = completed.stdout or b""
         except (OSError, subprocess.SubprocessError):
             return {}
-        parsed = parse_event_text(text)
-        if parsed:
-            return parsed
+        # wevtutil 的输出编码跟系统区域走（中文 Windows 常是 GBK）：多试几种，
+        # 有一种能读出「异常代码」就够用；都读不出只丢事件日志，退出码照记。
+        try:
+            from locale import getpreferredencoding
+
+            encodings = ["utf-8", getpreferredencoding(False) or "mbcs", "mbcs"]
+        except (ImportError, ValueError):
+            encodings = ["utf-8", "mbcs"]
+        parsed: dict[str, str] = {}
+        for encoding in encodings:
+            try:
+                parsed = parse_event_text(raw.decode(encoding, "replace"))
+            except LookupError:
+                continue
+            if parsed:
+                return parsed
         if attempt + 1 < attempts:
             try:
                 import time
