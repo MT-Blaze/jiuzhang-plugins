@@ -65,7 +65,6 @@
       <div class="ed-batches-head">
         <div class="ed-batches-headtext">
           <h2 class="ed-batches-title">待审核批次</h2>
-          <p class="ed-batches-hint" id="edBatchesHint">点任意一行进入审核。未审完的批次排在最前，审完的沉到底。</p>
         </div>
         <!-- 批次列表右上角的两颗入口并排成一组（窄屏整组换行，按钮不拉伸）：
              模型配置与 API 配置都住画布这一帧，配置视图内联展开，不跨帧发令。
@@ -749,6 +748,8 @@
   <!-- 保存类动作（主保存 / 单题入库 / 自动暂存）共用的「以旧文档为底合并」实现：
        三条路必须先有它，别在各处再写第二份。 -->
   <script src="core_doc_merge.js"></script>
+  <!-- 首屏批次列表的画（一行式卡片 / 排序筛选 / 日期 / 徽标）：先定义，再被 ui_batches.js 取用。 -->
+  <script src="ui_batch_view.js"></script>
   <script src="ui_batches.js"></script>
   <script src="ui_intake.js"></script>
   <script src="ui_meta_hist.js"></script>
