@@ -30,6 +30,8 @@
     var setSwapButton = deps.setSwapButton;
 
     var syncBatchContext = deps.syncBatchContext;
+    // 列表选中是「面板直接接管这一批」的入口：卡片 meta 已经摆上屏，所有权要当场认领。
+    var claimBatchMeta = deps.claimBatchMeta;
     var panelApproveAllEl = deps.dom.panelApproveAllEl;
     var panelApproveEl = deps.dom.panelApproveEl;
     var panelConfidenceEl = deps.dom.panelConfidenceEl;
@@ -253,6 +255,9 @@
       ? current.meta
       : {};
     panel.batchId = current ? String(current.batch_id || "") : "";
+    // 面板上摆的就是 current 这张卡的 meta：认领它，否则这一批的自动同步会被当成
+    // 「上一批的」静默丢掉（2026-12-07 回归：点开已选中的那一批，改什么都存不上）。
+    if (typeof claimBatchMeta === "function") claimBatchMeta(panel.batchId);
     renderBatchMeta();
     if (panelProgressEl) {
       // 首屏右上角不写「批次列表」四个字：列表就在画布上，标题是废话。

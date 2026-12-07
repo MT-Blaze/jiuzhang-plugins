@@ -508,6 +508,8 @@
 
   var uiPanel = window.JzoEditorPanel.create({
     dom: dom,
+    // 循环引用：claimBatchMeta 归更下面的 uiStdName，本块排得靠前，只能等它就位后再取。
+    claimBatchMeta: function () { return uiStdName.claimBatchMeta.apply(uiStdName, arguments); },
     clearDup: uiApprove.clearDupWarning,
     collapseMetaSection: collapseMetaSection, panelSay: panelSay,
     precheckDup: precheckDup,

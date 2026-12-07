@@ -639,9 +639,31 @@
       });
     }
 
+    /**
+     * 面板自己接管了某一批：把这一批 meta 的所有权认领回来。
+     *
+     * 列表选中（ui_panel.js 的 applyListSelection）与「同一批再点一次」（syncBatchContext
+     * 早退）都是面板直接换上这一批的卡片与 meta、不经过 loadBatchMeta。不认领的话
+     * metaBatchId 会一直停在上一批（或空着），这一批自己的自动同步全被当成串批静默丢掉。
+     * 只有面板上的卡片确实是这一批时才认领——「同一批」这个前提不许放宽成猜测。
+     */
+    function claimBatchMeta(batchId) {
+      var id = text(batchId);
+      if (id && !(panel.batchCard && text(panel.batchCard.batch_id) === id)) return false;
+      if (id !== text(panel.batchId)) return false;
+      metaBatchId = id;
+      return true;
+    }
+
     function syncBatchContext(batchId) {
       var id = text(batchId);
-      if (id === text(panel.batchId) && panel.batchCard) return Promise.resolve(null);
+      // 同一批再点一次不算切批，但必须把这一批的 meta 所有权认领回来：
+      // 列表选中已经用卡片 meta 把面板摆好了，这里不认领，自动同步一个字节都不发。
+      if (id === text(panel.batchId) && panel.batchCard
+          && text(panel.batchCard.batch_id) === id) {
+        claimBatchMeta(id);
+        return Promise.resolve(null);
+      }
       return loadBatchMeta(id);
     }
 
@@ -650,6 +672,7 @@
     return {
       applyMetaSync: applyMetaSync,
       bindFields: bindFields,
+      claimBatchMeta: claimBatchMeta,
       displayNameOf: displayNameOf,
       loadBatchMeta: loadBatchMeta,
       onMetaFieldChange: onMetaFieldChange,
