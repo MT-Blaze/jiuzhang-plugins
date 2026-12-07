@@ -216,8 +216,9 @@ body {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
+  /* 两块等宽；极窄时守住 150px 再整块换行，「标签 + 下拉」不拆开。 */
+  flex: 1 1 0;
+  min-width: 150px;
   font-size: 12px;
   color: var(--ink-soft);
 }
@@ -228,10 +229,10 @@ body {
 }
 
 .ed-engine-select {
-  /* 固定一档宽度：选项由 registry 动态注入，宽度不许随名单长短跳动；
-     极窄时允许收缩（min-width: 0），块内文字宁裁不溢出。 */
-  flex: 0 1 132px;
-  width: 132px;
+  /* 一档基准宽度（200px，容得下最长的「面壁 MiniCPM-V-2.6（本地）」）：选项由
+     registry 动态注入，宽度不许随名单长短跳动；窄窗按块宽等比收缩，块内文字宁裁不溢出。 */
+  flex: 1 1 200px;
+  width: 200px;
   min-width: 0;
   height: 32px;
   padding: 0 8px;
