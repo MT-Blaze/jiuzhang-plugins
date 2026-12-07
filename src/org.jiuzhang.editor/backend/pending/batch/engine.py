@@ -27,7 +27,7 @@ def approve_engine(
 
     doc = ensure_contract_defaults(doc)
     doc.pop("id", None)
-    mapping = move_assets_to_uploads(assets)
+    mapping = move_assets_to_uploads(assets, pending_id)
     rewrite_asset_uris(doc, mapping)
     try:
         created = backend_client.call("bank.provider", "create_question", doc)

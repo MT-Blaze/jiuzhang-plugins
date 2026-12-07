@@ -582,7 +582,7 @@ def _merge_solution(pending_id: str, provider_id: str, existing_id: str,
     body = str(document.get("solution") or "").strip()
     if not body:
         raise PendingError("这一条没有解析，没有能并成「解法二」的内容")
-    mapping = move_assets_to_uploads(item.get("assets") or [])
+    mapping = move_assets_to_uploads(item.get("assets") or [], pending_id)
     try:
         rewrite_asset_uris(document, mapping)
         current = backend_client.call("bank.provider", "get_question", existing_id)
@@ -665,7 +665,7 @@ def approve(pending_id: str, provider_id: str, *, force: bool = False,
     if existing and merge:
         return _merge_solution(pending_id, provider_id, existing, document, item)
 
-    mapping = move_assets_to_uploads(assets)
+    mapping = move_assets_to_uploads(assets, pending_id)
     rewrite_asset_uris(document, mapping)
     sync_dictionary_schools(provider_id, document)
     try:

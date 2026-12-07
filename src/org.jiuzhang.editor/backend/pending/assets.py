@@ -1,7 +1,9 @@
 """中转站的物理文件层：暂存配图、原文件只读副本与入库时的搬迁。
 
-三条硬规矩：
+四条硬规矩：
 - 图片只认魔数，解码后硬上限 8 MiB，文件名一律底座生成——请求自报的 MIME 不作数；
+- **同一份内容只存一份**：切图按 sha256 寻址，同内容已存在就复用已有文件名，
+  不再写第二个副本；文件名只跟内容走，复用永远不改旧引用；
 - 池子里的题在审核期间，配图只落 ``pending_assets/``，被否决的题连一张图都不许留在
   主库资源目录里；未审数归零时原文件副本与残留切图**物理删除**，磁盘不养废纸；
 - 入库那一刻才把 ``pimg_x`` 搬进 ``uploads/`` 并改名 ``img_x``；写主库失败就原样搬回，
@@ -19,6 +21,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
@@ -40,6 +43,7 @@ from .db import (
     PendingError,
     UPLOAD_ASSET_PREFIX,
     UPLOAD_ASSET_URI_PREFIX,
+    connect,
     pending_assets_dir,
     pool_assets_dir,
 )
@@ -81,8 +85,58 @@ def decode_data_url(data_url: Any) -> tuple[str, bytes]:
     return actual, raw
 
 
-def write_pending_asset(raw: bytes, mime: str) -> str:
-    """配图落进 ``pending_assets/``：文件名底座生成，先写临时文件再原子改名。"""
+def _content_asset_name(mime: str, digest: str) -> str:
+    """内容寻址的文件名：同一份字节永远算出同一个名字。"""
+    return PENDING_ASSET_PREFIX + digest[:16] + EXTENSIONS[mime]
+
+
+def _atomic_write(target: Path, raw: bytes) -> None:
+    """先写同目录临时文件再原子改名：半截文件不会以图片身份被读到。"""
+    temp = target.parent / (".pending-" + secrets.token_hex(8) + ".tmp")
+    try:
+        temp.write_bytes(raw)
+        os.replace(temp, target)
+    finally:
+        if temp.exists():
+            temp.unlink()
+
+
+def _same_bytes(target: Path, raw: bytes) -> bool:
+    """已有那份是不是同一份字节：先看大小，再逐字节比。"""
+    try:
+        if target.stat().st_size != len(raw):
+            return False
+        return target.read_bytes() == raw
+    except OSError:
+        return False
+
+
+def _find_same_content(root: Path, raw: bytes, extension: str, skip: str = "") -> str:
+    """在老版本随机名落下的文件里找同内容的那一份。
+
+    先按大小筛、再逐字节比：只读同一尺寸的候选，不把整个目录的字节读一遍。
+    """
+    try:
+        entries = list(os.scandir(root))
+    except OSError:
+        return ""
+    size = len(raw)
+    for entry in entries:
+        name = entry.name
+        if name == skip or not name.endswith(extension) or not PENDING_ASSET_RE.match(name):
+            continue
+        try:
+            if entry.stat().st_size != size:
+                continue
+            if (root / name).read_bytes() == raw:
+                return name
+        except OSError:
+            continue
+    return ""
+
+
+def _write_unique_asset(raw: bytes, mime: str) -> str:
+    """整份内容单独落一份、不与他人共用（页面图等批次独占的资产走这条）。"""
     root = pending_assets_dir()
     root.mkdir(parents=True, exist_ok=True)
     for _ in range(5):
@@ -90,15 +144,41 @@ def write_pending_asset(raw: bytes, mime: str) -> str:
         target = root / name
         if target.exists():
             continue
-        temp = root / (".pending-" + secrets.token_hex(8) + ".tmp")
-        try:
-            temp.write_bytes(raw)
-            os.replace(temp, target)
-        finally:
-            if temp.exists():
-                temp.unlink()
+        _atomic_write(target, raw)
         return name
     raise PendingError("生成配图文件名失败，请重试")
+
+
+def write_pending_asset(raw: bytes, mime: str) -> str:
+    """配图落进 ``pending_assets/``，**按内容寻址**：同一份内容只占一个文件。
+
+    文件名由内容指纹算出（``pimg_<sha256 前 16 位>.<ext>``）：写盘前先算指纹，
+    已有同内容的一份（含老版本随机名落下的那种）就直接复用它的文件名，不写第二份。
+    并发写同一内容时两侧算出同一个名字，``os.replace`` 原子收敛成一份。
+    文件名只跟内容走，复用不会改动任何旧引用。
+    """
+    extension = EXTENSIONS.get(mime)
+    if not extension:
+        raise PendingError("配图格式不支持")
+    digest = hashlib.sha256(raw).hexdigest()
+    root = pending_assets_dir()
+    root.mkdir(parents=True, exist_ok=True)
+    target = root / _content_asset_name(mime, digest)
+    if _same_bytes(target, raw):
+        return target.name
+    existing = _find_same_content(root, raw, extension, skip=target.name)
+    if existing:
+        return existing
+    if target.exists():
+        # 16 位指纹撞上了另一份内容（概率可忽略，也防半截文件）：绝不覆盖，退回随机名。
+        return _write_unique_asset(raw, mime)
+    try:
+        _atomic_write(target, raw)
+    except OSError:
+        # 并发写同一份：另一个线程刚把它原子改名到位，字节一样就算成功。
+        if not _same_bytes(target, raw):
+            raise PendingError("配图写入失败，请重试") from None
+    return target.name
 
 
 _SVG_FORBIDDEN = ("<script", "<foreignobject", "javascript:", " onload=", " onerror=")
@@ -107,9 +187,11 @@ _SVG_FORBIDDEN = ("<script", "<foreignobject", "javascript:", " onload=", " oner
 def write_generated_asset(raw: bytes, mime: str) -> str:
     """底座自己渲染出来的页面图落盘（原卷页）。
 
-    与 :func:`write_pending_asset` 的区别只在入口：这条只收底座生成的内容，
-    不接受任何请求载荷。SVG 是文本页面的还原图，落盘前要过一遍禁用元素检查，
-    保证它能当 ``<img>`` 读、当不了脚本容器。
+    与 :func:`write_pending_asset` 的区别有两处：一是只收底座生成的内容，不接受
+    任何请求载荷；二是**不做内容复用**——页图归它所在的那一批，批次收口要整份
+    删掉，跟别的批次共用一个文件会让「删一批」动到另一批还在读的图。SVG 是文本
+    页面的还原图，落盘前要过一遍禁用元素检查，保证它能当 ``<img>`` 读、当不了
+    脚本容器。
     """
     if mime not in EXTENSIONS:
         raise PendingError("页面图格式不支持")
@@ -127,7 +209,7 @@ def write_generated_asset(raw: bytes, mime: str) -> str:
         actual = _sniff_mime(raw)
         if actual != mime:
             raise PendingError("页面图魔数与声明格式不一致")
-    return write_pending_asset(raw, mime)
+    return _write_unique_asset(raw, mime)
 
 
 def asset_path(name: str) -> Path:
@@ -168,16 +250,59 @@ def rewrite_asset_uris(document: dict[str, Any], mapping: dict[str, str]) -> Non
                 image["uri"] = new_uri
 
 
+def _referenced_names(table: str, columns: tuple[str, ...], names: Iterable[str],
+                      exclude: tuple[str, str] | None = None) -> set[str]:
+    """``table`` 里 ``columns`` 这些 JSON 文本列还引没引用这些文件名。
+
+    表名与列名只由本模块的字面量传入，不接外部参数拼 SQL。库读不出来就把
+    全部名字都当「还有人在用」——宁可留着文件当垃圾，也不让清理动作删数据。
+    """
+    wanted = [str(name) for name in names if name]
+    if not wanted:
+        return set()
+    try:
+        con = connect()
+    except (PendingError, sqlite3.Error):
+        return set(wanted)   # 库读不出来就全当有人在用：留着文件，绝不冒险删
+    try:
+        where = " OR ".join(column + " LIKE ?" for column in columns)
+        sql = "SELECT 1 FROM " + table + " WHERE (" + where + ")"
+        if exclude:
+            sql += " AND " + exclude[0] + " <> ?"
+        sql += " LIMIT 1"
+        found: set[str] = set()
+        for name in wanted:
+            params: tuple[Any, ...] = tuple("%" + name + "%" for _ in columns)
+            if exclude:
+                params += (exclude[1],)
+            if con.execute(sql, params).fetchone() is not None:
+                found.add(name)
+        return found
+    except sqlite3.Error:
+        return set(wanted)
+    finally:
+        con.close()
+
+
 def drop_assets(assets: Iterable[dict[str, Any]]) -> list[dict[str, str]]:
     """把配图从 ``pending_assets/`` 里删掉，返回删不掉的（否决与入库失败都走这条）。
 
-    删不掉的残留文件不该让整次操作失败：它只是垃圾，不是数据；但要把名字
-    交回去，批次卡才能如实说「这几份没删掉」。
+    **还有题在用就留着**：内容复用之后同一个文件名可能被不止一道题引着，
+    谁先退场就把文件带走，剩下的那道立刻成死链。删不掉的残留文件不该让整次
+    操作失败：它只是垃圾，不是数据；但要把名字交回去，批次卡才能如实说
+    「这几份没删掉」。
     """
-    failed: list[dict[str, str]] = []
+    names: list[str] = []
     for item in assets or []:
-        name = str(item.get("name") or "")
-        if not PENDING_ASSET_RE.match(name):
+        name = str((item or {}).get("name") or "")
+        if PENDING_ASSET_RE.match(name) and name not in names:
+            names.append(name)
+    root = pending_assets_dir()
+    present = [name for name in names if (root / name).is_file()]
+    keep = _referenced_names("pending_questions", ("doc_json", "assets_json"), present)
+    failed: list[dict[str, str]] = []
+    for name in names:
+        if name in keep:
             continue
         path = pending_assets_dir() / name
         try:
@@ -268,27 +393,62 @@ def store_source_backup(filename: str, data: bytes) -> str:
     target = folder / f"{stamp}_{secrets.token_hex(3)}_{safe}"
     target.write_bytes(data)
     return f"{PENDING_SOURCES_DIRNAME}/{target.name}"
-def move_assets_to_uploads(assets: list[dict[str, Any]]) -> dict[str, str]:
+
+
+def _upload_target_name(source_name: str, source_prefix: str) -> str:
+    """主库资源目录里的目标名：先按号段一一对应，撞名再补一段随机后缀。
+
+    撞名说明主库已经有一份同名（内容相同）的图：这时另起一个名字，
+    是为了让「写库失败把图搬回去」只撤得掉本次这一份，撤不到别人正在读的那份。
+    """
+    uploads_root = Path(settings.uploads_dir)
+    base = UPLOAD_ASSET_PREFIX + source_name[len(source_prefix):]
+    if not (uploads_root / base).exists():
+        return base
+    stem, extension = os.path.splitext(base)
+    for _ in range(5):
+        candidate = stem + "_" + secrets.token_hex(4) + extension
+        if not (uploads_root / candidate).exists():
+            return candidate
+    raise PendingError("生成主库配图文件名失败，请重试")
+
+
+def move_assets_to_uploads(assets: list[dict[str, Any]],
+                           pending_id: str = "") -> dict[str, str]:
     """把配图从 ``pending_assets/`` 搬进 ``uploads/``，返回「旧 uri → 新 uri」。
 
     文件名也跟着换：池子里叫 ``pimg_x.png``，进主库后叫 ``img_x.png``——
     两套目录的名字空间本来就该分开，不然主库里会出现一堆 ``pimg_`` 开头的文件。
+
+    **还有别的题在用的那一份只复制、不搬走**：内容复用之后同一个文件可能被两道题
+    共着，搬走就把另一道的题图搬成了死链；等最后一道题入库或退场，池子里那份由
+    :func:`drop_assets` 按引用收掉。
     """
     mapping: dict[str, str] = {}
     uploads_root = Path(settings.uploads_dir)
     uploads_root.mkdir(parents=True, exist_ok=True)
+    names = [str((asset or {}).get("name") or "") for asset in assets]
+    pending_root = pending_assets_dir()
+    present = [name for name in names if PENDING_ASSET_RE.match(name)
+               and (pending_root / name).is_file()]
+    shared = _referenced_names("pending_questions", ("doc_json", "assets_json"), present,
+                               exclude=("id", pending_id) if pending_id else None)
     for asset in assets:
-        name = str(asset.get("name") or "")
+        name = str((asset or {}).get("name") or "")
         if not PENDING_ASSET_RE.match(name):
             continue
         source = asset_path(name)
         if not source.is_file():
             continue
-        target_name = UPLOAD_ASSET_PREFIX + name[len(PENDING_ASSET_PREFIX):]
+        target_name = _upload_target_name(name, PENDING_ASSET_PREFIX)
         target = uploads_root / target_name
-        shutil.move(str(source), str(target))
+        if name in shared:
+            shutil.copyfile(str(source), str(target))
+        else:
+            shutil.move(str(source), str(target))
         mapping[PENDING_ASSET_URI_PREFIX + name] = UPLOAD_ASSET_URI_PREFIX + target_name
     return mapping
+
 
 def copy_pool_assets_to_uploads(assets: Iterable[dict[str, Any]]) -> dict[str, str]:
     """把**重题池**的成品图复制进 ``uploads/``，返回「旧 uri → 新 uri」。
@@ -307,7 +467,7 @@ def copy_pool_assets_to_uploads(assets: Iterable[dict[str, Any]]) -> dict[str, s
         source = pool_asset_path(name)
         if not source.is_file():
             continue
-        target_name = UPLOAD_ASSET_PREFIX + name[len(POOL_ASSET_PREFIX):]
+        target_name = _upload_target_name(name, POOL_ASSET_PREFIX)
         target = uploads_root / target_name
         if not target.is_file():
             shutil.copyfile(str(source), str(target))
@@ -356,13 +516,16 @@ def copy_pending_asset_to_pool(asset: Any) -> dict[str, Any]:
 def drop_pool_assets(assets: Iterable[dict[str, Any]]) -> int:
     """只删 ``pool_assets/`` 里的那几份；``pending_assets/`` 与 ``uploads/`` 一个字节不碰。
 
-    目录分开之后，「池里 delete 删到批次还在用的图」这件事在物理上就不成立了，
-    不需要再回查别的表引用（S4 留的那条过渡规则到此收口）。
+    目录分开之后，「池里 delete 删到批次还在用的图」这件事在物理上就不成立了。
+    但池内条目之间仍可能同图：同内容的 ``pimg_`` 抽走时落成同一个 ``cimg_`` 名字，
+    这一条退场前要先问一句「还有别的池内条目引着它吗」，有就留着。
     """
+    names = [str((item or {}).get("name") or "") if isinstance(item, dict) else ""
+             for item in assets or []]
+    keep = _referenced_names("duplicate_pool", ("doc_json", "assets_json"), names)
     deleted = 0
-    for item in assets or []:
-        name = str((item or {}).get("name") or "") if isinstance(item, dict) else ""
-        if not POOL_ASSET_RE.match(name):
+    for name in names:
+        if name in keep or not POOL_ASSET_RE.match(name):
             continue
         path = pool_assets_dir() / name
         try:
@@ -408,12 +571,22 @@ def rewrite_uri_text(text: str, mapping: dict[str, str]) -> str:
 
 
 def restore_assets(mapping: dict[str, str]) -> None:
-    """写库没过：把已经搬进主库资源目录的配图搬回池子。"""
+    """写库没过：把已经搬进主库资源目录的配图搬回池子。
+
+    共享的那一份当时是**复制**过去的：池子里原件还在，就只把这次复制到主库的
+    副本删掉，绝不把池子里的原件再覆盖一遍；只有搬走的那种才需要搬回来。
+    """
     for old_uri, new_uri in mapping.items():
         name = old_uri[len(PENDING_ASSET_URI_PREFIX):]
         target_name = new_uri[len(UPLOAD_ASSET_URI_PREFIX):]
         try:
-            shutil.move(str(Path(settings.uploads_dir) / target_name),
-                        str(asset_path(name)))
+            source = Path(settings.uploads_dir) / target_name
+            if not source.is_file():
+                continue
+            pending = asset_path(name)
+            if pending.is_file():
+                source.unlink()
+            else:
+                shutil.move(str(source), str(pending))
         except (OSError, PendingError):
             pass
