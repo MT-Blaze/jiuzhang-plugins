@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 from contextlib import closing
@@ -18,6 +19,7 @@ from ..render import pdf as page_pdf
 from . import mineru_download
 from . import mineru_extract
 from . import shared as recognize_shared
+from . import whole_text
 from .whole_anchor import HEAD_RE, document_of, region_anchors, repair
 
 MINERU_WHOLE_WAIT_SECONDS = 900.0
@@ -361,7 +363,14 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
              "整卷 MinerU 解析失败（%s），保留本地切图。" % reason[:120], 0, total)
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
-    parsed, tail = split_with_tail(str(outcome.get("markdown") or ""))
+    markdown = str(outcome.get("markdown") or "")
+    parsed, tail = split_with_tail(markdown)
+    # 原文留在批次 route 上：本地切题失败/事后重切都不再让云端清单跟着丢
+    # （B-003 曾因密度闸拒切把已回的整卷结果丢掉，题干只能由裁图重认）。
+    whole_text.stash(
+        route, markdown,
+        sha=(hashlib.sha256(bytes(decision.get("data"))).hexdigest()
+             if decision.get("data") else ""))
     queues: dict[int, list[int]] = {}
     for index in indexes:
         base = items[index].get("question") if isinstance(
@@ -413,6 +422,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             if recognize_shared.save_back(items[index], document, batch_id,
                                           "ingest.mineru", failure):
                 filled_indexes.append(index)
+                whole_text.mark(route, number, "whole")
             else:
                 # 契约拒收原文交给失败账：只写「池子写入被拒」等于把可修的原因吞掉。
                 _append_failure(route, WHOLE_STEP,

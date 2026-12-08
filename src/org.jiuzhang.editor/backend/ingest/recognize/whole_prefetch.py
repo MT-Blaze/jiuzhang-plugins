@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import queue
 import threading
 import time
 from typing import Any, Callable
 
 from . import mineru_whole
+from . import whole_text
 
 # 事件循环搬运阶段事件的间隔：心跳本身按 5 秒合并，这里只决定"多久看一次"。
 PUMP_SECONDS = 0.1
@@ -218,13 +220,24 @@ def _drain_into(handle: WholePrefetch | None,
 async def settle_empty(handle: WholePrefetch, route: dict[str, Any],
                        on_stage: Callable[[dict[str, Any]], None] | None = None
                        ) -> None:
-    """本地没有可回填的占位：云端结果不落池，如实记一条提醒/失败，不造假题。"""
+    """本地没有可回填的占位：云端结果不落池，但**原文先存下来**，绝不跟着丢。
+
+    旧口径只记一句「没有占位」就把 Markdown 扔掉；老师重新切完再点识别时，题干
+    只能由裁图重认，而裁图边界会把下一问切进邻题（B-003 第 15 题实测少一问）。
+    现在原文留在批次 route（``whole_text.stash``），重切后按题号回填，一题都不造假。
+    """
     outcome = await handle.settle(on_stage)
     if outcome.get("ok") and str(outcome.get("markdown") or "").strip():
+        decision = getattr(handle, "decision", None)
+        data = decision.get("data") if isinstance(decision, dict) else b""
+        # 暂存与原卷字节的 sha 绑在一起：换了原卷就不认旧卷文；拿不到字节就不盖章。
+        sha = hashlib.sha256(bytes(data)).hexdigest() if data else ""
+        numbers = whole_text.stash(route, outcome.get("markdown"), sha=sha)
         # 失败账只有 mineru_whole 那一份口径，这里直接复用，不另写一套语义。
-        mineru_whole._append_failure(route, mineru_whole.MISSING_STEP,
-                                     "整卷回来了但本地没有可回填的占位，保留页图",
-                                     severity="warn")
+        mineru_whole._append_failure(
+            route, mineru_whole.MISSING_STEP,
+            "整卷已回 %d 题：本地没有可挂图的占位，题干已暂存，重切后按题号回填" % len(numbers),
+            severity="warn")
     elif not outcome.get("ok"):
         reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         mineru_whole._record_failure(route, reason, reason)

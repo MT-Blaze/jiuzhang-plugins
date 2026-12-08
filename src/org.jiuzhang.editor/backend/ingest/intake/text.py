@@ -208,6 +208,11 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     # 整份文档的题干/选项/答案/解析都走这一处，保证同一文本只洗一遍。
     stem = notation.clean(question_parser.normalize_latex(stem))
     stem = dollar_number.unwrap_bare_number_dollars(stem)[0]
+    # 卷面大题标题只用来定题型（标题写了「填空题」就按填空收），标题本身由
+    # clean_recognized_text 剥掉、不许留在题干里（2026-12-08）。整段只剩标题
+    # （剥完是空串）时题型仍按正文特征收敛，不拿标题给空壳题定类型。
+    head = question_text.strip_section_heads(stem)
+    section = head["kind"] if head["changed"] else ""
     clean_options = [
         {"key": option["key"],
          "content": dollar_number.unwrap_bare_number_dollars(
@@ -217,10 +222,14 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     if clean_options:
         keys = match_choice_keys(answer_text, clean_options)
         # 速查表里 2 个以上字母就是多选：答案本身就是最硬的依据，不靠题干自报。
-        multi = len(keys) >= 2 or "（多选）" in stem or "(多选)" in stem
+        multi = (len(keys) >= 2 or "（多选）" in stem or "(多选)" in stem
+                 or section == "multiple_choice")
         kind = "multiple_choice" if multi else "single_choice"
-    elif blanks > 0:
+    elif blanks > 0 or section == "fill_blank":
+        # 填空横线被识别甩丢了也要按填空收：标题说填空就是填空。
         kind, keys = "fill_blank", []
+    elif section in ("solution", "proof"):
+        kind, keys = section, []
     else:
         kind, keys = "solution", []
     # 识别/直取出口统一清洗：折行、漏网记号、作答位（军令 #52）。

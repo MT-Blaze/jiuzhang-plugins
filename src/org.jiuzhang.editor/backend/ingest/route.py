@@ -28,17 +28,28 @@ logger = logging.getLogger(__name__)
 INGEST_BAD_RATE_THRESHOLD = recognize_router.BAD_RATE_THRESHOLD
 
 
+# route 快照重写时从库里保全的键：失败账、过程流水、整卷原文与题干来源。
+#
+# ``whole_markdown``（整卷原文）与 ``stem_sources``（哪题取整卷、哪题退回裁图）
+# 必须跟失败账同一个待遇：重切/重跑解析会拿一份全新快照重写批次，快照里不必带
+# 它们，但也不能因为没带就把云端真相丢掉——B-003 就是重切一次就把整卷结果弄没了。
+_STICKY_KEYS = ("failures", "progress", "whole_markdown", "whole_markdown_sha",
+                "markdown_questions", "stem_sources", "whole_text",
+                "whole_text_repairs")
+
+
 def save_route(service: Any, batch_id: str, route: dict[str, Any]) -> None:
     """路由标记是增强信息：写不进去只影响提示，绝不回滚已入池的题目。
 
     失败显性化（2026-11-18 卡）：识别调度员中途会用全新 route 快照重写批次，
     快照里没带 failures/progress 时把库里已有的那两份旧账保全进来，
-    成因与过程流水不因快照重写而丢。note 等其余键语义一字不动。
+    成因与过程流水不因快照重写而丢。整卷原文与题干来源同一口径（见 _STICKY_KEYS）。
+    note 等其余键语义一字不动。
     """
     try:
-        if "failures" not in route or "progress" not in route:
+        if any(key not in route for key in _STICKY_KEYS):
             stored = service.read_batch_route(batch_id)
-            for key in ("failures", "progress"):
+            for key in _STICKY_KEYS:
                 if key not in route and stored.get(key):
                     route[key] = stored[key]
         service.set_batch_route(batch_id, route)

@@ -60,6 +60,16 @@ def plan(engine: Any) -> tuple[str, ...]:
     return ()
 
 
+def _whole_text_note(outcome: dict[str, Any]) -> str:
+    """整卷文本回填了几道、几道退回裁图：老师一眼看出题干是从哪来的。"""
+    summary = outcome.get("whole_text") if isinstance(outcome.get("whole_text"), dict) else {}
+    whole = int(summary.get("whole") or 0)
+    if not whole:
+        return ""
+    return "其中 %d 道题干取自整卷文本（裁图只作对照图），%d 道退回裁图识别。" % (
+        whole, int(summary.get("fallback") or 0))
+
+
 def _surface(route: dict[str, Any], step: str, reason: str, detail: str) -> None:
     """失败进失败清单（复用失败显性化资产）：人话成因＋现场，可重试。"""
     failures = route.setdefault("failures", [])
@@ -106,14 +116,15 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
     pending = list(range(total)) if indexes is None else list(indexes)
     steps = plan(picked)
     if steps == ("ai",):
+        # route 一起交下去：题干优先取整卷文本，route 上暂存的整卷原文就是取块的地方。
         ai = await recognize_shared.guard(recognize_ai.run, batch_id, items, "all",
                                           {"total": total, "bad": total, "rate": 1.0,
-                                           "bad_indexes": pending})
+                                           "bad_indexes": pending}, route)
         pending = recognize_shared.remaining(pending, ai)
         route["mode"] = picked
         if ai.get("ok") and not pending:
             route["note"] = "云端 AI OCR 逐题识别完成：%d/%d 道回填成功。" % (
-                ai["filled"], ai["attempted"])
+                ai["filled"], ai["attempted"]) + _whole_text_note(ai)
         else:
             reason = "云端 AI OCR 识别未全部成功（%s），只走选中引擎，不降级，保留本地切图待人工核对。" % (
                 ai.get("detail") or "不可用")
