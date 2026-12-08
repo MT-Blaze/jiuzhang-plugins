@@ -320,8 +320,9 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                                            "total": total}
             _progress(on_progress, route)
             continue
+        # 本地 VLM 也是转写：答案来自图上印的，不是它自己算的。
         document = recognize_shared.document_from_ai(
-            outcome["question"], item.get("question") or {})
+            outcome["question"], item.get("question") or {}, task="ocr")
         document = recognize_shared.merge_local(document, item.get("question") or {})
         if recognize_shared.save_back(item, document, batch_id, "ingest.vlm_local"):
             filled_indexes.append(index)

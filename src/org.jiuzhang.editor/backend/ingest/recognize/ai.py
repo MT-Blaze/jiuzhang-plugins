@@ -52,7 +52,7 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
         if not outcome.get("ok") or not outcome.get("question"):
             return False
         document = recognize_shared.document_from_ai(
-            outcome["question"], item.get("question") or {})
+            outcome["question"], item.get("question") or {}, task="ocr")
         return recognize_shared.save_back(item, document, batch_id, "ingest.ai_fill")
 
     results = await asyncio.gather(*(one(index) for index in indexes),

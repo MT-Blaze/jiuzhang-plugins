@@ -88,6 +88,22 @@ SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题
 """
 
 
+def _mark_answer(question: dict[str, Any], task: str) -> dict[str, Any]:
+    """产出了答案就按任务类型挂来源标记；没答案就一个字都不加。
+
+    识别/转写（`ocr`）只是把图上印着的答案读下来，来源仍是原卷 → `original`；
+    解题（`solve`）是模型自己推导 → `ai_solved`。分流规则住在
+    `ingest.answer_extract.source_for_task`，认不出的任务保守按 `ai_solved`。
+    延迟 import：识别模块与录题后端互不依赖顶层加载顺序。
+    """
+    from ...ingest import answer_extract
+
+    if isinstance(question, dict) and str(question.get("answer") or "").strip():
+        answer_extract.mark_answer_source(
+            question, answer_extract.source_for_task(task))
+    return question
+
+
 def _resolve_image(uri: str) -> tuple[str, str]:
     """同源图片路径 → data URL。返回 ``(data_url, 失败原因)``。"""
     text = str(uri or "").strip()
@@ -417,6 +433,7 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
     question["type"] = kind
     question["answer"] = answer_text
     question["solution"] = solution_text
+    _mark_answer(question, "solve")
     note = _raw_text(note_text, 200)
     if polished["warnings"]:
         note = "；".join(([note] if note else []) + polished["warnings"])
@@ -522,6 +539,7 @@ async def recognize(
             }
         if not question["stem"]:
             return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
+        _mark_answer(question, binding.task)
         source = build_exam_source(question)
         note = str(result.get("note") or "")[:200]
         if warnings:

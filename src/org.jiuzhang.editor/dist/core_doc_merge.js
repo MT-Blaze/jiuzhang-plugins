@@ -87,12 +87,28 @@
     return doc;
   }
 
+  /**
+   * 存成功之后把这一题的「上次存的那一份」对齐：答案换没换、来源标记还在不在，
+   * 下一次保存都拿它当基线比。丢掉这一步，老师改完答案再存一次，旧标记会借
+   * 旧文档原样复活——提示就永远撤不掉。
+   */
+  function rememberSaved(item, doc) {
+    if (!item || !doc || typeof doc !== "object") return item;
+    var next = Object.assign({}, item.question || {});
+    if (doc.answer !== undefined) next.answer = doc.answer;
+    if (doc.extensions && typeof doc.extensions === "object") next.extensions = doc.extensions;
+    else delete next.extensions;
+    item.question = next;
+    return item;
+  }
+
   global.JzoEditorDocMerge = {
     alignLevelAlias: alignLevelAlias,
     cloneDoc: cloneDoc,
     hasDocKey: hasDocKey,
     mergeDoc: mergeDoc,
     ownedKeys: OWNED_KEYS,
+    rememberSaved: rememberSaved,
     overlayDocPart: overlayDocPart,
     sourceKeys: SOURCE_KEYS,
     taxonomyKeys: TAXONOMY_KEYS,

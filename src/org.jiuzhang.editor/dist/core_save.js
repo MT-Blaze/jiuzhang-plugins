@@ -123,6 +123,42 @@
     return type === "single_choice" ? unique.slice(0, 1) : unique.slice(0, 8);
   }
 
+  /**
+   * 答案正文的机械口径（与后端 answer_extract 同源）：选择题按字母，其余按
+   * content / final。只用来比「这次存的答案跟上次是不是同一颗」，不参与落库。
+   */
+  function answerTextOf(answer) {
+    if (answer == null) return "";
+    if (typeof answer === "string") return answer.trim();
+    if (typeof answer !== "object") return String(answer).trim();
+    var keys = Array.isArray(answer.choice_keys) ? answer.choice_keys : [];
+    var letters = [];
+    keys.forEach(function (key) {
+      var one = String(key == null ? "" : key).trim();
+      if (one) letters.push(one.toUpperCase());
+    });
+    if (letters.length) return letters.join("");
+    var value = answer.content != null ? answer.content : answer.final;
+    return String(value == null ? "" : value).trim();
+  }
+
+  /**
+   * 这次保存要不要作废来源标记（2026-12-08 主公裁，判据不新增字段）：
+   * 答案内容与上次存的不一样，且这次不是 AI 写回 —— 老师手工改过答案，原来的
+   * 「解析抽 / AI 推算」已经说不清这一颗的来历，删掉标记回到「未知」。
+   * 「AI 写回」看 item.source 与 item.aiSource 是否相等：AI 落地那一刻两者相同，
+   * 老师一动源码就不再相同。
+   */
+  function answerSourceStale(item, doc) {
+    if (!item || !item.question) return false;
+    if (item.aiSource != null && String(item.source || "") === String(item.aiSource)) {
+      return false;
+    }
+    var own = (item.question.extensions || {})["org.jiuzhang.editor"];
+    if (!own || typeof own !== "object" || !own.answer_from) return false;
+    return answerTextOf(item.question.answer) !== answerTextOf(doc.answer);
+  }
+
   /** 元数据只认宿主代持的草稿；两帧谁先写都无所谓，读的时候都是同一份。 */
   function metaFor(item, override) {
     var stored = panel.meta[item.key] || {};
@@ -231,7 +267,16 @@
     // 最小多小问能力：老师填了「共几问」就留个分组线索（v18 建题干组时按它归并）。
     var subCount = Math.floor(Number(meta.sub_count));
     if (subCount >= 1 && subCount <= 99) editorExt.sub_count = subCount;
+    // 老师手工改过答案：来源说法作废，删掉 answer_from（无标记＝未知）。
+    // 只在要删的时候复制一份，免得改到题目自己那份 extensions。
+    if (answerSourceStale(item, doc)) {
+      editorExt = Object.assign({}, editorExt);
+      delete editorExt.answer_from;
+    }
     if (Object.keys(editorExt).length) extras["org.jiuzhang.editor"] = editorExt;
+    // 删掉 answer_from 之后这一格可能就空了：必须把空壳一起摘掉，否则上面那个
+    // 「非空才覆盖」的写法会让原来那份（带标记的）对象原样留在 extras 里。
+    else delete extras["org.jiuzhang.editor"];
     if (Object.keys(extras).length) doc.extensions = extras;
     return doc;
   }
@@ -411,6 +456,8 @@
         item.savedId = id;
         item.status = "stored";
         item.dirty = false;
+        // 基线跟着刚存的那一份走：下一次保存的「上次答案」才是真的上次。
+        global.JzoEditorDocMerge.rememberSaved(item, doc);
         if (state.slot === "stage.center") {
           markDirty();
           queueWorklistSave();

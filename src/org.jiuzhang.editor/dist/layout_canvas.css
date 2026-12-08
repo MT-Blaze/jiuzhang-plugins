@@ -587,6 +587,75 @@
   color: var(--ink-soft);
 }
 
+/* 答案来源角标（2026-12-08 三档口径）：只给「解析抽」与「AI 推算」两档。
+   原件印的答案最可信，默认不添噪；无标记（历史数据）也不画。
+   细字、无边框、跟在小灰标题右边，绝不抢正文。 */
+.ed-q-tag {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  line-height: 1.2;
+  vertical-align: 1px;
+}
+
+.ed-q-tag[data-from="solution"] {
+  color: var(--ink-soft);
+  opacity: 0.72;
+}
+
+/* AI 推算：暖琥珀（--amber），警示但克制；红只留给「重题裁决」，这里一颗都不用。 */
+.ed-q-tag[data-from="ai_solved"] {
+  color: var(--amber);
+  border-bottom: 1px dotted currentColor;
+  cursor: help;
+}
+
+.ed-q-tag:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+/* 可核对：悬停或键盘聚焦才浮出解析里的结论句；没有结论句时不带 data-hint，什么都不弹。 */
+.ed-q-tag[data-hint] {
+  position: relative;
+}
+
+.ed-q-tag[data-hint]::after {
+  content: attr(data-hint);
+  position: absolute;
+  /* 挂在角标右侧：不压住答案正文那一行，老师核对的正是那颗答案。 */
+  left: calc(100% + 6px);
+  top: -3px;
+  z-index: 4;
+  display: none;
+  max-width: 320px;
+  padding: 4px 8px;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  letter-spacing: var(--ed-letter-spacing);
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(42, 36, 29, 0.12);
+  white-space: normal;
+  pointer-events: none;
+}
+
+.ed-q-tag[data-hint]:hover::after,
+.ed-q-tag[data-hint]:focus-visible::after {
+  display: block;
+}
+
+@media (max-width: 768px) {
+  .ed-q-tag[data-hint]::after {
+    max-width: 260px;
+  }
+}
+
 /* 正文最后一行不再留 4px 下边距：块间距只由 .ed-q-answer / .ed-q-analysis 的上边距给。 */
 .ed-q-answer > .ed-line:last-child,
 .ed-q-analysis > .ed-line:last-child {

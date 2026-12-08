@@ -39,6 +39,8 @@
 
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
+    // 来源标记落在插件自己的反向域名扩展键下（与后端 answer_extract 同源）。
+    var EDITOR_NS = "org.jiuzhang.editor";
     var CONFIG_TIMEOUT_MS = 60000;
     // 与后端 ai_center.TASKS 同口径：tikz 座位没有 resolve_task 调用点，已下线。
     var FALLBACK_TASKS = [
@@ -84,11 +86,37 @@
       return item.dirty === true;
     }
 
+    /**
+     * 来源标记跟着题目一起走（2026-12-08 三档口径）：后端给 AI 产出的答案挂了
+     * `answer_from = "ai_solved"`，这里把它并进当前题的 extensions——不并就会在
+     * 「存为待审」那一步丢掉。AI 这次没产出答案（`answer` 空）时把旧标记删掉：
+     * 题面整体换成新的了，旧答案的来源说法不能再挂着。
+     */
+    function carryAnswerSource(item, result) {
+      var incoming = result && result.question ? result.question.extensions : null;
+      var own = incoming && typeof incoming === "object" ? incoming[EDITOR_NS] : null;
+      var current = item.question && typeof item.question === "object" ? item.question : {};
+      // 契约里 extensions 恒为对象；坏数据（字符串/null）一律当空，别把字符拆成键。
+      var base = current.extensions && typeof current.extensions === "object"
+        ? current.extensions : {};
+      var extensions = Object.assign({}, base);
+      var ownExt = extensions[EDITOR_NS];
+      var editorExt = ownExt && typeof ownExt === "object" ? Object.assign({}, ownExt) : {};
+      var value = own && typeof own === "object"
+        ? String(own.answer_from == null ? "" : own.answer_from).trim() : "";
+      if (value) editorExt.answer_from = value;
+      else delete editorExt.answer_from;
+      if (Object.keys(editorExt).length) extensions[EDITOR_NS] = editorExt;
+      else delete extensions[EDITOR_NS];
+      item.question = Object.assign({}, current, { extensions: extensions });
+    }
+
     /** 方案 A：底座把结构化正文套好 exam-zh 骨架再交回来，插件整题换上，不自己拼环境。 */
     function applyResult(index, result) {
       var item = state.items[index];
       var source = String((result && result.source) || "");
       if (!item || !source.trim()) return false;
+      carryAnswerSource(item, result);
       item.source = source;
       item.aiSource = source;
       item.parsed = null;
@@ -121,6 +149,8 @@
         var ids = (result && Array.isArray(result.saved_ids)) ? result.saved_ids : [];
         if (!item.pendingId && ids[0]) item.pendingId = ids[0];
         item.dirty = false;
+        // AI 落地的这一份就是新基线：接下来老师再改答案，才比得出「改过」。
+        global.JzoEditorDocMerge.rememberSaved(item, built.doc);
         return result;
       });
     }

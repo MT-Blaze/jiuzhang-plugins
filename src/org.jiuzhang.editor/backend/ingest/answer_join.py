@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import answer_extract
+
 __all__ = [
     "LONG_ANSWER_CHARS",
     "apply",
@@ -258,9 +260,13 @@ def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
             keys = [str(key) for key in write.get("keys") or []]
             document["answer"] = {"kind": "choice", "choice_keys": keys,
                                   "final": "".join(keys)}
+            # 答案页是原卷印出来的答案：来源标记写 original（2026-12-08 三档口径），
+            # 老师据此知道这一颗不用怀疑。只在真写了 answer 的这一支落下，别处不动。
+            answer_extract.mark_answer_source(document, answer_extract.ANSWER_FROM_ORIGINAL)
         elif kind == "text":
             document["answer"] = {"kind": "text", "content": answer,
                                   "final": answer}
+            answer_extract.mark_answer_source(document, answer_extract.ANSWER_FROM_ORIGINAL)
         elif kind == "solution":
             existing = str(document.get("solution") or "").strip()
             if existing:

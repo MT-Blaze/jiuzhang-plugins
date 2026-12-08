@@ -392,7 +392,8 @@
     }
     // 答案与解析各自成块、各有小标题：哪块有值画哪块，两个都空就一块都不画。
     // 公式仍走富文本（appendRich / appendBody 在 ui_answer_blocks.js 里），不吃纯 textContent。
-    answerBlocks.append(block, parsed);
+    // 来源角标只认题目自己的扩展键：original 不画，solution / ai_solved 各一枚细字角标。
+    answerBlocks.append(block, parsed, (item.question && item.question.extensions) || {});
     if (parsed.stray) block.appendChild(el("pre", "ed-raw", parsed.stray));
     return block;
   }

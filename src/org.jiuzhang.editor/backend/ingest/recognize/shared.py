@@ -63,8 +63,14 @@ def context_of(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def document_from_ai(question: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
-    """AI 识别结果 → 契约题目；题图与来源沿用本地切题那一条，绝不丢。"""
+def document_from_ai(question: dict[str, Any], base: dict[str, Any],
+                     task: str = "") -> dict[str, Any]:
+    """AI 识别结果 → 契约题目；题图与来源沿用本地切题那一条，绝不丢。
+
+    `task` 决定答案来源：识别/转写（`ocr`）→ `original`（答案本来就是原卷印的，
+    只是被读下来），其余（解题等）与认不出的 → `ai_solved`（保守，见
+    `answer_extract.source_for_task`）。
+    """
     from ..service import DEFAULT_DIFFICULTY, _document
 
     options = [
@@ -98,6 +104,13 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any]) -> dict[str
         document["source"] = source
     if base.get("images"):
         document["images"] = list(base["images"])
+    # 单题识别、批量 AI 补与审核重认都从这里落地：按调用它的任务类型分流
+    # （转写 = original，解题/认不出 = ai_solved），标记只在真有答案时写。
+    if str(type_guard.answer_text(document.get("answer")) or "").strip():
+        from .. import answer_extract
+
+        answer_extract.mark_answer_source(
+            document, answer_extract.source_for_task(task))
     return document
 
 

@@ -204,7 +204,7 @@ async def reidentify(pending_id: str, seat_id: str, target: str = "question",
         document["stem"] = replaced
     elif outcome.get("question"):
         document = recognize_shared.document_from_ai(
-            outcome["question"], item.get("question") or {})
+            outcome["question"], item.get("question") or {}, task="ocr")
     else:
         documents, _notes = build_documents(str(outcome.get("markdown") or ""))
         if not documents:

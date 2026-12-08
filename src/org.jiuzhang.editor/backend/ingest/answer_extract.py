@@ -13,6 +13,14 @@
 解答 / 证明题**一条都不抽**：这两类的「答案」就是解析本身，`answer` 就该空着。
 所以保存闸门对它们只要求「解析非空」，不要求答案非空。
 
+来源标记只有三档（与本模块的 :data:`ANSWER_FROM_VALUES` 同源）：`original` 原卷/
+答案页直接给的、`solution` 从解析里抽的、`ai_solved` AI 自己算的；
+**没有标记就是未知**，历史数据不补猜。
+
+识别/转写与解题要分开看（2026-12-08 主公二次裁）：识别只是把图上**印着的**答案
+读下来，来源仍是原卷 → `original`；解题是模型自己推导 → `ai_solved`。分流规则住
+:func:`source_for_task`，认不出的任务类型一律按 `ai_solved` 保守处理。
+
 另外两个纯函数供存量数据收口：
 
 - :func:`split_answer_markers` —— `answer` 里混进 `【解析】` 这类标记时，
@@ -29,14 +37,21 @@ import re
 from typing import Any
 
 __all__ = [
+    "ANSWER_FROM_AI",
+    "ANSWER_FROM_ORIGINAL",
+    "ANSWER_FROM_SOLUTION",
+    "ANSWER_FROM_VALUES",
     "ANSWER_MARKERS",
     "DEFAULT_EXTENSION_KEY",
     "SOURCE_MARKER",
     "answer_is_empty",
+    "answer_source",
     "apply",
     "extract",
+    "mark_answer_source",
     "save_gate_problems",
     "solution_text",
+    "source_for_task",
     "split_answer_markers",
 ]
 
@@ -55,7 +70,19 @@ ANSWER_MARKERS: tuple[str, ...] = (
 
 # 来源标记落在插件自己的反向域名键下（AGENTS §3：插件私有数据只写 extensions）。
 DEFAULT_EXTENSION_KEY = "org.jiuzhang.editor"
-SOURCE_MARKER = "solution"
+
+# 答案来源三档（2026-12-08）：原卷/答案页直接给的、从解析文字里抽的、AI 自己算的。
+# **无标记 = 未知**：历史数据不补猜，判不出就让它空着。取值只许落这三个。
+ANSWER_FROM_ORIGINAL = "original"
+ANSWER_FROM_SOLUTION = "solution"
+ANSWER_FROM_AI = "ai_solved"
+ANSWER_FROM_VALUES: tuple[str, ...] = (
+    ANSWER_FROM_ORIGINAL, ANSWER_FROM_SOLUTION, ANSWER_FROM_AI)
+
+# 识别/转写类任务：答案是从图上「读」下来的，来源仍是原卷，不是模型算的。
+OCR_TASKS: tuple[str, ...] = ("ocr", "recognize", "transcribe", "vlm")
+
+SOURCE_MARKER = ANSWER_FROM_SOLUTION
 
 # 解答 / 证明题：答案就是解析，不抽。
 SOLUTION_TYPES = ("solution", "proof")
@@ -120,6 +147,55 @@ def answer_is_empty(document: dict[str, Any]) -> bool:
             return False
         return not (_text_of(answer).strip())
     return not _text_of(answer).strip()
+
+
+def _own_extensions(document: dict[str, Any]) -> dict[str, Any]:
+    """插件自己的扩展键（没有就建好）；别的插件的键一个字都不碰。"""
+    extensions = document.get("extensions")
+    if not isinstance(extensions, dict):
+        extensions = {}
+        document["extensions"] = extensions
+    own = extensions.get(DEFAULT_EXTENSION_KEY)
+    if not isinstance(own, dict):
+        own = {}
+        extensions[DEFAULT_EXTENSION_KEY] = own
+    return own
+
+
+def answer_source(document: dict[str, Any]) -> str:
+    """题目挂的答案来源；无标记或认不出的取值一律回空串（＝未知）。"""
+    if not isinstance(document, dict):
+        return ""
+    extensions = document.get("extensions")
+    if not isinstance(extensions, dict):
+        return ""
+    own = extensions.get(DEFAULT_EXTENSION_KEY)
+    if not isinstance(own, dict):
+        return ""
+    value = str(own.get("answer_from") or "").strip()
+    return value if value in ANSWER_FROM_VALUES else ""
+
+
+def source_for_task(task: str) -> str:
+    """任务类型 → 来源档：识别/转写 = `original`，其余（解题等）= `ai_solved`。
+
+    认不出的任务类型不猜「原卷」——一律按 `ai_solved` 保守处理，宁可多提示一次，
+    也不把模型算出来的答案冒充原卷印的（2026-12-08 主公裁）。
+    """
+    value = str(task or "").strip().lower()
+    return ANSWER_FROM_ORIGINAL if value in OCR_TASKS else ANSWER_FROM_AI
+
+
+def mark_answer_source(document: dict[str, Any], source: str) -> str:
+    """把来源标记写进插件扩展键，回写进去的值；非法取值不写、回空串。
+
+    只写这一个键：`answer` 正文、别的扩展键都不动，绝不让标记文字掺进答案。
+    """
+    value = str(source or "").strip()
+    if not isinstance(document, dict) or value not in ANSWER_FROM_VALUES:
+        return ""
+    _own_extensions(document)["answer_from"] = value
+    return value
 
 
 def _option_keys(document: dict[str, Any]) -> list[str]:
@@ -232,15 +308,7 @@ def apply(document: dict[str, Any]) -> dict[str, Any] | None:
     if candidate is None:
         return None
     document["answer"] = candidate
-    extensions = document.get("extensions")
-    if not isinstance(extensions, dict):
-        extensions = {}
-        document["extensions"] = extensions
-    own = extensions.get(DEFAULT_EXTENSION_KEY)
-    if not isinstance(own, dict):
-        own = {}
-        extensions[DEFAULT_EXTENSION_KEY] = own
-    own["answer_from"] = SOURCE_MARKER
+    mark_answer_source(document, ANSWER_FROM_SOLUTION)
     return {
         "answer_from": SOURCE_MARKER,
         "type": str(document.get("type") or ""),

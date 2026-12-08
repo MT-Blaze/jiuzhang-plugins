@@ -573,6 +573,8 @@
     if (item.batchId) payload.batch_id = item.batchId;
     return hostCall("pending.save_draft", payload).then(function (result) {
       item.dirty = false;
+      // 基线跟着存下去的那一份走：老师改完答案再存，来源标记才不会借旧文档复活。
+      global.JzoEditorDocMerge.rememberSaved(item, doc);
       if (!item.pendingId && result && Array.isArray(result.saved_ids) && result.saved_ids[0]) {
         item.pendingId = String(result.saved_ids[0]);
         item.batchId = String(result.batch_id || item.batchId || "");
