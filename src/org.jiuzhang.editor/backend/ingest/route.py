@@ -375,12 +375,15 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
                      page_images: list[dict[str, Any]],
                      layout: dict[str, Any] | None = None,
                      ledger: dict[str, Any] | None = None,
-                     guard: Callable[[], bool] | None = None) -> list[str]:
+                     guard: Callable[[], bool] | None = None,
+                     stats: dict[str, Any] | None = None) -> list[str]:
     """把页图上的题块全部裁成待审题；失败只记警告，绝不拖垮页图与手动框选。
 
     题块坐标是页面图像素，``page_render.crop_pdf_regions`` 换回 PDF 点后
     按 300 dpi 直接从原 PDF 裁图。19 块一次落池，顺序就是卷面顺序。
     裁前先过题号链门禁（回跳/密度），OCR 卷再判跨页续段并纵拼（T8）。
+    密度分母只算题干页（guards.splitting_pages）：答案/解析/空白/封面页不产题，
+    不能拿来摊薄密度（2026-12-08 B-014 修）；stats 回填这次判定的密度账。
 
     每个题块先落一道显性占位壳，正文由切图识别回填；宁可显性待识别，
     也不落残缺题干。
@@ -398,7 +401,7 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
     notes = tailcut.split_unlabelled_tail(page_images, lines_by_page,
                                           ledger=ledger, file=name)
     notes += guards.apply_chain_guards(page_images, lines_by_page,
-                                       ledger=ledger, file=name)
+                                       ledger=ledger, file=name, stats=stats)
     def report_pdf_crash(crash: Any) -> None:
         if ledger is None:
             return
