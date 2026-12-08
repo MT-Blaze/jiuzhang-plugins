@@ -81,17 +81,26 @@ def ledger_progress(ledger: dict[str, Any], text: str, level: str = "info",
 
     ``kind="heartbeat"`` 标记识别心跳、``phase`` 是阶段键，前端按阶段合并只留最新；
     普通流水不带这两个键，进度条目形状与旧版完全一致。
+
+    **心跳不许挤掉阶段行**（2026-12-08 拍板）：环形缓冲满员时先丢**最老的心跳**，
+    只有整条缓冲都是阶段/失败行时才退化成丢最老一条。心跳另存 ``ledger["heartbeat"]``
+    （只留最新一拍），要复盘「当时卡在哪一步」不必翻那 40 行。
     """
     ledger["seq"] = int(ledger.get("seq") or 0) + 1
     entry: dict[str, Any] = {"seq": ledger["seq"], "text": str(text)[:400],
                              "level": str(level)}
     if kind:
         entry["kind"] = str(kind)
+        if str(kind) == "heartbeat":
+            ledger["heartbeat"] = dict(entry)
     if phase:
         entry["phase"] = str(phase)
-    ledger["progress"].append(entry)
-    if len(ledger["progress"]) > PROGRESS_LIMIT:
-        del ledger["progress"][:len(ledger["progress"]) - PROGRESS_LIMIT]
+    rows = ledger["progress"]
+    rows.append(entry)
+    while len(rows) > PROGRESS_LIMIT:
+        oldest_beat = next((index for index, row in enumerate(rows[:-1])
+                            if row.get("kind") == "heartbeat"), None)
+        del rows[0 if oldest_beat is None else oldest_beat]
 
 
 HEARTBEAT_SECONDS = 5.0
@@ -106,15 +115,34 @@ def _elapsed_text(seconds: int) -> str:
 
 def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
                elapsed: int) -> str:
-    """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有就沿用旧文案。"""
+    """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有阶段名就说人话。
+
+    引擎只报 done/total 的口径（整卷 Markdown 回填）过去打出来是「识别中 0/22」：
+    老师看不懂 22 是什么单位，也看不出本地已经切了几题。这里改按**块与题**报：
+    「整卷解析：22 块（含答案页编号 12），本地已切 11 题（已回 0/22，已用 30 秒）」。
+    """
     stage = str(prog.get("stage") or "")
     pipeline = str(prog.get("pipeline") or "")
     if not stage:
+        counts = prog.get("counts") if isinstance(prog.get("counts"), dict) else {}
+        # 只有整卷口径才带 counts.blocks；其余引擎只报 done/total，一律按「题」报。
+        blocks = int(counts.get("blocks") or 0)
+        if blocks > 0:
+            text = "整卷解析：%d 块" % blocks
+            answer = int(counts.get("answer") or 0)
+            if answer > 0:
+                text += "（含答案页编号 %d）" % answer
+            local = int(counts.get("local") or 0)
+            if local > 0:
+                text += "，本地已切 %d 题" % local
+            text += "（已回 %d/%d，已用 %s）" % (done, blocks, _elapsed_text(elapsed))
+            return (pipeline + " · " + text) if pipeline else text
         if total > 0:
-            text = "识别中 %d/%d，已用 %d 秒" % (done, total, elapsed)
+            # 逐题口径一律按「题」报，不让老师自己把「份/块/页」换算成题。
+            text = "逐题识别：已回 %d/%d 题，已用 %s" % (
+                done, total, _elapsed_text(elapsed))
         else:
-            text = "识别中 %s（已用 %d 秒）" % (note[:200], elapsed)
-        # 引擎没给阶段名也要带上流水线名：否则永远是「识别中 0/17」看着像冻住。
+            text = "识别中 %s（已用 %s）" % (note[:200], _elapsed_text(elapsed))
         return (pipeline + " · " + text) if pipeline else text
     label = str(prog.get("stage_text") or stage)
     parts = (["已回 %d/%d" % (done, total)] if total > 0 else []) \

@@ -462,9 +462,14 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
 
 
 async def recognize(
-    images: list[str], context: dict[str, Any] | None = None, task: str = "ocr"
+    images: list[str], context: dict[str, Any] | None = None, task: str = "ocr",
+    spot: str = "",
 ) -> dict[str, Any]:
-    """识别一道题。配置缺失、图片读不出、模型输出坏掉都返回结构化失败。"""
+    """识别一道题。配置缺失、图片读不出、模型输出坏掉都返回结构化失败。
+
+    ``spot`` 是这道题在运行日志里的定位（「第 5 题」），原样递给 AI 客户端；
+    不传就是老样子，日志行不受影响。
+    """
     if task == "solve":
         return await solve(context)
     binding = ai_center.resolve_task(task if task in ai_center.TASK_KEYS else "ocr")
@@ -510,6 +515,7 @@ async def recognize(
                 max_tokens=4000,
                 images=source_images,
                 task=binding.task,
+                spot=spot,
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}

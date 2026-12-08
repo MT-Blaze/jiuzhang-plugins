@@ -381,12 +381,18 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         from ..intake import solutions as intake_solutions
 
         entries = intake_solutions.parse(tail, detailed=True, conflicts=backfill_notes)
-    _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed), 0, len(parsed))
+    _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed),
+         0, len(parsed), {"blocks": len(parsed), "local": int(total),
+                          "answer": _answer_number_count(route)})
     if not parsed:
         reason = "整卷 Markdown 里没拆出题目"
         _record_failure(route, reason, "")
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
+    # 心跳说人话（P3）：块数＝云端拆出的题块，local＝本地已切的待审题行数。
+    # 老师要的是「22 块里本地切了 11 题」，不是「识别中 0/22」。
+    counts = {"blocks": len(parsed), "local": int(total),
+              "answer": _answer_number_count(route)}
     filled_indexes: list[int] = []
     for position, (number, block) in enumerate(parsed, start=1):
         waiting = queues.get(number)
@@ -413,7 +419,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                                 "第 %d 题回填失败（池子写入被拒）" % number,
                                 detail=failure[0] if failure else "")
         _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
-             % (position, len(parsed)), position, len(parsed))
+             % (position, len(parsed)), position, len(parsed), counts)
     for number, waiting in queues.items():
         for index in waiting:
             _append_failure(route, WHOLE_STEP,
@@ -459,11 +465,26 @@ def _append_failure(route: dict[str, Any], step: str, reason: str, *,
          "reason": str(reason)[:400], "detail": str(detail)[:4000], "retryable": True,
          "severity": severity})
 
+def _answer_number_count(route: dict[str, Any]) -> int:
+    """答案页那边认出多少个题号（还没跑就回 0）：心跳文案据此说「含答案页编号 N」。"""
+    cost = route.get("answer_pages")
+    if not isinstance(cost, dict):
+        return 0
+    try:
+        return max(0, int(cost.get("answered") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _say(route: dict[str, Any], callback: Callable[[dict[str, Any]], None] | None,
-         note: str, done: int, total: int) -> None:
+         note: str, done: int, total: int,
+         counts: dict[str, Any] | None = None) -> None:
+    """记一拍整卷进度：note 是给卡片的一句话，counts 供心跳说清「几块 / 已切几题」。"""
     route["note"] = note
-    route["recognize_progress"] = {"phase": "mineru_whole", "done": done,
-                                   "total": total}
+    payload: dict[str, Any] = {"phase": "mineru_whole", "done": done, "total": total}
+    if counts:
+        payload["counts"] = dict(counts)
+    route["recognize_progress"] = payload
     if callback is not None:
         try:
             callback(route)

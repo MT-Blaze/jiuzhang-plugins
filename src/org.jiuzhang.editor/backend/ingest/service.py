@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from pathlib import Path
 from typing import Any
@@ -62,8 +63,11 @@ from .layout import router as layout_router
 from .recognize import router as recognize_router
 from .recognize import whole_prefetch
 
+logger = logging.getLogger(__name__)
+
 __all__ = ["classify", "decode_text", "extract_docx_text", "build_documents",
-           "ingest_files", "stage_ingest", "run_ingest_jobs"]
+           "ingest_files", "stage_ingest", "run_ingest_jobs",
+           "prune_parse_placeholders", "job_source_problem", "batch_source"]
 
 
 async def ingest_files(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
@@ -311,8 +315,96 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None,
         "name": name,
         "data": data,
         "page_only": scan_only,
+        # 内容指纹随作业走：解析开工前拿它对批次的 source_sha256 再核一遍，
+        # 「A 卷的字节配 B 批的批次号」当场拒收（2026-12-08 错配事故的闸口）。
+        "source_sha256": str(source_sha256 or "").strip().lower(),
     }]
     return result
+
+
+PARSE_PLACEHOLDER_HEAD = "（正在解析："
+
+
+def _placeholder_ids(items: list[dict[str, Any]]) -> list[str]:
+    """这一批里「（正在解析：…）」占位行的 id；「（待识别：…）」不算，那是给老师补录的正经内容。"""
+    found: list[str] = []
+    for item in items:
+        document = item.get("question") if isinstance(item.get("question"), dict) else {}
+        if str(document.get("stem") or "").startswith(PARSE_PLACEHOLDER_HEAD):
+            found.append(str(item.get("id") or ""))
+    return [value for value in found if value]
+
+
+def prune_parse_placeholders(batch_id: str) -> int:
+    """整卷切题成功后删掉该批**所有**「正在解析」占位行；一题都没切出来就一条不动。
+
+    占位题是切题失败时给老师留的椅子。PDF 批切出题来椅子还赖在池子里，
+    题数就 +1、坏题 +1、待审永远不归零（2026-12-08 实见：一批 10 题读出 11 行）。
+    判据只看「这一批有没有非占位的行」：有＝切题成了，椅子该撤；一条都没有＝
+    切题失败，整批原样保留，老师还能重试，绝不把重试入口也删掉。
+    """
+    from ..pending import service
+
+    try:
+        items = service.list_batch_questions(batch_id).get("items") or []
+    except Exception:  # noqa: BLE001 - 池子读不通只影响清占位，不能带崩解析
+        return 0
+    placeholders = _placeholder_ids(items)
+    if not placeholders or len(placeholders) >= len(items):
+        return 0
+    removed = 0
+    for pending_id in placeholders:
+        try:
+            service.delete_pending(pending_id)
+        except Exception:  # noqa: BLE001 - 单条删不掉不拖垮整份作业
+            continue
+        removed += 1
+    return removed
+
+
+def batch_source(batch_id: str) -> tuple[str, str]:
+    """批次登记的原文件名与内容指纹；老批次/手工批次没有指纹就回空串。"""
+    from contextlib import closing
+
+    from ..pending.batch import batches
+    from ..pending.db import connect
+
+    try:
+        with closing(connect()) as con:
+            row = batches.batch_row(con, batch_id)
+            if row is None:
+                return "", ""
+            return str(row["source_name"] or ""), str(row["source_sha256"] or "").lower()
+    except Exception:  # noqa: BLE001 - 读不到行就退化成「没有指纹，不拦」
+        return "", ""
+
+
+def job_source_problem(batch_id: str, name: str, data: Any,
+                       expected: str = "") -> str:
+    """核对「这批登记的原文件」与「这次要解析的字节」是不是同一份；一致回空串。
+
+    2026-12-08 的数据事故：B-004 登记的源是 21 页的衡水卷，跑进来的却是 3 页的
+    大庆一中卷——页图、10 道题、route 全进了别人的批次。批次行本身一个字节都没错
+    （source_name / source_backup / sha256 三者自洽），错的是「哪一份字节配这个
+    批次号」这一环。这里在落任何页图/题目**之前**用 sha256 对一次账：对不上就
+    整份作业拒收并显性记账，宁可这一批没解析，也不让 A 卷的结果写进 B 批。
+    """
+    _source_name, digest = batch_source(batch_id)
+    # 只有带指纹的作业才核对：指纹由解析入口在立批那一刻随作业一起发下来，
+    # 手工拼的作业（脚本、回归夹具）没有指纹，不拿库里的旧账去拦它们。
+    wanted = str(expected or "").strip().lower()
+    if not digest or not wanted:
+        return ""
+    try:
+        actual = hashlib.sha256(bytes(data)).hexdigest()
+    except (TypeError, ValueError):
+        return ""
+    if actual == wanted == digest:
+        return ""
+    return ("批次原文件与本次解析文件不一致：批次登记 %s（sha256 %s…），"
+            "这次送进来的是 %s（sha256 %s…），已拒收，这一批一题都没写"
+            % (_source_name or "（无文件名）", digest[:12], name or "（无文件名）",
+               actual[:12]))
 
 
 def _landing_step(total: int) -> int:
@@ -368,6 +460,18 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         if not name or not batch_id:
             continue
         if not page_only and not pending_id:
+            continue
+        # 落页图、落题之前先对一次「这批的原文件 vs 这次的字节」：对不上整份拒收。
+        problem = job_source_problem(batch_id, name, data,
+                                     str((job or {}).get("source_sha256") or ""))
+        if problem:
+            ledger_failure(ledger, file=name, page_no=0, step="原文件核对",
+                           reason=problem, detail=problem, severity="error",
+                           code="source_mismatch")
+            route = {"phase": "done", "done": True, "channel": "scan_image",
+                     "note": problem}
+            save_route(service, batch_id, attach_surface(route, ledger))
+            logger.warning("[INGEST] %s：%s", batch_id, problem)
             continue
         page_images: list[dict[str, Any]] = []
         doc_pages: list[int] = []
@@ -508,12 +612,15 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             if not scan_filled:
                 # 0 题块/无页图/跳过识别调度：任务到此为止，补完成旗标让前端收摊。
                 finish_route(route)
-            if pending_id:
-                # 老式占位轮留下的那条占位题：页图已挂上，清掉它不再占池。
-                try:
-                    service.delete_pending(pending_id)
-                except service.PendingError:
-                    pass
+            # 这批到底解析的是哪份文件，写进 route：卡片上「登记的源」与「实跑的源」
+            # 一眼能对上，不必再靠日志猜（2026-12-08 错配事故的取证入口）。
+            route["source_file"] = name
+            route["source_sha256"] = hashlib.sha256(bytes(data)).hexdigest()
+            # 占位题清理（P1）：切出题来了就把这一批**所有**「正在解析」占位行撤掉，
+            # 一条都没切出来（切题失败）就原样保留——那是老师重试的椅子。
+            removed = prune_parse_placeholders(batch_id)
+            if removed:
+                progress("清掉 %d 条「正在解析」占位题（这一批已切出题）" % removed)
             save_route(service, batch_id, attach_surface(route, ledger))
             continue
 

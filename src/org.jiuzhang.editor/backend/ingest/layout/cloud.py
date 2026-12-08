@@ -57,7 +57,9 @@ async def detect(request: dict[str, Any]) -> dict[str, Any]:
             result = await client.chat_completion(
                 system_prompt=SYSTEM_PROMPT,
                 user_message="请只输出这一页的题块 JSON。",
-                temperature=0.0, max_tokens=2000, images=[image], task="ocr")
+                temperature=0.0, max_tokens=2000, images=[image],
+                # 三种解析调用各用各的 task 与定位：版面探块带页号，日志里一眼认得出。
+                task="layout", spot="第 %d 页" % page_no)
             content = _unwrap(str(result.get("content") or ""))
             document = wire.loads(content)
         except Exception as exc:  # noqa: BLE001 - 单页失败只影响这一页

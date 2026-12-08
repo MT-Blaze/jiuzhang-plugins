@@ -348,7 +348,9 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
         result = await client.chat_completion(
             system_prompt=ANSWER_PROMPT,
             user_message="共 %d 张答案页图片，请按要求只输出答案 JSON。" % len(images),
-            temperature=0.0, max_tokens=MAX_TOKENS, images=images, task="ocr")
+            # 答案页整页识别是独立角色：task 与逐题识别分开，定位写页号。
+            temperature=0.0, max_tokens=MAX_TOKENS, images=images,
+            task="answer_page", spot="第 %s 页" % _page_label(used))
     except Exception as exc:  # noqa: BLE001 - 单批失败只影响这批
         notes.append("答案页（第 %s 页）识别失败：%s" % (_page_label(used), str(exc)[:200]))
         return []

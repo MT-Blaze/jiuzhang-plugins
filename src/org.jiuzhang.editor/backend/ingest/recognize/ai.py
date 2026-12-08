@@ -16,6 +16,13 @@ from . import shared as recognize_shared
 OCR_CONCURRENCY = 5
 
 
+def _spot_of(item: dict[str, Any], index: int) -> str:
+    """这一道题在日志里的定位：「第 5 题」；题号缺失就退到本批里的次序。"""
+    document = item.get("question") if isinstance(item.get("question"), dict) else {}
+    number = str((document.get("source") or {}).get("question_no") or "").strip()
+    return "第 %s 题" % (number or (index + 1))
+
+
 def scope_indexes(items: list[dict[str, Any]], scope: str,
                   report: dict[str, Any] | None = None) -> list[int]:
     """本次要交给模型的下标：all 指整批，bad 只指本地体检出的坏题。"""
@@ -46,7 +53,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
         async with semaphore:
             try:
                 outcome = await ai_recognize.recognize(
-                    [uri], context=recognize_shared.context_of(item), task="ocr")
+                    [uri], context=recognize_shared.context_of(item), task="ocr",
+                    spot=_spot_of(item, index))
             except Exception:  # noqa: BLE001 - 出网失败只算这一道没回来
                 return False
         if not outcome.get("ok") or not outcome.get("question"):

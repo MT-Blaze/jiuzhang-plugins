@@ -33,8 +33,14 @@ logger = logging.getLogger("uvicorn.error")
 # 任务位 → 面板上的中文标签；ocr/solve/meta/mineru 与 ai_center.TASKS 同名。
 # refine 是 AI 副驾改写（不属于任务位），同表给一个标签，免得日志里冒出英文键。
 # tikz 座位已于 2026-12-06 下线（无调用点），标签留着只为历史日志文本仍能读懂。
+#
+# 解析链路上有三种 AI 调用，过去都打成「OCR 识别」，日志里分不清是哪一种
+# （2026-12-08 拍板）：版面探块 layout、逐题识别 ocr、答案页整页识别 answer_page。
+# 三个键**必须**各给一个标签，别再拿同一个值糊过去——前端按 task 过滤日志就靠它。
 TASK_LABELS: dict[str, str] = {
-    "ocr": "OCR 识别",
+    "ocr": "单题识别",
+    "layout": "版面探块",
+    "answer_page": "答案页",
     "solve": "解题",
     "meta": "元数据",
     "tikz": "TikZ",
@@ -119,21 +125,29 @@ def _one_line(text: Any, limit: int = 160) -> str:
 
 def format_line(task: str, model: str, usage: Any = None, *, elapsed_ms: int = 0,
                 max_tokens: int | None = None, finish_reason: str = "",
-                error: str = "", mock: bool = False, note: str = "") -> str:
+                error: str = "", mock: bool = False, note: str = "",
+                spot: str = "") -> str:
     """拼一行运行日志（面板与文件同一份文本）：
 
     ``[AI] 解题 · DeepSeek-V4.1-Flash · 输入 1240（缓存命中 1024 / 未命中 216）· 输出 386 · 3.9s · 8000/stop``
+    ``[AI] 版面探块 · 第 3 页 · DeepSeek-V4.1-Flash · 输入 …``
 
     末段是 ``max_tokens/finish_reason``：撞上限时 finish_reason 显式写成 truncated。
     失败追加「失败：原因」，Mock 追加「Mock 未真实调用」——两者都不许吞掉数字。
     """
     label = TASK_LABELS.get(str(task or ""), str(task or "AI"))
+    # 定位（「第 3 页」/「第 5 题」）紧跟标签：同一批解析打几十行，没定位就是一堵墙。
+    where = " ".join(str(spot or "").split())[:40]
     prompt = _prompt_tokens(usage)
     completion = _completion_tokens(usage)
     hit, miss = cache_tokens(usage)
     parts = [
         "[AI]",
         label,
+    ]
+    if where:
+        parts.extend(["·", where])
+    parts.extend([
         "·",
         str(model or "—"),
         "·",
@@ -144,7 +158,7 @@ def format_line(task: str, model: str, usage: Any = None, *, elapsed_ms: int = 0
         "%.1fs" % (max(0, int(elapsed_ms)) / 1000.0),
         "·",
         "%s/%s" % (_count_text(_int(max_tokens)), _finish_text(finish_reason)),
-    ]
+    ])
     if mock:
         parts.extend(["·", "Mock 未真实调用"])
     elif error:
@@ -156,10 +170,15 @@ def format_line(task: str, model: str, usage: Any = None, *, elapsed_ms: int = 0
 
 def record(task: str, model: str, usage: Any = None, *, elapsed_ms: int = 0,
            max_tokens: int | None = None, finish_reason: str = "",
-           error: str = "", mock: bool = False, note: str = "") -> str:
-    """记一次 AI 调用；返回那一行，并立刻送进面板通道（collect 或 batch sink）。"""
+           error: str = "", mock: bool = False, note: str = "",
+           spot: str = "") -> str:
+    """记一次 AI 调用；返回那一行，并立刻送进面板通道（collect 或 batch sink）。
+
+    ``spot`` 原样落进那一行（「第 3 页」/「第 5 题」），三种解析调用据此分得清。
+    """
     line = format_line(task, model, usage, elapsed_ms=elapsed_ms, max_tokens=max_tokens,
-                       finish_reason=finish_reason, error=error, mock=mock, note=note)
+                       finish_reason=finish_reason, error=error, mock=mock, note=note,
+                       spot=spot)
     # 文件留痕只给排障用；面板送达在下面两条通道里各走各的。
     logger.info("%s", line)
     sink = _SINK.get()
