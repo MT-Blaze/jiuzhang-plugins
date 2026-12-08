@@ -122,10 +122,19 @@
     return result;
   }
 
-  // 作答位单源口径（同底座 question_text.clean_answer_slot）：
-  // 原卷题干自带的空括号一律删净，末尾落一个 \paren；已有 \paren 只留一个。
+  // 作答位单源口径（同底座 blank_slots / question_text.clean_answer_slot）：
+  // ① 真正空的括号（( )、\left(\right)）删净，末尾落一个 \paren；
+  // ② 手绘空括号（(\quad)、(\qquad)、\hspace{2em} …）本身就是作答位：末尾已经
+  //    有它就不再补 \paren。旧口径只认「空括号」，于是 (\quad) 后面又被追了
+  //    一个 \paren，渲染成「( ) ( )」（2026-12-08 回归）；
+  // ③ 已有 \paren 只留一个；手绘空括号与紧挨着它的 \paren 是同一个作答位，留手绘那个。
   var EMPTY_BRACKET = /[（(][ \t\u3000]*[）)]/g;
   var PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?/g;
+  // 末尾手绘空括号：括号里只有空白（与 blank_slots._BLANK_UNIT 同一份口径），
+  // 允许 \left / \right，允许后面跟句读与公式定界符。
+  var TAIL_HAND_SLOT = /(?:\\left[ \t]*\(|[（(])(?:[ \t\u3000]+|~|\\[,;:! ]|\\q?quad(?![A-Za-z])|\\hspace\*?[ \t\u3000]*\{[^{}]*\}|\\phantom[ \t\u3000]*\{[^{}]*\}|\\text[ \t\u3000]*\{[ \t\u3000~]*\})*(?:\\right[ \t]*\)|[）)])[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$/;
+  // 紧挨着手绘空括号的那个 \paren（(\quad)\paren 里的后者）。
+  var TAIL_PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?[$ \t\u3000。．.；;：:！!？?…，,、]*$/;
 
   function ensureChoiceBracket(stem, multi) {
     var text = String(stem == null ? "" : stem).replace(/\s+$/, "").replace(EMPTY_BRACKET, "");
@@ -135,8 +144,16 @@
       kept = true;
       return token;
     });
+    // 手绘空括号与 \paren 是同一个作答位的两种写法：末尾已经有手绘空括号时，
+    // 把紧挨着它的 \paren 砍掉并视作已占位，绝不再补一个。
+    var withoutToken = text.replace(TAIL_PAREN_TOKEN, "");
+    if (withoutToken !== text && TAIL_HAND_SLOT.test(withoutToken)) {
+      text = withoutToken;
+      kept = true;
+    }
+    var hand = TAIL_HAND_SLOT.test(text);
     if (multi && text.indexOf("（多选）") < 0) text += "（多选）";
-    if (!kept) text += "\\paren";
+    if (!kept && !hand) text += "\\paren";
     return text;
   }
 

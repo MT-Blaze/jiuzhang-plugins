@@ -28,13 +28,16 @@
 - :func:`save_gate_problems` —— 与插件前端 `validateForSave` 同一把尺子的 Python 侧，
   给测试与存量复审用：答案与解析全空才拦，有解析就放过。
 
-本模块只用标准库：不 import `app`、不连库、不联网，纯函数好断言。
+本模块只用标准库与 ``jzo_plugin_sdk.content`` 门面（作答位口径与底座同一份）：
+不 import ``app``、不连库、不联网，纯函数好断言。
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+from jzo_plugin_sdk.content import question_text
 
 __all__ = [
     "ANSWER_FROM_AI",
@@ -303,7 +306,16 @@ def extract(document: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def apply(document: dict[str, Any]) -> dict[str, Any] | None:
-    """把抽到的答案与来源标记原地写进文档；没抽到就一个字都不改。"""
+    """抽出答案与来源标记并原地写进文档；没抽到答案回 None。
+
+    唯一的例外是落库收口：题干末尾重复的作答位每次都会收敛，与抽没抽到答案无关。
+    """
+    # 落库收口（2026-12-08 回归）：``pending.service._prepare_document`` 对每一条
+    # 待写文档都调本函数，所以整卷回填 / 单题 AI 识别 / 重切 / 手工保存四条入口
+    # 共用这一道「题干末尾作答位只留一个」。前端套 exam-zh 源码时会把 ``\paren``
+    # 补在手绘空括号后面（``(\quad)\paren``），不在这里收掉就会落进 doc_json，
+    # 再渲染成「( ) ( )」。幂等：已收敛的文档一个字都不变。
+    question_text.finalize_answer_slots(document)
     candidate = extract(document)
     if candidate is None:
         return None
