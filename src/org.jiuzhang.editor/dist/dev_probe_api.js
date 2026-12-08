@@ -44,6 +44,7 @@
   poolCanvasOpen: uiPool.isOpen,
   boxesToQuestion: uiColumns.boxesToQuestion,
   questionFromParsed: coreSave.questionFromParsed,
+  saveNotes: coreSave.saveNotes,
   validateForSave: coreSave.validateForSave,
   fixtures: devFixtures.DEV_FIXTURES,
   state: state,

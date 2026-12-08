@@ -329,18 +329,25 @@
       problems.push("题库只收单选、多选、填空、解答、证明五类题型，当前判为「" + (doc.type || "未知") + "」");
     }
     var isChoice = doc.type === "single_choice" || doc.type === "multiple_choice";
+    // 有解析就够（2026-12-08 主公裁）：证明/解答题的「答案」就是解析本身，选择题与
+    // 填空题的答案也允许空着——落库那一步由后端从解析里抽，抽不出就留空，绝不拿首行凑。
+    var hasSolution = String(doc.solution == null ? "" : doc.solution).trim().length > 0;
     if (isChoice) {
       if (!doc.options || doc.options.length < 2) problems.push("选择题至少要两个选项");
       var keys = (doc.options || []).map(function (option) { return option.key; });
       var letters = (doc.answer && doc.answer.choice_keys) || [];
-      if (!letters.length) problems.push("请填写答案字母（例：B 或 AC）");
-      letters.forEach(function (letter) {
-        if (keys.indexOf(letter) < 0) problems.push("答案 " + letter + " 没有对应选项");
-      });
-      if (doc.type === "single_choice" && letters.length !== 1) problems.push("单选题答案只能有一个字母");
-      if (doc.type === "multiple_choice" && letters.length < 2) problems.push("多选题答案至少两个字母");
+      if (!letters.length) {
+        if (!hasSolution) problems.push("请填写答案字母（例：B 或 AC）");
+      } else {
+        letters.forEach(function (letter) {
+          if (keys.indexOf(letter) < 0) problems.push("答案 " + letter + " 没有对应选项");
+        });
+        if (doc.type === "single_choice" && letters.length !== 1) problems.push("单选题答案只能有一个字母");
+        if (doc.type === "multiple_choice" && letters.length < 2) problems.push("多选题答案至少两个字母");
+      }
     } else if (!(doc.answer && doc.answer.content)) {
-      problems.push("请填写答案");
+      // 答案空着不算毛病，只要解析还在；两头都空才说明这道题真的还是空的。
+      if (!hasSolution) problems.push("请填写答案");
     }
     var rawYear = String(meta.year == null ? "" : meta.year).trim();
     if (rawYear && !doc.source) problems.push("年份要写 1900–2100 的四位数");
@@ -351,6 +358,28 @@
     if (!ordinalInputOk(meta.ordinal)) problems.push("小问序号只能填 1–99 的数字");
     if (!ordinalInputOk(meta.sub_count)) problems.push("共几问只能填 1–99 的数字");
     return problems;
+  }
+
+  /** 放行时的非阻断提示：闸门是靠「解析非空」过的，答案那格空着。 */
+  var ANSWER_FROM_SOLUTION_NOTE = "答案为空，已用解析替代";
+
+  /** 这一题是靠解析放过的吗？返回非阻断提示数组，空数组表示答案本来就有。 */
+  function saveNotes(doc) {
+    var notes = [];
+    if (!doc) return notes;
+    var answer = doc.answer || null;
+    var hasAnswer = Boolean(answer) && (
+      (Array.isArray(answer.choice_keys) && answer.choice_keys.length > 0)
+      || String(answer.content == null ? "" : answer.content).trim().length > 0
+    );
+    var hasSolution = String(doc.solution == null ? "" : doc.solution).trim().length > 0;
+    if (!hasAnswer && hasSolution) notes.push(ANSWER_FROM_SOLUTION_NOTE);
+    return notes;
+  }
+
+  /** 提示数组 → 括号后缀；空数组给空串，答案本来就齐的题话术一个字都不多。 */
+  function noteSuffix(notes) {
+    return (notes && notes.length) ? "（" + notes.join("；") + "）" : "";
   }
 
   function saveItem(item, meta, mode) {
@@ -366,6 +395,8 @@
     if (problems.length) {
       return Promise.reject({ code: "LOCAL_INVALID", message: problems.join("；"), retryable: false });
     }
+    // 放行不等于答案齐了：答案空着靠解析过的，回执里要如实说一句。
+    var notes = saveNotes(doc);
     var payload = { question: doc };
     if (updating) payload.id = item.savedId;
     // 不带 sources：契约的「没给就保持原样」保住一题多卷的其余原卷，
@@ -385,10 +416,10 @@
           queueWorklistSave();
         }
         pushReceipt({ key: item.key, id: id, action: updating ? "update" : "create", mode: mode });
-        showSaved(id, updating);
+        showSaved(id, updating, notes);
       } else {
         pushReceipt({ key: item.key, id: id, action: "create", mode: "variant" });
-        dock("录题工作台另存了派生变式：" + id + "（原题未动）");
+        dock("录题工作台另存了派生变式：" + id + "（原题未动）" + noteSuffix(notes));
         // 变式号必须留在状态位上：话术区随后会被画布回投的选区盖掉，只靠文本没法复查
         if (panelMetricsEl) panelMetricsEl.setAttribute("data-variant-id", id || "");
         panelSay("已另存为新题 " + id + "，原题仍是 " + (item.savedId || "未保存的那一题") + "。", "ok", "saved");
@@ -398,7 +429,8 @@
   }
 
   /** 保存后的回显：画布只报题号，辅助栏把状态徽章、按钮与详情话术一起改到位。 */
-  function showSaved(id, updating) {
+  function showSaved(id, updating, notes) {
+    var suffix = noteSuffix(notes);
     if (state.slot === "stage.center") {
       if (savedEl) {
         savedEl.hidden = false;
@@ -406,7 +438,7 @@
         savedEl.setAttribute("data-id", id || "");
       }
       if (metricsEl) metricsEl.setAttribute("data-saved-id", id || "");
-      dock("录题工作台把" + (updating ? "修改后的" : "新的") + "题目写进了题库：" + id);
+      dock("录题工作台把" + (updating ? "修改后的" : "新的") + "题目写进了题库：" + id + suffix);
       return;
     }
     if (panelStatusEl) {
@@ -417,7 +449,7 @@
       panelMetricsEl.setAttribute("data-saved-id", id || "");
       panelMetricsEl.setAttribute("data-save-state", updating ? "updated" : "created");
     }
-    panelSay((updating ? "已更新题目 " : "已保存新题 ") + id + "。", "ok", updating ? "updated" : "created");
+    panelSay((updating ? "已更新题目 " : "已保存新题 ") + id + "。" + suffix, "ok", updating ? "updated" : "created");
   }
 
   function loadMetaDraft() {
@@ -487,6 +519,7 @@
       queueMetaSave: queueMetaSave,
       saveItem: saveItem,
       saveMetaDraft: saveMetaDraft,
+      saveNotes: saveNotes,
       saveViaCommand: saveViaCommand,
       showSaved: showSaved,
       validateForSave: validateForSave,

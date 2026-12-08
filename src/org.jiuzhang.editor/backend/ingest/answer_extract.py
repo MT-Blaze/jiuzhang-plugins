@@ -1,0 +1,316 @@
+"""答案 / 解析归位：只在 `answer` 空着、`solution` 有字的时候动，绝不给答案编内容。
+
+口径（2026-12-08 主公裁，三条按序生效）：
+
+1. **原文本有答案** —— 直接用，本模块一个字都不碰；
+2. **只有解析** —— 按题型从解析里找**明确的答案标识**抽出来：
+   选择题认「故选 / 应选 / 答案为」后面的字母，填空题认「故填 / 答案为 / 所求为」
+   后面的内容；抽出来之后挂一条来源标记
+   `extensions["org.jiuzhang.editor"].answer_from = "solution"`，`answer` 本身照常写，
+   不许把标记文字掺进答案正文；
+3. **抽不出来** —— 留空。解析首行不是答案，长短不是判据，绝不猜。
+
+解答 / 证明题**一条都不抽**：这两类的「答案」就是解析本身，`answer` 就该空着。
+所以保存闸门对它们只要求「解析非空」，不要求答案非空。
+
+另外两个纯函数供存量数据收口：
+
+- :func:`split_answer_markers` —— `answer` 里混进 `【解析】` 这类标记时，
+  从标记处整体搬到 `solution` 开头（不丢字），`answer` 只留标记前的干净值；
+- :func:`save_gate_problems` —— 与插件前端 `validateForSave` 同一把尺子的 Python 侧，
+  给测试与存量复审用：答案与解析全空才拦，有解析就放过。
+
+本模块只用标准库：不 import `app`、不连库、不联网，纯函数好断言。
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+__all__ = [
+    "ANSWER_MARKERS",
+    "DEFAULT_EXTENSION_KEY",
+    "SOURCE_MARKER",
+    "answer_is_empty",
+    "apply",
+    "extract",
+    "save_gate_problems",
+    "solution_text",
+    "split_answer_markers",
+]
+
+# 题目里「这里是解析」的分节标记。存量数据把整段解析塞进 answer 时，标记就是切口。
+ANSWER_MARKERS: tuple[str, ...] = (
+    "【解析】",
+    "【详解】",
+    "【分析】",
+    "【解答】",
+    "【点睛】",
+    "【点评】",
+    "【思路】",
+    "【小问",
+    "【答案】",
+)
+
+# 来源标记落在插件自己的反向域名键下（AGENTS §3：插件私有数据只写 extensions）。
+DEFAULT_EXTENSION_KEY = "org.jiuzhang.editor"
+SOURCE_MARKER = "solution"
+
+# 解答 / 证明题：答案就是解析，不抽。
+SOLUTION_TYPES = ("solution", "proof")
+# 选择题：答案只认选项字母。
+CHOICE_TYPES = ("single_choice", "multiple_choice")
+
+# 抽出来的答案上限：超过这个字数就不是「填空答案」，是按解析首行凑，一律不认。
+FILL_ANSWER_MAX = 200
+
+# 字母后面紧跟字母、汉字或数字，说明它不是答案标号（「选 A 方案」里的 A 不是答案）。
+_LETTER_TAIL = r"(?![A-Za-z\u4e00-\u9fff0-9])"
+
+_CHOICE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"故\s*选\s*[:：]?\s*([A-H]{1,8})" + _LETTER_TAIL),
+    re.compile(r"应\s*选\s*[:：]?\s*([A-H]{1,8})" + _LETTER_TAIL),
+    re.compile(r"答案\s*(?:为|是)?\s*[:：]\s*([A-H]{1,8})" + _LETTER_TAIL),
+    re.compile(r"答\s*案\s*(?:为|是)\s*([A-H]{1,8})" + _LETTER_TAIL),
+    re.compile(r"选\s*[择项]?\s*[:：]\s*([A-H]{1,8})" + _LETTER_TAIL),
+)
+
+# 填空题的答案标识只认三个词（2026-12-08 口径）：故填 / 答案为 / 所求为。
+# 「答案是…」这类口语说法一个都不认——「答案是显然的」抽出来就是胡说，宁可留空。
+# 捕获到行尾或句号为止，长度由 _clean_fill 的 FILL_ANSWER_MAX 兜底。
+_FILL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"故\s*填\s*[:：]?\s*([^\n。；;]+)"),
+    re.compile(r"故?\s*答案为\s*[:：]?\s*([^\n。；;]+)"),
+    re.compile(r"所求\s*为\s*[:：]?\s*([^\n。；;]+)"),
+)
+
+_LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+")
+# 候选值两头的空白与句读：搬完之后不能把「，」「。」一起当答案。
+_TRIM_CHARS = " \t\r\n\u3000:：,，、;；.。!！?？"
+
+
+def _text_of(value: Any) -> str:
+    if isinstance(value, dict):
+        for key in ("content", "final"):
+            text = value.get(key)
+            if isinstance(text, str) and text.strip():
+                return text
+        return ""
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    return ""
+
+
+def solution_text(document: dict[str, Any]) -> str:
+    """题目的解析正文；没有就回空串。"""
+    if not isinstance(document, dict):
+        return ""
+    return _text_of(document.get("solution")).strip()
+
+
+def answer_is_empty(document: dict[str, Any]) -> bool:
+    """答案是不是空的。选择题按 `choice_keys` 判，其余按 `content` / `final` 判。"""
+    if not isinstance(document, dict):
+        return True
+    answer = document.get("answer")
+    if isinstance(answer, dict):
+        keys = answer.get("choice_keys")
+        if isinstance(keys, list) and [key for key in keys if str(key).strip()]:
+            return False
+        return not (_text_of(answer).strip())
+    return not _text_of(answer).strip()
+
+
+def _option_keys(document: dict[str, Any]) -> list[str]:
+    keys: list[str] = []
+    for option in document.get("options") or []:
+        if not isinstance(option, dict):
+            continue
+        key = str(option.get("key") or "").strip().upper()
+        if key and key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _clean_fill(text: str) -> str:
+    """填空候选值收边：去空白、去句读、去图注；带 LaTeX 没定界符就补上行内公式。"""
+    value = str(text or "").strip()
+    value = value.strip(_TRIM_CHARS)
+    # 「点睛：…」「【详解】…」这些是解析正文的尾巴，不是答案。
+    for marker in ANSWER_MARKERS:
+        if marker in value:
+            value = value.split(marker, 1)[0].strip(_TRIM_CHARS)
+    if not value or "![" in value:
+        return ""
+    if len(value) > FILL_ANSWER_MAX:
+        return ""
+    if "$" not in value and _LATEX_CMD_RE.search(value):
+        value = "$" + value + "$"
+    return value
+
+
+def _choice_candidate(document: dict[str, Any], solution: str,
+                      kind: str) -> list[str] | None:
+    """选择题：解析里那些明确的答案标号必须**互相一致**，不一致就当没抽到。"""
+    found: list[str] = []
+    for pattern in _CHOICE_PATTERNS:
+        for match in pattern.finditer(solution):
+            letters = [ch for ch in match.group(1).upper()]
+            if letters:
+                found.append("".join(letters))
+    if not found:
+        return None
+    unique = {value for value in found}
+    if len(unique) != 1:
+        # 同一份解析里冒出两套标号（多半是多小问混排），抽谁都是猜。
+        return None
+    keys = [ch for ch in unique.pop()]
+    options = _option_keys(document)
+    if not options:
+        return None
+    if any(key not in options for key in keys):
+        return None
+    if kind == "single_choice" and len(keys) != 1:
+        return None
+    if kind == "multiple_choice" and not 2 <= len(keys) <= 8:
+        return None
+    deduped: list[str] = []
+    for key in keys:
+        if key not in deduped:
+            deduped.append(key)
+    return deduped
+
+
+def _fill_candidate(solution: str) -> str:
+    """填空题：抽出明确标识后面的内容；两处说法不一致就留空。"""
+    found: list[str] = []
+    for pattern in _FILL_PATTERNS:
+        for match in pattern.finditer(solution):
+            cleaned = _clean_fill(match.group(1))
+            if cleaned:
+                found.append(cleaned)
+    if not found:
+        return ""
+    unique = {value for value in found}
+    if len(unique) != 1:
+        return ""
+    return unique.pop()
+
+
+def extract(document: dict[str, Any]) -> dict[str, Any] | None:
+    """只看不写：解析里能认出的答案对象；认不出回 `None`。
+
+    调用方自己决定要不要落盘；落盘请走 :func:`apply`，它顺带把来源标记挂好。
+    """
+    if not isinstance(document, dict):
+        return None
+    if not answer_is_empty(document):
+        return None
+    solution = solution_text(document)
+    if not solution:
+        return None
+    kind = str(document.get("type") or "")
+    if kind in SOLUTION_TYPES:
+        return None
+    if kind in CHOICE_TYPES:
+        keys = _choice_candidate(document, solution, kind)
+        if not keys:
+            return None
+        return {"kind": "choice", "choice_keys": keys, "final": "".join(keys)}
+    if kind == "fill_blank":
+        value = _fill_candidate(solution)
+        if not value:
+            return None
+        return {"kind": "expression", "content": value, "final": value}
+    return None
+
+
+def apply(document: dict[str, Any]) -> dict[str, Any] | None:
+    """把抽到的答案与来源标记原地写进文档；没抽到就一个字都不改。"""
+    candidate = extract(document)
+    if candidate is None:
+        return None
+    document["answer"] = candidate
+    extensions = document.get("extensions")
+    if not isinstance(extensions, dict):
+        extensions = {}
+        document["extensions"] = extensions
+    own = extensions.get(DEFAULT_EXTENSION_KEY)
+    if not isinstance(own, dict):
+        own = {}
+        extensions[DEFAULT_EXTENSION_KEY] = own
+    own["answer_from"] = SOURCE_MARKER
+    return {
+        "answer_from": SOURCE_MARKER,
+        "type": str(document.get("type") or ""),
+        "answer": candidate,
+    }
+
+
+def split_answer_markers(document: dict[str, Any]) -> dict[str, Any] | None:
+    """`answer` 里混进分节标记时：标记往后的整体搬到 `solution` 开头。
+
+    `answer` 只留标记之前的干净值；标记前是空的就把 `answer` 整个摘掉。
+    搬动不丢字：原有解析已经包含搬过去的那一段时不重复拼。
+    """
+    if not isinstance(document, dict):
+        return None
+    answer = document.get("answer")
+    if not isinstance(answer, dict):
+        return None
+    text = _text_of(answer)
+    if not text:
+        return None
+    cut = -1
+    for marker in ANSWER_MARKERS:
+        position = text.find(marker)
+        if position >= 0 and (cut < 0 or position < cut):
+            cut = position
+    if cut < 0:
+        return None
+    head = text[:cut].strip(_TRIM_CHARS)
+    tail = text[cut:]
+    existing = solution_text(document)
+    if not head:
+        document.pop("answer", None)
+    else:
+        answer["content"] = head
+        answer["final"] = head
+        document["answer"] = answer
+    if existing and tail in existing:
+        merged = existing
+    elif existing and existing in tail:
+        merged = tail
+    elif existing:
+        merged = tail.strip() + "\n\n" + existing
+    else:
+        merged = tail.strip()
+    document["solution"] = merged
+    return {"answer": head, "moved_chars": len(tail), "solution_chars": len(merged)}
+
+
+def save_gate_problems(document: dict[str, Any]) -> list[str]:
+    """保存闸门（Python 侧）：有答案**或**有解析就放过，两头都空才拦。"""
+    if not isinstance(document, dict):
+        return ["题目文档必须是对象"]
+    problems: list[str] = []
+    kind = str(document.get("type") or "")
+    if _option_keys(document) or kind in CHOICE_TYPES:
+        answer = document.get("answer")
+        keys = answer.get("choice_keys") if isinstance(answer, dict) else []
+        keys = [str(key).strip().upper() for key in keys or [] if str(key).strip()]
+        options = _option_keys(document)
+        if keys:
+            missing = [key for key in keys if key not in options]
+            if missing:
+                problems.append("答案 " + "".join(missing) + " 没有对应选项")
+            if kind == "single_choice" and len(keys) != 1:
+                problems.append("单选题答案只能有一个字母")
+            if kind == "multiple_choice" and len(keys) < 2:
+                problems.append("多选题答案至少两个字母")
+    if not answer_is_empty(document) or solution_text(document):
+        return problems
+    problems.append("请填写答案字母（例：B 或 AC）" if kind in CHOICE_TYPES else "请填写答案")
+    problems.append("答案与解析不能都空着（只有解析也能存）")
+    return problems

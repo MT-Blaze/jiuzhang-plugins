@@ -42,6 +42,7 @@ import threading
 from typing import Any
 
 from jzo_plugin_sdk import wire
+from ..ingest import answer_extract
 from .dedupe import engine as dedupe
 from ..questions import store as questions
 from jzo_plugin_sdk import backends as backend_client
@@ -411,6 +412,10 @@ def _prepare_document(payload: Any, assets: Any,
     body = {key: value for key, value in payload.items() if key not in ("id", "meta", "pending_id")}
     body["id"] = pending_id or new_pending_id()
     document = questions.prepare_new_question(body)
+    # 只有解析也能进池子（2026-12-08 主公裁）：能从解析里认出答案就补上去并挂
+    # answer_from = "solution" 的来源标记；认不出就让它空着。解答/证明题的答案
+    # 本来就是解析本身，一条都不抽。这一步必须在契约校验之前——抽出来的答案要过同一道校验。
+    answer_extract.apply(document)
 
     stored_assets: list[dict[str, Any]] = []
     if assets is not None:
