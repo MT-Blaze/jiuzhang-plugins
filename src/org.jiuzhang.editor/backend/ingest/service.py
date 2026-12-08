@@ -318,6 +318,9 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None,
         # 内容指纹随作业走：解析开工前拿它对批次的 source_sha256 再核一遍，
         # 「A 卷的字节配 B 批的批次号」当场拒收（2026-12-08 错配事故的闸口）。
         "source_sha256": str(source_sha256 or "").strip().lower(),
+        # 批次身份证随作业走（根因闸口）：号会被复用，建批时刻不会。
+        # 详见 batch_claim_problem。
+        "batch_claim": batch_claim(result["batch_id"], name, source_sha256),
     }]
     return result
 
@@ -377,6 +380,101 @@ def batch_source(batch_id: str) -> tuple[str, str]:
             return str(row["source_name"] or ""), str(row["source_sha256"] or "").lower()
     except Exception:  # noqa: BLE001 - 读不到行就退化成「没有指纹，不拦」
         return "", ""
+
+
+BATCH_CLAIM_KEY = "batch_claim"
+
+
+def batch_identity(batch_id: str) -> dict[str, str] | None:
+    """批次身份证：建批时刻、原文件副本路径、登记的原文件名、内容指纹。
+
+    四样都由**立批那一刻**定死，之后一个字节都不会变（改元数据、挂页图、
+    重写 route 都不碰它们）。批次号不是身份——号会被复用，这四样不会。
+
+    返回 None ＝库这一拍读不通（锁/IO 错），调用方按「这一拍不拦」处理；
+    返回 {} ＝库里确实没有这一行。两者必须分开：读不通就断定批次被复用，
+    会把好作业误杀在半路。
+    """
+    from contextlib import closing
+
+    from ..pending.batch import batches
+    from ..pending.db import connect
+
+    try:
+        with closing(connect()) as con:
+            row = batches.batch_row(con, batch_id)
+            if row is None:
+                return {}
+            return {
+                "batch_id": str(row["batch_id"] or ""),
+                "created_at": str(row["created_at"] or ""),
+                # 副本路径带上传时刻与随机段，是**每次上传唯一**的那一段；
+                # 建批时刻只到秒，同一秒内删了重建就靠它分开。
+                "source_backup": str(row["source_backup"] or ""),
+                "source_name": str(row["source_name"] or ""),
+                "source_sha256": str(row["source_sha256"] or "").lower(),
+            }
+    except Exception:  # noqa: BLE001 - 读不通不算「没有这一行」，交调用方区分
+        return None
+
+
+def batch_claim(batch_id: str, name: str, source_sha256: Any = "") -> dict[str, str]:
+    """随作业走的那张身份证：解析开工时拿它证明「我还是当初发我作业的那一批」。
+
+    立批之后、排进后台队列之前取一次，值全部来自批次行本身。
+    """
+    identity = batch_identity(batch_id) or {}
+    return {
+        "batch_id": str(batch_id or ""),
+        "created_at": str(identity.get("created_at") or ""),
+        "source_backup": str(identity.get("source_backup") or ""),
+        "source_name": str(name or ""),
+        "source_sha256": str(source_sha256 or "").strip().lower(),
+    }
+
+
+def batch_claim_problem(batch_id: str, claim: Any) -> str:
+    """对身份证：这一批还是作业当初那一批就回空串，否则回人话。
+
+    2026-12-08 错配事故的根因不在「分组」，在**批次号被复用**：
+    pending.db 的 next_batch_id 取的是「现有批次的最大号 + 1」，老师把旧批次
+    删光再传新卷，号就从 B-001 重新发一遍；而解析作业是**排队**的（单工作线程，
+    整卷 MinerU 一轮几分钟），旧队列里的作业睡到新批次立起来之后才开工——
+    它手里只有一个号码，于是把旧卷的页图、题目、route 全写进了同号的新批次。
+    批次行本身（source_name / source_backup / source_sha256）一个字节都没错，
+    错的是「哪一份字节配这个批次号」这一环。
+
+    所以这里不看号码、只看身份证：建批时刻对不上＝号已被复用，整份作业一个字
+    都不许写。没有身份证的老作业（脚本、回归夹具、旧版本排下的作业）照旧放行，
+    不拿库里的账去拦它们。
+    """
+    if not isinstance(claim, dict):
+        return ""
+    wanted_batch = str(claim.get("batch_id") or "")
+    if wanted_batch and wanted_batch != str(batch_id or ""):
+        return ("作业的批次身份证与要写的批次号对不上（作业属于 %s，要写 %s），已拒收"
+                % (wanted_batch, batch_id))
+    claimed_at = str(claim.get("created_at") or "").strip()
+    if not claimed_at:
+        return ""
+    identity = batch_identity(batch_id)
+    if identity is None:  # 库一时读不通：这一拍不拦，绝不把好作业误判成串批
+        return ""
+    if not identity:
+        return ("批次 %s 已经不在了（解析排队期间被整批删掉过），这份作业不再写任何"
+                "页图或题目" % batch_id)
+    actual_at = str(identity.get("created_at") or "")
+    actual_backup = str(identity.get("source_backup") or "")
+    claimed_backup = str(claim.get("source_backup") or "")
+    # 建批时刻只到秒：同一秒里「删掉重建」分不开，再拿每次上传唯一的副本路径分一次。
+    same = actual_at == claimed_at and (not claimed_backup or claimed_backup == actual_backup)
+    if same:
+        return ""
+    return ("批次号 %s 已被另一批复用：现在这一批是 %s 建的（原文件 %s，副本 %s），"
+            "作业属于 %s 建的那一批（原文件 %s，副本 %s），已拒收，这一批一题都没写"
+            % (batch_id, actual_at, identity.get("source_name") or "（无文件名）",
+               actual_backup or "（无）", claimed_at,
+               str(claim.get("source_name") or "（无文件名）"), claimed_backup or "（无）"))
 
 
 def job_source_problem(batch_id: str, name: str, data: Any,
@@ -442,11 +540,30 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         layout_engine, recognize_engine)
     formula_entry, formula_reason = registry.word_formula_seat()
     route: dict[str, Any] = {}
+    # 这一轮作业的批次身份证：每个 job 各带一张（立批那一刻从批次行上抄下来的）。
+    # 批次号会被下一批复用，身份证不会——所有落盘前都先对一次。
+    claim_holder: dict[str, Any] = {"claim": {}, "problem": ""}
+
+    def guard() -> bool:
+        """这一批还是作业当初那一批吗；不是就记下原因，并停掉这一轮所有落盘。"""
+        if claim_holder["problem"]:
+            return False
+        problem = batch_claim_problem(batch_id, claim_holder["claim"])
+        if problem:
+            claim_holder["problem"] = problem
+            logger.warning("[INGEST] %s：%s", batch_id, problem)
+            return False
+        return True
+
+    def commit(snapshot: dict[str, Any]) -> None:
+        """落一次路由：写之前再对一次身份证（批次可能在中途被删、号被另一批复用）。"""
+        if guard():
+            save_route(service, batch_id, snapshot)
 
     def progress(text: str, level: str = "info") -> None:
         """记一条并立刻落盘：解析中途老师轮询批次就能看到流水（seq 增量播报）。"""
         ledger_progress(ledger, text, level)
-        save_route(service, batch_id, attach_surface(route, ledger))
+        commit(attach_surface(route, ledger))
 
     # AI 用量（OCR / MinerU）落这一批的过程流水：插件 watchRoute 的 5 秒轮询会把它
     # 播进【运行日志】，不需要另开定时器，也不经插件前端一行代码。
@@ -461,7 +578,16 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             continue
         if not page_only and not pending_id:
             continue
-        # 落页图、落题之前先对一次「这批的原文件 vs 这次的字节」：对不上整份拒收。
+        # 第一道闸：这张身份证还是不是库里这一批。号被复用 / 批次已删 → 一个字都不写，
+        # 连 route 都不写（那一行不是我们的批次，不能替它记账）。
+        claim_holder["claim"] = (job or {}).get(BATCH_CLAIM_KEY)
+        claim_holder["problem"] = ""
+        claim_problem = batch_claim_problem(batch_id, claim_holder["claim"])
+        if claim_problem:
+            claim_holder["problem"] = claim_problem
+            logger.warning("[INGEST] %s：%s", batch_id, claim_problem)
+            continue
+        # 第二道闸：这批登记的原文件 vs 这次送进来的字节（老作业没有身份证时靠它兜底）。
         problem = job_source_problem(batch_id, name, data,
                                      str((job or {}).get("source_sha256") or ""))
         if problem:
@@ -470,7 +596,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                            code="source_mismatch")
             route = {"phase": "done", "done": True, "channel": "scan_image",
                      "note": problem}
-            save_route(service, batch_id, attach_surface(route, ledger))
+            commit(attach_surface(route, ledger))
             logger.warning("[INGEST] %s：%s", batch_id, problem)
             continue
         page_images: list[dict[str, Any]] = []
@@ -483,18 +609,17 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         job_started = time.monotonic()
         heartbeat = heartbeat_relay(ledger)
 
-        def beat(snapshot: dict[str, Any], _batch: str = batch_id,
-                 _hb: Any = heartbeat) -> None:
+        def beat(snapshot: dict[str, Any], _hb: Any = heartbeat) -> None:
             """识别快照照旧落盘；有实质进展时连带账本再落一次，心跳就能被轮询到。"""
-            save_route(service, _batch, snapshot)
+            commit(snapshot)
             if _hb(snapshot):
-                save_route(service, _batch, attach_surface(snapshot, ledger))
+                commit(attach_surface(snapshot, ledger))
 
         def report_pdf_crash(crash: Any) -> None:
             """PDFium 子进程崩了：这一页/这份文件记 pdf_crash，后面的文件照跑。"""
             ledger_failure(ledger, file=name, page_no=crash.page_no, step="pdf_crash",
                            reason=crash.note(), detail=crash.detail(), code="pdf_crash")
-            save_route(service, batch_id, attach_surface(route, ledger))
+            commit(attach_surface(route, ledger))
 
         progress(f"开始解析 {name}")
         if page_only:
@@ -502,10 +627,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         else:
             kind = classify(name)
             if kind == "docx" and word_mineru.is_picked(recognize_engine):
+                if not guard():  # 号被复用/批次已删：这份作业到此为止
+                    break
                 await word_mineru.run_job(
                     name=name, data=data, batch_id=batch_id, pending_id=pending_id,
                     route=route, ledger=ledger, progress=progress, on_snapshot=beat)
-                save_route(service, batch_id, attach_surface(route, ledger))
+                commit(attach_surface(route, ledger))
                 continue
             image_ocr = kind == "image" and len(data) <= MAX_IMAGE_BYTES
             if image_ocr:
@@ -557,6 +684,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 blocks = sum(len(r) for r in ((layout or {}).get("pages") or {}).values()
                              if isinstance(r, list))
                 progress(f"{name} 版面探测完成，探出 {blocks} 个题块")
+                if not guard():  # 挂页图前再对一次身份证
+                    break
                 try:
                     service.set_batch_pages(batch_id, page_images)
                 except Exception as error:  # noqa: BLE001 — 挂不上页图就清掉文件，批次留着
@@ -565,29 +694,30 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                     fallback="原卷页图挂到批次上失败，批次留着，可重新拖入这份文件")
                     drop_assets(page_images)
                     finish_route(route)
-                    save_route(service, batch_id, attach_surface(route, ledger))
+                    commit(attach_surface(route, ledger))
                     continue
                 # 整卷发云与本地切题并行：座位解析与正式派发同源（whole_binding），
                 # 云任务在切题前发一次，切完再按题号回填，绝不发第二遍。
+                if not guard():
+                    break
                 prefetch = whole_prefetch.start(batch_id, name, data, picked_recognize)
                 try:
                     split_notes = await whole_prefetch.split_with_cloud(
                         lambda local: auto_split_pages(name, data, batch_id, page_images,
-                                                       layout, local),
+                                                       layout, local, guard=guard),
                         prefetch, ledger,
-                        lambda: save_route(service, batch_id,
-                                           attach_surface(route, ledger)))
+                        lambda: commit(attach_surface(route, ledger)))
                     if split_notes:
                         ledger_failure(ledger, file=name, page_no=0, step="自动切题",
                                        reason="；".join(split_notes),
                                        detail="\n".join(split_notes))
-                        save_route(service, batch_id, attach_surface(route, ledger))
+                        commit(attach_surface(route, ledger))
                     if any((entry.get("regions") or []) for entry in page_images):
                         if not split_notes:
                             progress(f"{name} 自动切题落池完成，逐题识别开工")
                         route = await fill_scan_batch(batch_id, picked_recognize, health,
                                                       picked_layout, layout, gate_note,
-                                                      on_snapshot=beat)
+                                                      on_snapshot=beat, guard=guard)
                         scan_filled = True
                         ledger_stats(ledger, name, route)
                     else:
@@ -596,8 +726,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                             # 云端结果不凭空落池：等它收口，记一条提醒再补完成旗标。
                             relay = whole_prefetch.progress_relay(
                                 ledger,
-                                lambda: save_route(service, batch_id,
-                                                   attach_surface(route, ledger)))
+                                lambda: commit(attach_surface(route, ledger)))
 
                             def stage(event: dict[str, Any],
                                       _relay: Any = relay) -> None:
@@ -618,10 +747,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             route["source_sha256"] = hashlib.sha256(bytes(data)).hexdigest()
             # 占位题清理（P1）：切出题来了就把这一批**所有**「正在解析」占位行撤掉，
             # 一条都没切出来（切题失败）就原样保留——那是老师重试的椅子。
+            if not guard():
+                break
             removed = prune_parse_placeholders(batch_id)
             if removed:
                 progress("清掉 %d 条「正在解析」占位题（这一批已切出题）" % removed)
-            save_route(service, batch_id, attach_surface(route, ledger))
+            commit(attach_surface(route, ledger))
             continue
 
         if image_ocr:
@@ -629,6 +760,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                       "text_chars": 0, "missing_chars": 0}
             route = scan_route(picked_layout, picked_recognize, health, gate_note)
             shell = _image_shell(name, page_images)
+            if not guard():  # 落题前再对一次身份证
+                break
             try:
                 service.save_draft(
                     [{"question": shell, "pending_id": pending_id, "page_no": 1}],
@@ -642,9 +775,10 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 continue
             progress(f"{name} 占位壳已落池，整页识别开工")
             route = await fill_scan_batch(batch_id, picked_recognize, health,
-                                          picked_layout, None, gate_note, on_snapshot=beat)
+                                          picked_layout, None, gate_note, on_snapshot=beat,
+                                          guard=guard)
             ledger_stats(ledger, name, route)
-            save_route(service, batch_id, attach_surface(route, ledger))
+            commit(attach_surface(route, ledger))
             continue
 
         health = text_health.text_health(source_text)
@@ -673,6 +807,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                 f"一次最多暂存 {service.MAX_BATCH_QUESTIONS} 道题"),
                             fallback="这一份写不进待审池，占位题留着，可对着原卷补录")
         else:
+            if not guard():  # 落池前再对一次身份证
+                break
             step = _landing_step(total)
             for index, item in enumerate(items, start=1):
                 try:
@@ -692,12 +828,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             if page_images:
                 drop_assets(page_images)
             finish_route(route)
-            save_route(service, batch_id, attach_surface(route, ledger))
+            commit(attach_surface(route, ledger))
             continue
         elapsed = time.monotonic() - job_started
         progress(f"{name} 落池完成：{saved} 题落池，用时 {elapsed:.1f} 秒，失败 {failed}",
                  "ok" if failed == 0 else "warn")
         log_documents(documents)
         finish_route(route)
-        save_route(service, batch_id, attach_surface(route, ledger))
+        commit(attach_surface(route, ledger))
     ai_usage.clear_sink()

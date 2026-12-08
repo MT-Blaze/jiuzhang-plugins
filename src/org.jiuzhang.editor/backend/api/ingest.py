@@ -57,6 +57,31 @@ def _apply_globals(staged: dict[str, Any], globals_hint: Any) -> None:
             one["meta_globals"] = report
 
 
+def _deliver_group(background: BackgroundTasks, group: dict[str, Any]) -> bool:
+    """把一组作业交给单槽解析池：带着批次身份证交付，不只带一个批次号。
+
+    分组里的 batch_id 与作业自己的 batch_claim.batch_id 必须是同一批；对不上说明
+    上游把作业配错了批，宁可不排这一组（日志留痕），也绝不把 A 卷写进 B 批。
+    作业进池之后还要在 run_ingest_jobs 开工前、每次落盘前再对一次身份证——
+    单槽队列里一排就是几十分钟，期间批次可能被删、号可能被下一批复用。
+    """
+    batch_id = str((group or {}).get("batch_id") or "")
+    jobs = [job for job in ((group or {}).get("jobs") or []) if isinstance(job, dict)]
+    if not batch_id or not jobs:
+        return False
+    for job in jobs:
+        claim = job.get(ingest.BATCH_CLAIM_KEY)
+        claimed = str(claim.get("batch_id") or "") if isinstance(claim, dict) else ""
+        if claimed != batch_id:
+            logger.error("[INGEST] 分组批次号 %s 与作业身份证 %s 对不上，这一组不排解析",
+                         batch_id, claimed or "（无）")
+            return False
+    background.add_task(_JOB_POOL.submit, _run_job_sync, batch_id, jobs,
+                        str((group or {}).get("layout_engine") or "auto"),
+                        str((group or {}).get("recognize_engine") or "auto"))
+    return True
+
+
 def _run_job_sync(batch_id: str, jobs: list[dict[str, Any]],
                   layout_engine: str, recognize_engine: str) -> None:
     """工作线程入口：自开事件循环跑完整段后台解析；异常必须留痕，不许被线程池吞掉。"""
@@ -108,11 +133,11 @@ async def ingest_files(background: BackgroundTasks,
         _apply_globals(staged, payload.get("globals"))
         # 一个文件一个批次：每批各排各的后台解析，互不拖累；
         # submit 本身瞬间返回，重活在 _JOB_POOL 的工作线程里跑，不占事件循环。
-        for group in job_groups:
-            background.add_task(_JOB_POOL.submit, _run_job_sync, group["batch_id"],
-                                group["jobs"], group["layout_engine"],
-                                group["recognize_engine"])
-        staged["parsing"] = bool(job_groups)
+        # 交付的凭据是「批次身份证」而不只是批次号：号会被下一批复用（next_batch_id
+        # 取现有最大号 + 1），作业在单槽队列里可能排几十分钟，只认号就会把旧卷写进
+        # 新批（2026-12-08 错配事故）。_deliver_group 是交付前的最后一道配对自检。
+        delivered = sum(1 for group in job_groups if _deliver_group(background, group))
+        staged["parsing"] = delivered > 0
         return staged
     except ingest.IngestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

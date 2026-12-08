@@ -374,7 +374,8 @@ def auto_split_shell(page_no: int, number: Any, asset_id: str, title: str
 def auto_split_pages(name: str, data: bytes, batch_id: str,
                      page_images: list[dict[str, Any]],
                      layout: dict[str, Any] | None = None,
-                     ledger: dict[str, Any] | None = None) -> list[str]:
+                     ledger: dict[str, Any] | None = None,
+                     guard: Callable[[], bool] | None = None) -> list[str]:
     """把页图上的题块全部裁成待审题；失败只记警告，绝不拖垮页图与手动框选。
 
     题块坐标是页面图像素，``page_render.crop_pdf_regions`` 换回 PDF 点后
@@ -387,6 +388,10 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
     import base64
 
     from ..pending import service
+
+    def allowed() -> bool:
+        """落池前问一句：这一批还是作业当初那一批吗（号可能已被复用）。"""
+        return True if guard is None else bool(guard())
 
     lines_by_page = (layout or {}).get("lines_by_page") or {}
     columns = (layout or {}).get("columns") or {}
@@ -435,6 +440,8 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
             regions.append(region)
     if not items:
         return notes
+    if not allowed():  # 批次号被复用/批次已删：一题都不许写
+        return notes
     try:
         result = service.save_draft(items, batch_id=batch_id,
                                          origin="ingest.auto_split")
@@ -445,6 +452,8 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
     for region, pending_id in zip(regions, saved_ids):
         if pending_id:
             region["pending_id"] = pending_id
+    if not allowed():
+        return notes
     try:
         # 题块与待审题绑定后再写回一次：老师重开批次时框上就知道「已入池」。
         service.set_batch_pages(batch_id, page_images)
@@ -513,7 +522,8 @@ async def fill_scan_batch(
         batch_id: str, recognize_engine: str = recognize_router.RECOGNIZE_AUTO,
         health: dict[str, Any] | None = None, layout_engine: str = layout_router.LAYOUT_AUTO,
         layout: dict[str, Any] | None = None, gate_note: str = "",
-        on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+        on_snapshot: Callable[[dict[str, Any]], None] | None = None,
+        guard: Callable[[], bool] | None = None) -> dict[str, Any]:
     """切完题后的分诊：算坏题率、打一行静默统计，再交给识别调度员。
 
     返回值就是写回批次的 route：老师重开批次时能看到这次选了哪两个引擎、
@@ -539,7 +549,13 @@ async def fill_scan_batch(
         "rate": round(float(report["rate"]) * 100.0, 1),
     }
 
+    def allowed() -> bool:
+        """落盘前问一句：这一批还是作业当初那一批吗（号可能已被复用）。"""
+        return True if guard is None else bool(guard())
+
     def progress(snapshot: dict[str, Any]) -> None:
+        if not allowed():
+            return
         if on_snapshot is not None:
             on_snapshot(snapshot)
         else:
@@ -564,6 +580,11 @@ async def fill_scan_batch(
         route["done"] = True
         return route
 
+    if not allowed():  # 识别回填前再对一次身份证：这一批不是我们的就不写
+        route["note"] += " 这一批已经换人（批次号被复用），本次识别不写回。"
+        route["phase"] = "done"
+        route["done"] = True
+        return route
     filled = await recognize_router.fill_batch(
         batch_id, items, recognize_engine, report, route, progress)
     answer_page_result: dict[str, Any] = {}
