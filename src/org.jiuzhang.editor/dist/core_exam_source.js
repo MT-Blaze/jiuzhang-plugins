@@ -97,7 +97,8 @@
     result.hasSolution = Boolean(solution);
     if (solution) {
       var body = String(solution.body || "").trim();
-      var answerMatch = /^答案\s*[:：]\s*([^\n]*)([\s\S]*)$/.exec(body);
+      // 「答案：」只吃同一行里的空格：后面直接换行就是空答案，不许把解析首行吞成答案。
+      var answerMatch = /^答案[ \t]*[:：][ \t]*([^\n]*)([\s\S]*)$/.exec(body);
       if (answerMatch) {
         result.answer = (answerMatch[1] || "").trim();
         result.analysis = (answerMatch[2] || "").trim();

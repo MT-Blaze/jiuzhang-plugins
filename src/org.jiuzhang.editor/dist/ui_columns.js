@@ -69,6 +69,8 @@
       activate: function (index) { return activateRow(index); },
       onAiIdentify: deps.onAiIdentify,
     }) : null;
+    // 答案与解析各自成块：标题文案与「空块不画」的判据都收在 ui_answer_blocks.js 一处。
+    var answerBlocks = global.JzoAnswerBlocks.create({ el: el, appendBody: appendBody });
 
   var renderTimer = 0;
   var scrollLock = false;
@@ -388,18 +390,9 @@
       });
       block.appendChild(list);
     }
-    if (parsed.answer) {
-      // 答案里的 $...$ 必须走富文本：纯 textContent 会把 \frac 原样吐给老师。
-      var answer = el("p", "ed-q-answer");
-      answer.appendChild(document.createTextNode("答案："));
-      appendRich(answer, parsed.answer);
-      block.appendChild(answer);
-    }
-    if (parsed.analysis) {
-      var analysis = el("div", "ed-q-analysis");
-      appendBody(analysis, parsed.analysis);
-      block.appendChild(analysis);
-    }
+    // 答案与解析各自成块、各有小标题：哪块有值画哪块，两个都空就一块都不画。
+    // 公式仍走富文本（appendRich / appendBody 在 ui_answer_blocks.js 里），不吃纯 textContent。
+    answerBlocks.append(block, parsed);
     if (parsed.stray) block.appendChild(el("pre", "ed-raw", parsed.stray));
     return block;
   }

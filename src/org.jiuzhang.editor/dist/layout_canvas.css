@@ -572,18 +572,25 @@
   color: var(--accent);
 }
 
-.ed-q-answer {
-  margin: 0 0 6px;
-  padding: 4px 10px;
-  background: var(--accent-soft);
-  border-left: 3px solid var(--accent);
-  font-weight: 700;
-  color: var(--accent);
+/* 答案与解析各自成块（2026-12-08）：小灰字标题只交代这一块是什么，正文仍是克制的黑字。
+   不加边框、不上底色；两块之间靠上边距分开，空块由 ui_answer_blocks.js 整块拦掉。 */
+.ed-q-answer,
+.ed-q-analysis {
+  margin: 10px 0 0;
+  color: var(--ink);
 }
 
-.ed-q-analysis {
-  margin: 0;
-  color: var(--ink);
+.ed-q-label {
+  margin: 0 0 3px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-soft);
+}
+
+/* 正文最后一行不再留 4px 下边距：块间距只由 .ed-q-answer / .ed-q-analysis 的上边距给。 */
+.ed-q-answer > .ed-line:last-child,
+.ed-q-analysis > .ed-line:last-child {
+  margin-bottom: 0;
 }
 
 /* 正文字距（2026-12-04 用户拍板）：题干、答案、解析三族同用一套，值只在
