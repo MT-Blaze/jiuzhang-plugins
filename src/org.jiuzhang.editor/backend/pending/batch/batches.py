@@ -83,6 +83,18 @@ def remember_approved(con: sqlite3.Connection, batch_id: str, question_id: str) 
     )
 
 
+def _route_for_client(route: dict[str, Any]) -> dict[str, Any]:
+    """发给界面的 route：整卷原文留库不留包。
+
+    一份卷的 MinerU Markdown 动辄几十万字，只给「按题号回填」用；卡片与题目接口
+    是界面轮询的热路径，整份塞进响应只会拖慢每一次刷新。原文本身仍留在
+    ``route_json``（见 ingest.recognize.whole_text），这里只做减负。
+    """
+    from ...ingest.recognize.whole_text import STASH_KEY
+
+    return {key: value for key, value in route.items() if key != STASH_KEY}
+
+
 def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
                con: sqlite3.Connection | None = None) -> dict[str, Any]:
     """批次卡片：时间、编号、未审数 / 总题数，外加原文件名、公共元数据与初查状态。
@@ -124,7 +136,7 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
         # 纯图片卷：批次级永久标记（v10 起落库），左栏据此铺整卷页图而非逐题原图。
         "scan_batch": bool(row["scan_batch"]) if "scan_batch" in row.keys() else False,
         # 解析路由体检（v11）：通道、文本层、乱码提示；只做展示，不自动调 AI。
-        "route": route,
+        "route": _route_for_client(route),
         "page_count": len(_page_images(row)),
         # 后台初查的进程内注解（3.1a）：纯读、不发 IO，无缓存即 pending。
         "dedupe": dedupe.scan_state(batch_id, pooled=pooled, con=con),
@@ -263,7 +275,7 @@ def list_batch_questions(batch_id: str) -> dict[str, Any]:
         "pending_count": len(rows),
         "total": int(batch["total"] or 0),
         "scan_batch": bool(batch["scan_batch"]) if "scan_batch" in batch.keys() else False,
-        "route": read_route(batch),
+        "route": _route_for_client(read_route(batch)),
     }
 
 
