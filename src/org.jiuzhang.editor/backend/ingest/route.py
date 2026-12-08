@@ -538,6 +538,12 @@ async def fill_scan_batch(
 
     filled = await recognize_router.fill_batch(
         batch_id, items, recognize_engine, report, route, progress)
+    answer_page_result: dict[str, Any] = {}
+    if layout:
+        from . import answer_pages
+
+        # 答案页是独立角色：整页送云端、按题号回填；它没接手的批次才退回本地速查表。
+        answer_page_result = await answer_pages.backfill(batch_id, layout, filled)
     try:  # 回填后按成品重算坏题账，失败保留切题前的旧 stats
         latest = service.list_batch_questions(batch_id).get("items") or []
         fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
@@ -550,7 +556,7 @@ async def fill_scan_batch(
             log_stats(fresh)
     except Exception:  # noqa: BLE001 - 统计读不通不能打断回填返回
         pass
-    if layout:
+    if layout and not answer_page_result.get("handled"):
         from . import answer_backfill
 
         answer_backfill.backfill(batch_id, items, layout, filled)
