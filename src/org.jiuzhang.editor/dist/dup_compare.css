@@ -81,6 +81,11 @@
   tab-size: 2;
 }
 
+/* 头部行删除后，工具条悬浮在源码区右上角：对比模式给正文顶部留出这条高度，避免压字。 */
+.ed-cols[data-compare="true"] .ed-cmp-source {
+  padding-top: 38px;
+}
+
 .ed-cmp-source:focus-visible {
   box-shadow: inset 0 0 0 2px var(--amber);
 }

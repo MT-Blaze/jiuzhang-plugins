@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 
 from jzo_plugin_sdk import wire
@@ -96,6 +97,33 @@ def _route_for_client(route: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in route.items() if key != STASH_KEY}
 
 
+# 「已排队」提示只给最近这段时间内、还没开工过的批次：超过一天仍没有 route，
+# 多半是宿主重启把内存队列丢了，不再冒充排队（老批次本身仍可正常删）。
+QUEUE_HINT_HOURS = 24
+
+
+def _queued_hint(route: dict[str, Any], source_name: Any,
+                 live: int, total: int, created_at: Any) -> bool:
+    """建批后、解析还没开工的卡片：给前端一个「已排队」标记。
+
+    route 一旦落了 ``started_at`` / ``phase`` 就不再是排队；手工草稿没有源文件名，
+    也不冒充。Word 批次的占位题、PDF 的空批次都算排队中。
+    """
+    if route or not str(source_name or "").strip():
+        return False
+    if int(total or 0) and not int(live or 0):
+        return False
+    try:
+        then = datetime.fromisoformat(str(created_at))
+        now = datetime.fromisoformat(questions.now_iso())
+        if (then.tzinfo is None) != (now.tzinfo is None):
+            then = then.replace(tzinfo=None)
+            now = now.replace(tzinfo=None)
+        return (now - then).total_seconds() <= QUEUE_HINT_HOURS * 3600
+    except (TypeError, ValueError):
+        return False
+
+
 def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
                con: sqlite3.Connection | None = None) -> dict[str, Any]:
     """批次卡片：时间、编号、未审数 / 总题数，外加原文件名、公共元数据与初查状态。
@@ -138,6 +166,9 @@ def batch_card(row: sqlite3.Row, live: int, *, pooled: int | None = None,
         "scan_batch": bool(row["scan_batch"]) if "scan_batch" in row.keys() else False,
         # 解析路由体检（v11）：通道、文本层、乱码提示；只做展示，不自动调 AI。
         "route": _route_for_client(route),
+        # 已建批、解析还没开工：前端卡片挂「已排队」，不让老师误以为卡死。
+        "queued": _queued_hint(route, row["source_name"], live,
+                               int(row["total"] or 0), row["created_at"]),
         "page_count": len(_page_images(row)),
         # 后台初查的进程内注解（3.1a）：纯读、不发 IO，无缓存即 pending。
         "dedupe": dedupe.scan_state(batch_id, pooled=pooled, con=con),

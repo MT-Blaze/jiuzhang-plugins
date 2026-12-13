@@ -517,16 +517,21 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                 whole_text.mark(route, number, "whole")
             else:
                 # 契约拒收原文交给失败账：只写「池子写入被拒」等于把可修的原因吞掉。
+                # code 与「没认出」分开，诊断/坏题原因据此区分占位来源。
                 _append_failure(route, WHOLE_STEP,
-                                "第 %d 题回填失败（池子写入被拒）" % number,
-                                detail=failure[0] if failure else "")
+                                "第 %d 题回填失败（池子写入被拒，占位题干保留；"
+                                "MinerU 已认出这一题，是契约校验没过）" % number,
+                                detail=failure[0] if failure else "",
+                                code="whole_backfill_rejected", question_no=number)
         _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
              % (position, len(parsed)), position, len(parsed), counts)
     for number, waiting in queues.items():
         for index in waiting:
             _append_failure(route, WHOLE_STEP,
-                            "整卷 Markdown 没认出第 %d 题（本地切图保留）" % number,
-                            page_no=int(items[index].get("page_no") or 0))
+                            "整卷 Markdown 没认出第 %d 题（MinerU 原文缺这一题，"
+                            "本地切图与占位题干保留）" % number,
+                            page_no=int(items[index].get("page_no") or 0),
+                            code="whole_not_recognized", question_no=number)
     if entries:
         covered = sum(1 for entry in entries.values()
                       if str(entry.answer or "").strip() or str(entry.solution or "").strip())
@@ -561,11 +566,16 @@ def _record_failure(route: dict[str, Any], reason: str, detail: str) -> None:
 
 def _append_failure(route: dict[str, Any], step: str, reason: str, *,
                     page_no: int = 0, severity: str = "error",
-                    detail: str = "") -> None:
-    route.setdefault("failures", []).append(
-        {"file": "", "page_no": int(page_no or 0), "step": step,
-         "reason": str(reason)[:400], "detail": str(detail)[:4000], "retryable": True,
-         "severity": severity})
+                    detail: str = "", code: str = "",
+                    question_no: int = 0) -> None:
+    entry = {"file": "", "page_no": int(page_no or 0), "step": step,
+             "reason": str(reason)[:400], "detail": str(detail)[:4000],
+             "retryable": True, "severity": severity}
+    if code:
+        entry["code"] = str(code)
+    if question_no:
+        entry["question_no"] = int(question_no)
+    route.setdefault("failures", []).append(entry)
 
 def _answer_number_count(route: dict[str, Any]) -> int:
     """答案页那边认出多少个题号（还没跑就回 0）：心跳文案据此说「含答案页编号 N」。"""

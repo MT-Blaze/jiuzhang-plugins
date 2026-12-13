@@ -20,7 +20,7 @@ from typing import Any
 
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict
 
-__all__ = ["aliases", "clean", "symbols"]
+__all__ = ["aliases", "clean", "promote_fractions", "symbols"]
 
 # 只缓存「代数 → 合并字典 / 字符写法」这一层；代数为空（读不到）时逐次现算，
 # 绝不拿旧表充数。
@@ -92,3 +92,23 @@ def clean(text: Any) -> str:
     # 这里是纯函数，不读写字典库，回填链仍然只读。
     text = latex_norm.normalize_notation(text)
     return latex_style_dict.clean_for_write(text, aliases(), symbols())["text"]
+
+
+# 答案区只收敛分数写法：``\\frac`` / ``\\tfrac`` → 当前默认的大分式。
+_FRACTION_NAMES = ("frac", "tfrac")
+
+
+def promote_fractions(text: Any) -> str:
+    """答案区的独立分数统一用大分式；只动数学段内的分数命令，别的字一个不碰。
+
+    答案不重跑整条 ``normalize_latex``（旧链路也没有），但分数要跟题干同一套
+    写法。目标取合并字典当前默认变体：老师改过默认就跟着改，字典读不到时
+    回落静态表 ``SYMBOL_ALIASES``。段外的正文与裸命令原样保留。
+    """
+    if not isinstance(text, str) or not text:
+        return "" if text is None else text
+    table = aliases()
+    picked = {name: table[name] for name in _FRACTION_NAMES if name in table}
+    if not picked:
+        return text
+    return latex_style_dict.rewrite_alias_spans(text, picked, {})

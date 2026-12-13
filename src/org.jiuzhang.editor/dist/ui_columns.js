@@ -837,12 +837,25 @@
       scheduleRender();
     } else {
       var started = Date.now();
+      // 每敲一个字都会走到这里：重建渲染块、量选项列数、重排三栏行高，
+      // 浏览器在这些布局更新里会重算滚动锚点，长高的文本框也会让 scrollTop
+      // 被钳到新的最大值。必须先把三栏的阅读位置记下来，做完再原地放回，
+      // 期间关掉 syncScroll——否则瞬态 scrollTop 会顺着滚动联动传到另两栏，
+      // 变成老师看到的「边打字边上下跳」。
+      var scrolls = [imageBodyEl, sourceBodyEl, renderBodyEl].map(function (node) {
+        return node ? node.scrollTop : 0;
+      });
+      scrollRestore = true;
       var block = renderQuestionBlock(item, index);
       renderBodyEl.replaceChild(block, holder);
       // 只重建了这道题，也要重判它的选项：内容一改自然宽度就变，列数跟着改。
       // 同样先定列数再量行高，否则这道题的渲染栏会比另两栏高一截。
       calibrateChoices();
       var rowH = alignRows();
+      [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (node, position) {
+        if (node) node.scrollTop = scrolls[position] || 0;
+      });
+      window.requestAnimationFrame(function () { scrollRestore = false; });
       updateStatusbar(Date.now() - started, rowH);
     }
     publishSelectionSoon();

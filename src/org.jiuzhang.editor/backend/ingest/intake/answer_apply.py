@@ -13,6 +13,7 @@ from jzo_plugin_sdk.content import question_parser, question_text
 
 from . import answer_quality
 from . import math_wrap
+from . import notation
 from . import solutions
 
 __all__ = ["apply_entry", "match_choice_keys"]
@@ -118,6 +119,10 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         warnings.append("%s：答案已按题干规则修复（%s）"
                         % (label, "、".join(incoming_gate.fixed[:4])))
     incoming = incoming_gate.text if incoming_gate and incoming_gate.ok else ""
+    # 答案区的独立分数统一写大分式：只收敛数学段内的 \frac / \tfrac，
+    # 其余字符与段外正文一个字不动。与 old_final 比较也用收敛后的写法，
+    # 避免「已有 \dfrac、答案区写 \frac」被误判成答案不一致。
+    incoming = notation.promote_fractions(incoming)
     options = document.get("options") or []
     existing = document.get("answer")
     old_final = _existing_final(existing)

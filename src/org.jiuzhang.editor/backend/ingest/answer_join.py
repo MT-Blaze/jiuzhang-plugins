@@ -335,7 +335,9 @@ def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
         item, document = entry
         touched = False
         kind = str(write.get("kind") or "")
-        answer = str(write.get("answer") or "").strip()
+        # 答案区的独立分数统一写大分式（只动数学段内的 \frac / \tfrac）；
+        # 选择题仍只写选项字母，不受影响。
+        answer = notation.promote_fractions(str(write.get("answer") or "").strip())
         if answer and not _valid_existing(document):
             if kind == "choice":
                 keys = [str(key) for key in write.get("keys") or []]

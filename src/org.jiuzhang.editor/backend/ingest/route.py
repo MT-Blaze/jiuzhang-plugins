@@ -124,6 +124,37 @@ def _elapsed_text(seconds: int) -> str:
     return "%d 分 %d 秒" % (seconds // 60, seconds % 60)
 
 
+def elapsed_seconds(started: float,
+                    clock: Callable[[], float] = time.monotonic) -> int:
+    """本卷真实耗时：从作业开工时刻到现在，四舍五入到整秒，负值归零。
+
+    与心跳「已用 …」同一口径（同一个开工时刻、同样 ``round``），不是把
+    AI 调用时长相加；排队等单槽的时间不算进来。
+    """
+    return max(0, int(round(clock() - started)))
+
+
+def _token_text(ai_usage: dict[str, Any] | None) -> str:
+    """整卷 AI token 一段；没有有效调用（calls==0）时返回空串，优雅省略。"""
+    if not isinstance(ai_usage, dict):
+        return ""
+    calls = int(ai_usage.get("calls") or 0)
+    if calls <= 0:
+        return ""
+    total = ai_usage.get("total_tokens")
+    head = "AI token —" if total is None else "AI token %d" % int(total)
+    prompt = ai_usage.get("prompt_tokens")
+    completion = ai_usage.get("completion_tokens")
+    inner = "入 %s / 出 %s" % (
+        "—" if prompt is None else int(prompt),
+        "—" if completion is None else int(completion),
+    )
+    unknown = int(ai_usage.get("usage_unknown_calls") or 0)
+    if unknown:
+        inner += "；另有 %d 次未返回用量" % unknown
+    return head + "（" + inner + "）"
+
+
 def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
                elapsed: int) -> str:
     """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有阶段名就说人话。
@@ -301,12 +332,37 @@ def surface_failure(service: Any, batch_id: str, ledger: dict[str, Any], *,
         save_route(service, batch_id, attach_surface({}, ledger))
 
 
+# 占位题干为什么没被填上：回填被拒 vs 云端原文根本没这题。
+# 失败账的 code 是唯一判据，坏题账据此补一个结构化 cause，文案仍由各自条目负责。
+_FAILURE_CAUSES = {
+    "whole_backfill_rejected": "backfill_rejected",
+    "whole_not_recognized": "mineru_missing",
+}
+
+
+def _failure_cause(route: Any, question_no: str) -> str:
+    """按题号回查失败账，给坏题账标一个占位成因；查不到返回空串。"""
+    if not isinstance(route, dict) or not question_no:
+        return ""
+    for entry in route.get("failures") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("question_no") or "").strip() != question_no:
+            continue
+        cause = _FAILURE_CAUSES.get(str(entry.get("code") or ""))
+        if cause:
+            return cause
+    return ""
+
+
 def _bad_refs(items: list[Any], indexes: list[Any],
-              reasons: Any = None) -> list[dict[str, Any]]:
+              reasons: Any = None,
+              route: Any = None) -> list[dict[str, Any]]:
     """坏题下标翻成播报定位：真题号优先，没认出题号就退回全卷第几块。
 
     ``reasons`` 是 ``triage_documents`` 的 ``{下标: [判定项]}``；原样附到
     对应定位上，供日志点名「第 4 题：连续空选项」和诊断面板结构化查看。
+    ``route`` 有失败账时补 ``cause``：回填被拒与云端没认出各是一条。
     """
     docs = [item.get("question") if isinstance(item, dict) else None for item in items]
     by_index = reasons if isinstance(reasons, dict) else {}
@@ -317,24 +373,30 @@ def _bad_refs(items: list[Any], indexes: list[Any],
         question = docs[index] if isinstance(docs[index], dict) else {}
         source = question.get("source")
         source = source if isinstance(source, dict) else {}
+        question_no = str(source.get("question_no") or "").strip()
         found = by_index.get(index)
-        refs.append({
-            "question_no": str(source.get("question_no") or "").strip(),
+        ref = {
+            "question_no": question_no,
             "block": index + 1,
             "reasons": [str(reason) for reason in found
                         if str(reason).strip()] if isinstance(found, list) else [],
-        })
+        }
+        cause = _failure_cause(route, question_no)
+        if cause:
+            ref["cause"] = cause
+        refs.append(ref)
     return refs
 
 
-def _stats_payload(report: dict[str, Any], items: list[Any]) -> dict[str, Any]:
+def _stats_payload(report: dict[str, Any], items: list[Any],
+                   route: Any = None) -> dict[str, Any]:
     """统计账连同坏题定位与原因一起落 route，日志才能点名到题。"""
     return {
         "total": int(report["total"]),
         "bad": int(report["bad"]),
         "rate": round(float(report["rate"]) * 100.0, 1),
         "bad_refs": _bad_refs(items, report.get("bad_indexes") or [],
-                              report.get("reasons")),
+                              report.get("reasons"), route),
     }
 
 
@@ -385,16 +447,36 @@ def _bad_label(refs: list[dict[str, Any]]) -> str:
     return "；".join(rows)
 
 
-def ledger_stats(ledger: dict[str, Any], name: str, route: dict[str, Any]) -> None:
-    """识别收口后把坏题账翻成一条过程摘要：无坏题绿字，有坏题黄字。"""
+def ledger_stats(ledger: dict[str, Any], name: str, route: dict[str, Any], *,
+                 elapsed_seconds: int | None = None,
+                 ai_usage: dict[str, Any] | None = None) -> None:
+    """识别收口后把坏题账翻成一条过程摘要：无坏题绿字，有坏题黄字。
+
+    ``elapsed_seconds`` 是本套卷从作业开工到收口的真实耗时（与心跳同一口径），
+    ``ai_usage`` 是 ``usage.tally_snapshot`` 的整卷 token 合计。两者都会写进
+    ``route["stats"]`` 的结构化字段，便于后端/UI 以后直接取；日志仍保持一行。
+    """
     stats = route.get("stats") or {}
     if stats:
+        seconds = None
+        if elapsed_seconds is not None:
+            seconds = max(0, int(round(float(elapsed_seconds))))
+            stats["elapsed_seconds"] = seconds
+            stats["elapsed_text"] = _elapsed_text(seconds)
+        if ai_usage is not None:
+            stats["ai_usage"] = dict(ai_usage)
+        route["stats"] = stats
         text = "%s 识别完成：共 %s 题，坏题 %s 道" % (
             name, stats.get("total"), stats.get("bad"))
         if int(stats.get("bad") or 0) > 0:
             label = _bad_label(stats.get("bad_refs") or [])
             if label:
                 text += "（%s）" % label
+        if seconds is not None:
+            text += "；总耗时 %s" % _elapsed_text(seconds)
+        token = _token_text(ai_usage)
+        if token:
+            text += "；" + token
         ledger_progress(ledger, text, "warn" if stats.get("bad") else "ok")
     backfill = route.get("backfill") or {}
     if backfill.get("filled"):
@@ -652,7 +734,7 @@ async def fill_scan_batch(
     if layout:
         route["layout_detected"] = str(layout.get("engine") or "")
         route["layout_attempts"] = list(layout.get("attempts") or [])
-    route["stats"] = _stats_payload(report, items)
+    route["stats"] = _stats_payload(report, items, route)
 
     def allowed() -> bool:
         """落盘前问一句：这一批还是作业当初那一批吗（号可能已被复用）。"""
@@ -701,7 +783,7 @@ async def fill_scan_batch(
         latest = service.list_batch_questions(batch_id).get("items") or []
         fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
         if int(fresh.get("total") or 0) > 0:
-            filled["stats"] = _stats_payload(fresh, latest)
+            filled["stats"] = _stats_payload(fresh, latest, filled)
             log_stats(fresh)
     except Exception:  # noqa: BLE001 - 统计读不通不能打断回填返回
         pass

@@ -29,6 +29,12 @@ _STEM_EDGE_MARGIN = 0.02
 _OPTION_LINE_RE = re.compile(r"^\s*([A-HＡ-Ｈ])\s*[.．、:：)）]\s*(.*)$")
 # 同一行里后续的选项标签：前面必须是空白，避免把公式里的 A/B/C 当选项。
 _INLINE_OPTION_RE = re.compile(r"(?<=[ \t\u3000\u00a0])([A-HＡ-Ｈ])\s*[.．、:：)）]\s*")
+# 行内选项缺分隔的窄修复：MinerU 偶尔把下一项标签紧贴在前一项末尾
+# （``最小值为1C. 函数…``）。只在整行凑齐 A→B→C→D 连续链时补一个空格；
+# 公式内部与 LaTeX 命令名里的字母/数字不碰。
+_INLINE_LABEL_CANDIDATE = re.compile(r"([A-HＡ-Ｈ])\s*[.．、:：)）]")
+_INLINE_LABEL_BOUNDARY = set(" \t\u3000\u00a0；;：:（(）)】]},，、")
+_CHOICE_CHAIN = ("A", "B", "C", "D")
 _IMAGE_LINE_RE = re.compile(
     r"^\s*(?:" + _IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern + r")\s*$", re.I)
 
@@ -102,6 +108,81 @@ def _split_inline_options(block: str) -> str:
     return "\n".join(built)
 
 
+def _choice_chain(candidates: list[tuple[str, int, bool]]) -> set[int]:
+    """从某个正常起头的 A 找完整 A→B→C→D 连续链，返回需补空格的标签下标。
+
+    链窗口内必须恰好是 A、B、C、D 各一次；断号、重复或链外混入一律不认，
+    宁可保持原样，也不把正文里的字母当选项。
+    """
+    chain = list(_CHOICE_CHAIN)
+    for start in range(len(candidates)):
+        if candidates[start][0] != "A" or candidates[start][2]:
+            continue
+        picked: list[int] = []
+        expected = "A"
+        for index in range(start, len(candidates)):
+            if candidates[index][0] != expected:
+                continue
+            picked.append(index)
+            if len(picked) == len(chain):
+                break
+            expected = chr(ord(expected) + 1)
+        if len(picked) != len(chain):
+            continue
+        window = candidates[picked[0]:picked[-1] + 1]
+        if [item[0] for item in window] != chain:
+            continue
+        return {candidates[index][1] for index in picked
+                if candidates[index][2]}
+    return set()
+
+
+def _restore_line_gaps(line: str, offset: int,
+                       spans: list[tuple[int, int, bool]]) -> set[int]:
+    """单行找 A→B→C→D 链，返回紧贴前项的标签下标（行内位置）。"""
+    candidates: list[tuple[str, int, bool]] = []
+    for match in _INLINE_LABEL_CANDIDATE.finditer(line):
+        position = match.start(1)
+        if any(start <= offset + position < end for start, end, _open in spans):
+            continue  # 公式内部的字母/数字不是选项标签
+        previous = line[position - 1] if position else ""
+        glued = bool(previous) and previous not in _INLINE_LABEL_BOUNDARY
+        if glued and (previous == "\\"
+                      or (previous.isascii() and previous.isalpha())):
+            continue  # LaTeX 命令名或英文单词里的字母不碰
+        candidates.append((_option_key(match.group(1)), position, glued))
+    return {offset + position for position in _choice_chain(candidates)}
+
+
+def _restore_inline_option_gaps(text: str) -> str:
+    """整卷回填专用：行内选项缺分隔时补回一个空格，再交给既有解析。
+
+    只认从 A 起完整连续的 A→B→C→D 选项链；链里紧贴前一项末尾的标签
+    （如 ``最小值为1C.``）才在标签前补空格。公式 ``$...$``/``$$...$$`` 内部、
+    LaTeX 命令名里的字母与数字、已正常分隔的文本都原样不动。
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    from jzo_plugin_sdk.content import latex_style_dict
+
+    spans = latex_style_dict.math_spans(text)
+    inserts: set[int] = set()
+    offset = 0
+    for line in text.split("\n"):
+        inserts.update(_restore_line_gaps(line, offset, spans))
+        offset += len(line) + 1
+    if not inserts:
+        return text
+    pieces: list[str] = []
+    last = 0
+    for position in sorted(inserts):
+        pieces.append(text[last:position])
+        pieces.append(" ")
+        last = position
+    pieces.append(text[last:])
+    return "".join(pieces)
+
+
 def document_of(block: str, number: int, section: str = "") -> dict[str, Any]:
     """一块 Markdown → 契约题目；走既有 shapes＋parse_question 单段口径。"""
     from ..service import _document
@@ -110,7 +191,7 @@ def document_of(block: str, number: int, section: str = "") -> dict[str, Any]:
 
     text = HEAD_RE.sub("", shapes.normalize(
         _split_inline_options(block))[0], count=1).strip()
-    parsed = question_parser.parse_question(text)
+    parsed = question_parser.parse_question(_restore_inline_option_gaps(text))
     options = [{"key": str(option.get("label") or ""),
                 "content": str(option.get("text") or "")}
                for option in parsed.get("options") or [] if isinstance(option, dict)]
@@ -243,7 +324,7 @@ def document_of_with_images(
 
     masked, refs = _mask_images(_canonicalize_option_images(block))
     text = HEAD_RE.sub("", shapes.normalize(masked)[0], count=1).strip()
-    parsed = question_parser.parse_question(text)
+    parsed = question_parser.parse_question(_restore_inline_option_gaps(text))
     options: list[dict[str, str]] = []
     images_by_key: dict[str, list[str]] = {}
     for option in parsed.get("options") or []:

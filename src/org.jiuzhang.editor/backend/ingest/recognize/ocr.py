@@ -16,6 +16,7 @@ from ..layout import python as text_layout
 from ..render import pdf as pdf_render
 from ..render import regions as chain
 from ..render.common import PDF_RENDER_DPI
+from .. import local_guard
 
 logger = logging.getLogger(__name__)
 
@@ -42,36 +43,41 @@ def _has_gap(numbers: list[int]) -> bool:
 
 
 def _engine(tier: str = "small") -> Any:
-    if tier not in _ENGINES:
-        from rapidocr import RapidOCR
-        logging.getLogger("rapidocr").setLevel(logging.ERROR)
-        if tier == "medium":
-            from .. import ocr_setup
-            if not ocr_setup.weights_ready():
-                raise RuntimeError("准档权重未安装，先在模型配置中心点【安装】")
-            det, rec = ocr_setup.model_paths()
-            # model_path 指入 engines/ocr/models/：包见本地路径就不走自带下载通道。
-            # 钉版 rapidocr 的 model_type 只认 Enum，字符串会被 ParseParams 拒。
-            from rapidocr.utils.typings import ModelType
-            _ENGINES[tier] = RapidOCR(params={
-                "Det.model_type": ModelType.MEDIUM, "Rec.model_type": ModelType.MEDIUM,
-                "Det.model_path": str(det), "Rec.model_path": str(rec)})
-        else:
-            _ENGINES[tier] = RapidOCR()
-    return _ENGINES[tier]
+    # 共享实例：构造与推理都进同一把锁，避免两槽同时初始化/调用 RapidOCR。
+    with local_guard.serialized("ocr"):
+        if tier not in _ENGINES:
+            from rapidocr import RapidOCR
+            logging.getLogger("rapidocr").setLevel(logging.ERROR)
+            if tier == "medium":
+                from .. import ocr_setup
+                if not ocr_setup.weights_ready():
+                    raise RuntimeError("准档权重未安装，先在模型配置中心点【安装】")
+                det, rec = ocr_setup.model_paths()
+                # model_path 指入 engines/ocr/models/：包见本地路径就不走自带下载通道。
+                # 钉版 rapidocr 的 model_type 只认 Enum，字符串会被 ParseParams 拒。
+                from rapidocr.utils.typings import ModelType
+                _ENGINES[tier] = RapidOCR(params={
+                    "Det.model_type": ModelType.MEDIUM, "Rec.model_type": ModelType.MEDIUM,
+                    "Det.model_path": str(det), "Rec.model_path": str(rec)})
+            else:
+                _ENGINES[tier] = RapidOCR()
+        return _ENGINES[tier]
 
 
 def reset(tier: str | None = None) -> None:
     """丢引擎缓存（卸载权重前调用，防会话占着文件）；不给档位＝全丢。"""
-    if tier is None:
-        _ENGINES.clear()
-    else:
-        _ENGINES.pop(tier, None)
+    with local_guard.serialized("ocr"):
+        if tier is None:
+            _ENGINES.clear()
+        else:
+            _ENGINES.pop(tier, None)
 
 
 def _rows(engine: Any, arr: Any) -> list[dict[str, Any]]:
     import numpy as np
-    res = engine(arr)
+    # RapidOCR 实例内部流水线不可重入：一次 ``engine(arr)`` 整段串行。
+    with local_guard.serialized("ocr"):
+        res = engine(arr)
     boxes = res.boxes if res.boxes is not None else []
     txts = res.txts if res.txts is not None else []
     scores = res.scores if res.scores is not None else []

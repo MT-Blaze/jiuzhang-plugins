@@ -245,6 +245,30 @@ body {
   font: inherit;
 }
 
+/* 解析池并发档（整块可下架：删掉这组样式与 index.html 的 .ed-engine-workers 即可）：
+   窄块不跟两个引擎下拉抢宽；本地引擎选中时置灰锁 1。 */
+.ed-engine-workers {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.ed-engine-workers .ed-engine-select {
+  flex: none;
+  width: 64px;
+  min-width: 64px;
+}
+
+.ed-engine-workers .ed-engine-select:disabled {
+  background: var(--paper-deep);
+  color: var(--ink-soft);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.ed-engine-workers.is-locked .ed-engine-label {
+  color: var(--amber);
+}
+
 .ed-batches-title {
   margin: 0;
   font-size: 16px;
@@ -880,7 +904,8 @@ body {
    完整说明在 title 与 aria-label 里，悬停与读屏都读得到——状态不只看颜色。 */
 .ed-batch-row > .ed-batch-dedupe,
 .ed-batch-row > .ed-batch-fill,
-.ed-batch-row > .ed-batch-failbadge {
+.ed-batch-row > .ed-batch-failbadge,
+.ed-batch-row > .ed-batch-queue {
   order: 2;
   flex: none;
   max-width: 34%;
@@ -918,6 +943,13 @@ body {
   border-color: rgba(176, 125, 43, 0.45);
   background: #fdf6e7;
   color: #8a5a12;
+}
+
+/* 已排队：解析池还没轮到（灰蓝短徽标，不抢红黄两色的注意力）。 */
+.ed-batch-row > .ed-batch-queue {
+  border-color: rgba(107, 140, 166, 0.45);
+  background: rgba(107, 140, 166, 0.10);
+  color: #4f6b82;
 }
 
 /* 失败徽标沿用 failure_surface.css 的琥珀色，只把高度与内边距压到一行里。

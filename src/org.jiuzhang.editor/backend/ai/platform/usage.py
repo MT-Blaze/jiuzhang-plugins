@@ -53,6 +53,8 @@ _TRUNCATED = frozenset({"length", "max_tokens", "truncated"})
 
 _SINK = contextvars.ContextVar("jzo_ai_log_sink", default=None)
 _BOX = contextvars.ContextVar("jzo_ai_log_box", default=None)
+# 本卷 token 累计器：整卷识别作业开工时开一份，收口时取快照。
+_TALLY = contextvars.ContextVar("jzo_ai_usage_tally", default=None)
 
 
 def _int(value: Any) -> int | None:
@@ -98,6 +100,87 @@ def _completion_tokens(usage: Any) -> int | None:
         return None
     return _int(usage.get("completion_tokens")) \
         if usage.get("completion_tokens") is not None else _int(usage.get("output_tokens"))
+
+
+def begin_tally() -> dict[str, Any]:
+    """开一份本卷 token 累计器，返回引用；同一份卷里的所有 AI 调用都记进来。
+
+    每个识别作业（一套卷）各开一份，作业之间不共享——同一批里别的卷的消耗
+    不能算到本卷头上。只累计真实 API 调用：Mock 与 MinerU（按页计额度、不按
+    token 计费）在 ``record()`` 里显式跳过。
+    """
+    tally: dict[str, Any] = {
+        "calls": 0,
+        "prompt_tokens": None,
+        "completion_tokens": None,
+        "cache_hit_tokens": None,
+        "cache_miss_tokens": None,
+        "usage_unknown_calls": 0,
+        "cache_unknown_calls": 0,
+    }
+    _TALLY.set(tally)
+    return tally
+
+
+def clear_tally() -> None:
+    """收掉本卷累计器；之后的调用（如收尾日志）不再记账。"""
+    _TALLY.set(None)
+
+
+def _add_total(total: int | None, value: int | None) -> int | None:
+    """只有真拿到数才累加；任何一次拿不到就保持 None，不拿 0 冒充。"""
+    if value is None:
+        return total
+    return value if total is None else total + value
+
+
+def _tally_usage(task: str, usage: Any, *, mock: bool) -> None:
+    """把一次调用的真实 usage 累加进本卷账；Mock / MinerU 不属于 token 消耗。"""
+    tally = _TALLY.get()
+    if tally is None or mock or str(task or "") == "mineru":
+        return
+    tally["calls"] += 1
+    prompt = _prompt_tokens(usage)
+    completion = _completion_tokens(usage)
+    if prompt is None and completion is None:
+        tally["usage_unknown_calls"] += 1
+    tally["prompt_tokens"] = _add_total(tally["prompt_tokens"], prompt)
+    tally["completion_tokens"] = _add_total(tally["completion_tokens"], completion)
+    hit, miss = cache_tokens(usage)
+    if hit is None and miss is None:
+        tally["cache_unknown_calls"] += 1
+    tally["cache_hit_tokens"] = _add_total(tally["cache_hit_tokens"], hit)
+    tally["cache_miss_tokens"] = _add_total(tally["cache_miss_tokens"], miss)
+
+
+def tally_snapshot(tally: Any) -> dict[str, Any] | None:
+    """把累计器变成可落 route 的普通字典；没调用时输入/输出都如实为 0。
+
+    输入（``prompt_tokens``）是 provider 报的提示 token 总数，**包含缓存命中**；
+    缓存命中/未命中分列在 ``cache_hit_tokens`` / ``cache_miss_tokens``，任一
+    provider 不返回缓存统计时保持 None（不编 0），并用 ``cache_unknown_calls``
+    记下有多少次调用拿不到缓存口径。
+    """
+    if not isinstance(tally, dict):
+        return None
+    calls = int(tally.get("calls") or 0)
+    prompt = tally.get("prompt_tokens")
+    completion = tally.get("completion_tokens")
+    if calls == 0:
+        prompt = completion = 0
+    total = None
+    if prompt is not None and completion is not None:
+        total = int(prompt) + int(completion)
+    return {
+        "calls": calls,
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": total,
+        "cache_hit_tokens": tally.get("cache_hit_tokens"),
+        "cache_miss_tokens": tally.get("cache_miss_tokens"),
+        "usage_unknown_calls": int(tally.get("usage_unknown_calls") or 0),
+        "cache_unknown_calls": int(tally.get("cache_unknown_calls") or 0),
+    }
 
 
 def _count_text(value: int | None) -> str:
@@ -179,6 +262,8 @@ def record(task: str, model: str, usage: Any = None, *, elapsed_ms: int = 0,
     line = format_line(task, model, usage, elapsed_ms=elapsed_ms, max_tokens=max_tokens,
                        finish_reason=finish_reason, error=error, mock=mock, note=note,
                        spot=spot)
+    # 整卷收口要报总 token：在送面板之前先把真实 usage 累进本卷账。
+    _tally_usage(task, usage, mock=mock)
     # 文件留痕只给排障用；面板送达在下面两条通道里各走各的。
     logger.info("%s", line)
     sink = _SINK.get()

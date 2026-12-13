@@ -196,6 +196,17 @@
     row.appendChild(note);
   }
 
+  /** 已建批、解析还没开工（解析池在跑别的卷子）：挂一枚「已排队」短徽标。
+   *  状态由后端 batch_card 现算，轮到解析后下一次轮询自动消失。 */
+  function renderBatchQueue(card, row) {
+    if (!card || !card.queued) return;
+    var note = el("span", "ed-batch-queue", "已排队");
+    note.setAttribute("role", "status");
+    note.title = "已建批，还在解析池里排队；轮到它时这一行会自动更新。";
+    note.setAttribute("aria-label", note.title);
+    row.appendChild(note);
+  }
+
   // ---------- 一行式批次卡：内联图标、排序、只看未完成 ----------
 
   /** 删除 / 重新识别由兄弟模块渲染：文字换图标，文字搬进 title 与 aria-label；
@@ -233,9 +244,10 @@
     return String(card.source_name || card.label || "未命名卷");
   }
 
-  /** 审核完成＝待审归零且不是纯图卷待框选（与卡片变灰同一判据）。 */
+  /** 审核完成＝待审归零且不是纯图卷待框选（与卡片变灰同一判据）；
+   *  解析还没开工的（已排队）不算完成。 */
   function batchDone(card) {
-    return (Number(card.pending_count) || 0) === 0 && !card.page_only;
+    return (Number(card.pending_count) || 0) === 0 && !card.page_only && !card.queued;
   }
 
   /** 名称列：中文按拼音序（zh-Hans-CN），数字按数值；不自己造比较函数。 */
@@ -376,11 +388,12 @@
       var pending = Number(card.pending_count) || 0;
       var total = Number(card.total) || 0;
       var pageOnly = Boolean(card.page_only);
-      var done = pending === 0 && !pageOnly;
+      var done = batchDone(card);
       var row = el("div", "ed-batch-row");
       row.setAttribute("data-batch", String(card.batch_id || ""));
       row.setAttribute("data-done", done ? "true" : "false");
       row.setAttribute("data-page-only", pageOnly ? "true" : "false");
+      row.setAttribute("data-queued", card.queued ? "true" : "false");
       var open = el("button", "ed-batch-open");
       open.type = "button";
       var ledger = ledgerFor(card, pending);
@@ -417,6 +430,8 @@
       renderDeleteBatchButton(card, actions);
       // 失败徽标与清单：独立渲染，下架与否只动这一行。
       renderBatchFailure(card, row);
+      // 已排队：解析池还没轮到它，别让老师误以为卡死。
+      renderBatchQueue(card, row);
       // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一个小徽标。
       renderBatchAutofill(card, row);
       row.appendChild(actions);

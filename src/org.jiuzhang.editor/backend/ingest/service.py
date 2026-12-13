@@ -30,6 +30,7 @@ from .route import (
     attach_layout,
     attach_surface,
     auto_split_pages,
+    elapsed_seconds,
     fill_scan_batch,
     finish_route,
     heartbeat_relay,
@@ -607,6 +608,8 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         notes: list[str] = []
         route = {}
         job_started = time.monotonic()
+        # 本套卷的 AI token 账：每个文件各开一份，别把同批别的卷算进来。
+        job_tokens = ai_usage.begin_tally()
         heartbeat = heartbeat_relay(ledger)
 
         def beat(snapshot: dict[str, Any], _hb: Any = heartbeat) -> None:
@@ -719,7 +722,10 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                                       picked_layout, layout, gate_note,
                                                       on_snapshot=beat, guard=guard)
                         scan_filled = True
-                        ledger_stats(ledger, name, route)
+                        ledger_stats(
+                            ledger, name, route,
+                            elapsed_seconds=elapsed_seconds(job_started),
+                            ai_usage=ai_usage.tally_snapshot(job_tokens))
                     else:
                         progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
                         if prefetch is not None:
@@ -777,7 +783,10 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             route = await fill_scan_batch(batch_id, picked_recognize, health,
                                           picked_layout, None, gate_note, on_snapshot=beat,
                                           guard=guard)
-            ledger_stats(ledger, name, route)
+            ledger_stats(
+                ledger, name, route,
+                elapsed_seconds=elapsed_seconds(job_started),
+                ai_usage=ai_usage.tally_snapshot(job_tokens))
             commit(attach_surface(route, ledger))
             continue
 
@@ -837,3 +846,4 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         finish_route(route)
         commit(attach_surface(route, ledger))
     ai_usage.clear_sink()
+    ai_usage.clear_tally()

@@ -1,11 +1,12 @@
 /* 悬浮切题画板：源码栏【重新切题】入口 + 全屏遮罩 + 顶天立地长纸带。
    整块独立，删掉本文件与 index.html 里那颗按钮、ui_split_board.js 及 split_board_* 模块即下架。 */
 
+/* 入口与【添加配图】并排悬浮在代码区右上角（2026-12-13 布局压缩）。 */
 .ed-sb-open {
   flex: none;
-  padding: 3px 9px;
-  font-size: 11.5px;
-  line-height: 1.4;
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.35;
   color: #7a4a12;
   background: #f6ead7;
   border: 1px solid #c08a2e;

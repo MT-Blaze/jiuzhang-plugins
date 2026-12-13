@@ -74,6 +74,18 @@
   // 静态只留「自动」——配置页整块下架后，解析照走自动分流。
   var layoutAllowed = ["auto"];
   var recognizeAllowed = ["auto"];
+  // 解析池并发档：只认 1/2/4/8，默认 1（改动前单槽行为不变）。
+  // 本地引擎也认档；过载时后端只降运行时有效值，不覆盖这里保存的偏好。
+  // 选择存宿主草稿（刷新后保持）；真正生效的是下一次【开始解析】。
+  var WORKERS_ALLOWED = [1, 2, 4, 8];
+  var WORKERS_DEFAULT = 1;
+  var WORKERS_DRAFT_KEY = "editor:v2:parse_workers";
+  // 与后端 ingest/parallel.py 同一口径：计划里任一步骤不在云端名单，就算本地引擎；
+  // 空计划与「自动」一律保守按本地（自动先走本机 OCR / YOLO）。
+  var CLOUD_LAYOUT_STEPS = ["cloud"];
+  var CLOUD_RECOGNIZE_STEPS = ["ai", "mineru"];
+  var localLayoutIds = [];
+  var localRecognizeIds = [];
   var engineNames = { auto: "自动" };
   var engineTitles = {}; var comboIds = [];
   var AUTO_TITLES = {
@@ -89,6 +101,93 @@
   function currentRecognizeEngine() {
     var picked = String(state.ingestRecognizeEngine || "auto");
     return recognizeAllowed.indexOf(picked) < 0 ? "auto" : picked;
+  }
+
+  // ---------- 解析池并发档（1/2/4/8）----------
+
+  function normalizeWorkers(value) {
+    if (typeof value === "boolean") return WORKERS_DEFAULT;
+    var workers = Number(value);
+    return WORKERS_ALLOWED.indexOf(workers) >= 0 ? workers : WORKERS_DEFAULT;
+  }
+
+  /** 老师存的偏好；这才是下拉显示、刷新后保持的档位。 */
+  function currentParseWorkers() {
+    return normalizeWorkers(state.parseWorkers);
+  }
+
+  // 后端自适应降档只动运行时有效档：{requested, effective, auto_limited, note}
+  var runtimeWorkers = null;
+  var lastWorkersNotice = null;
+
+  function planLocal(plan, cloudSteps) {
+    var steps = Array.isArray(plan) ? plan.map(String) : [];
+    if (!steps.length) return true;
+    return steps.some(function (step) { return cloudSteps.indexOf(step) < 0; });
+  }
+
+  function engineUseLocal(kind, id) {
+    if (String(id || "auto") === "auto") return true; // 自动先走本地座，保守按本地
+    var list = kind === "layout" ? localLayoutIds : localRecognizeIds;
+    return list.indexOf(String(id)) >= 0;
+  }
+
+  function enginesUseLocal(layoutEngine, recognizeEngine) {
+    return engineUseLocal("layout", layoutEngine == null ? currentLayoutEngine() : layoutEngine)
+      || engineUseLocal("recognize", recognizeEngine == null ? currentRecognizeEngine() : recognizeEngine);
+  }
+
+  /** 真正发给解析池的档位：本地引擎也认档，过载由后端自动降运行时有效值。 */
+  function effectiveParseWorkers() {
+    return currentParseWorkers();
+  }
+
+  function autoLimited() {
+    return Boolean(runtimeWorkers && runtimeWorkers.auto_limited
+      && runtimeWorkers.effective < currentParseWorkers());
+  }
+
+  /** 下拉永远显示并保存老师偏好；自动降档只改标签上的「现 X」，不覆盖偏好。 */
+  function paintWorkersState() {
+    var select = document.getElementById("edParseWorkers");
+    if (!select) return;
+    var prefer = currentParseWorkers();
+    var limited = autoLimited();
+    select.value = String(prefer);
+    select.disabled = false;
+    var box = document.getElementById("edWorkersBox");
+    if (box) box.classList.remove("is-locked");
+    var labelEl = box && box.querySelector ? box.querySelector(".ed-engine-label") : null;
+    if (labelEl) labelEl.textContent = limited ? "并发·现" + runtimeWorkers.effective : "并发";
+    var why = limited
+      ? "系统负载过高，解析并发已临时降为 " + runtimeWorkers.effective
+        + "；偏好 " + prefer + " 不变，空闲后或下次开始解析恢复。"
+      : "解析池并发：同时解析几份卷子；本机持续过载时会自动降档，只对下一次【开始解析】生效。";
+    select.title = why;
+    select.setAttribute("aria-label", "解析池并发，偏好 " + prefer
+      + (limited ? "，当前有效 " + runtimeWorkers.effective : "") + "。" + why);
+  }
+
+  /** 批次轮询带回的运行时档位：降档时弹一次提示，并刷新标签。 */
+  function applyWorkersStatus(status) {
+    if (!status || typeof status !== "object") return;
+    var requested = normalizeWorkers(status.requested);
+    var effective = normalizeWorkers(status.effective);
+    var limited = status.auto_limited === true || effective < requested;
+    runtimeWorkers = {
+      requested: requested,
+      effective: effective,
+      auto_limited: limited,
+      note: String(status.note || "")
+    };
+    paintWorkersState();
+    if (limited && lastWorkersNotice !== effective) {
+      lastWorkersNotice = effective;
+      dockWarn(runtimeWorkers.note || ("系统负载过高，解析并发已临时降为 " + effective
+        + "（偏好 " + currentParseWorkers() + " 不变，空闲后或下次开始解析恢复）。"));
+    } else if (!limited) {
+      lastWorkersNotice = null;
+    }
   }
 
   function engineLabel(kind, key) {
@@ -136,6 +235,8 @@
   function applyRegistry(entries, defaults) {
     layoutAllowed = ["auto"];
     recognizeAllowed = ["auto"];
+    localLayoutIds = [];
+    localRecognizeIds = [];
     engineNames = { auto: "自动" };
     engineTitles = {}; comboIds = [];
     (entries || []).forEach(function (entry) {
@@ -144,8 +245,14 @@
       var capability = String(entry.capability || "");
       engineNames[id] = String(entry.name || id);
       engineTitles[id] = String(entry.summary || ""); if ((entry.plan_recognize || []).indexOf("combo") >= 0) comboIds.push(id);
-      if (capability === "layout" || capability === "both") layoutAllowed.push(id);
-      if (capability === "recognize" || capability === "both") recognizeAllowed.push(id);
+      if (capability === "layout" || capability === "both") {
+        layoutAllowed.push(id);
+        if (planLocal(entry.plan_layout, CLOUD_LAYOUT_STEPS)) localLayoutIds.push(id);
+      }
+      if (capability === "recognize" || capability === "both") {
+        recognizeAllowed.push(id);
+        if (planLocal(entry.plan_recognize, CLOUD_RECOGNIZE_STEPS)) localRecognizeIds.push(id);
+      }
     });
     var defs = defaults || {};
     if (!state.ingestLayoutEngine && layoutAllowed.indexOf(String(defs.layout || "")) > 0) {
@@ -161,6 +268,7 @@
       state.ingestRecognizeEngine = "auto";
     }
     paintEngineOptions();
+    paintWorkersState();
   }
 
   function fileEntry(file, fallbackName) {
@@ -191,8 +299,22 @@
     return hostCall("ingest.files", {
       files: files,
       layout_engine: pickedLayout,
-      recognize_engine: pickedRecognize
+      recognize_engine: pickedRecognize,
+      // 解析池并发档：本地引擎也认档；过载时后端只降运行时有效值。
+      parse_workers: effectiveParseWorkers()
     }, INGEST_TIMEOUT_MS).then(function (result) {
+      // 提交后的运行时档位（正常此时等于偏好；若已在降档态会带 note）。
+      if (result && result.parse_workers != null) {
+        var submitted = normalizeWorkers(result.parse_workers);
+        var running = result.parse_workers_effective == null
+          ? submitted : normalizeWorkers(result.parse_workers_effective);
+        applyWorkersStatus({
+          requested: submitted,
+          effective: running,
+          auto_limited: running < submitted,
+          note: result.parse_workers_note
+        });
+      }
       var saved = Array.isArray(result && result.saved_ids) ? result.saved_ids.length : 0;
       var ids = Array.isArray(result && result.batch_ids)
         ? result.batch_ids
@@ -353,6 +475,8 @@
   }
 
   function handleBatchCards(result, watched) {
+    // 解析池运行时档位（后端自适应降档）：降档弹一次提示，标签标「现 X」。
+    applyWorkersStatus(result && result.parse_workers);
     var cards = (result && Array.isArray(result.batches)) ? result.batches : [];
     var byId = {};
     cards.forEach(function (card) {
@@ -371,8 +495,10 @@
         || (routeWatch.perId[id] = { note: "", statuses: {}, seq: 0 });
       var route = (card && card.route) || {};
       // 只认计数字段做轻量签名：变化才重画批次卡，进度流水不进签名免得每拍刷。
+      // queued 也算：轮到时要让「已排队」自己消失。
       sig.push(id + "|" + (Number(card.pending_count) || 0) + "/"
-        + (Number(card.total) || 0) + "|" + (route.done ? 1 : 0));
+        + (Number(card.total) || 0) + "|" + (route.done ? 1 : 0)
+        + "|" + (card.queued ? "q" : "-"));
       // 过程流水由 surfaceReport 按 seq 增量播报（ui_failure_surface）；
       // note 只给没有任何 progress 条目的旧批次兜底，同一事实不播两遍。
       var progress = Array.isArray(route.progress) ? route.progress : [];
@@ -538,6 +664,7 @@
     function paint() {
       if (layoutSelect) layoutSelect.value = currentLayoutEngine();
       if (recognizeSelect) recognizeSelect.value = currentRecognizeEngine();
+      paintWorkersState();
     }
 
     function bindSelect(select, kind, store, current) {
@@ -557,6 +684,9 @@
         paint();
         dock((kind === "layout" ? "版面引擎：" : "识别引擎：")
           + engineLabel(kind, current()) + "（只对下一次【开始解析】生效）");
+        if (enginesUseLocal()) {
+          dock("本地引擎已开放并发：本机持续过载时后端会自动降档，不会锁死。");
+        }
         // 切到 YOLO 且本机没模型：当场弹窗，可下载满血版或交云端，不让老师带着空库去解析。
         if (kind === "layout" && key === "yolo" && typeof modelGate === "function") {
           modelGate("yolo");
@@ -568,6 +698,30 @@
       function (key) { state.ingestLayoutEngine = key; }, currentLayoutEngine);
     bindSelect(recognizeSelect, "recognize",
       function (key) { state.ingestRecognizeEngine = key; }, currentRecognizeEngine);
+
+    // 并发档：只记偏好，不碰批次；下一次【开始解析】随请求带下去。
+    var workersSelect = document.getElementById("edParseWorkers");
+    if (workersSelect) {
+      workersSelect.addEventListener("change", function () {
+        var picked = normalizeWorkers(workersSelect.value);
+        state.parseWorkers = picked;
+        hostCall("draft.save", { key: WORKERS_DRAFT_KEY, value: { workers: picked } })
+          .then(null, function (error) {
+            dockWarn("并发档没存住：" + ((error && error.message) || "未知原因")
+              + "（本次选择仍生效，下次开机可能回到 1）", errorDetail(error));
+          });
+        paintWorkersState();
+        dock("解析池并发：" + effectiveParseWorkers() + "（只对下一次【开始解析】生效）");
+      });
+      // 刷新后保持：宿主草稿代持，取不到就按默认 1。
+      hostCall("draft.load", { key: WORKERS_DRAFT_KEY }).then(function (result) {
+        var saved = result && result.value;
+        if (saved && saved.workers != null) {
+          state.parseWorkers = normalizeWorkers(saved.workers);
+          paintWorkersState();
+        }
+      }).catch(function () { /* 取不到按默认 1 */ });
+    }
     paint();
   }
 

@@ -19,6 +19,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from ..pending import service
 from ..pending.dedupe import engine as dedupe
 from ..pending.pool import service as pool
+from ..ingest import adaptive as ingest_adaptive
 from jzo_plugin_sdk import capabilities as services
 from ..questions import store as questions
 from ..pending.db import BATCH_ID_RE
@@ -35,11 +36,15 @@ def pending_batches() -> dict[str, Any]:
     """批次卡片：时间、编号、未审数 / 总题数。
 
     有未审的批次在前，已审完的沉在最后——老师一眼看见「还欠多少」。
+    顺带带上解析池运行时档位：前端轮询时据此把「已自动降为 X」标出来。
     """
     try:
-        return service.batch_list()
+        result = service.batch_list()
     except service.PendingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if isinstance(result, dict):
+        result["parse_workers"] = ingest_adaptive.WORKERS.status()
+    return result
 
 
 @router.get(

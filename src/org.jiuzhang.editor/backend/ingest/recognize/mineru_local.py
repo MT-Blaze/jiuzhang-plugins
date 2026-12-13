@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from jzo_plugin_sdk import wire
 from . import shared as recognize_shared
+from .. import local_guard
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +114,20 @@ def parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
                 wait: float = MINERU_LOCAL_WAIT_SECONDS,
                 sleep: Callable[[float], None] = time.sleep,
                 clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """本地 MinerU 单图调用：整段四步串行。
+
+    本地服务起服时钉死 ``--concurrency 1``，多槽并发只会把请求堆在服务队列
+    里、还容易撞上客户端等待超时；客户端这里用一把锁把「建任务→上传→轮询→
+    取结果」整段串行，服务侧口径与调用侧口径一致。
+    """
+    with local_guard.serialized("mineru_local"):
+        return _parse_image(name, data, endpoint, wait=wait, sleep=sleep, clock=clock)
+
+
+def _parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
+                 wait: float = MINERU_LOCAL_WAIT_SECONDS,
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
     """本地 /v1/tasks 四步：建任务→上传→轮询→取 markdown；失败如实回报。"""
     base = str(endpoint.get("base_url") or "").rstrip("/")
     token = str(endpoint.get("token") or "")

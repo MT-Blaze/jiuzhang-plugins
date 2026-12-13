@@ -15,6 +15,7 @@ from typing import Any
 
 from ...pending import assets
 from . import model_store as layout_model_store, yolo_runtime as layout_yolo_runtime
+from .. import local_guard
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,12 @@ OOM_MARKERS = (
 
 
 def detect(request: dict[str, Any]) -> dict[str, Any]:
+    """逐页推理；同一时刻只放一个 YOLO（每次都会新建 ONNX 会话，并发=多份显存）。"""
+    with local_guard.serialized("yolo"):
+        return _detect(request)
+
+
+def _detect(request: dict[str, Any]) -> dict[str, Any]:
     """逐页推理；单页失败只丢那一页，整级失败交给调度员降云端。"""
     statuses: list[dict[str, str]] = []
     hardware = layout_model_store.hardware()

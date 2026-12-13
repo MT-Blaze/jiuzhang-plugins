@@ -88,6 +88,19 @@
                         title="自动：按卷型分流——纯图卷走默认整题座；文字卷文字直取＋公式裁图送默认公式座，失败显性不偷换。">自动</option>
               </select>
             </label>
+            <!-- 解析池并发档（可选 1/2/4/8，默认 1）：只对下一次【开始解析】生效。
+                 本地引擎同样可选并发；本机持续过载时后端自动降运行时档，
+                 下拉仍显示并保存老师偏好，标签另标「现 X」。 -->
+            <label class="ed-engine ed-engine-workers" id="edWorkersBox">
+              <span class="ed-engine-label">并发</span>
+              <select class="ed-engine-select" id="edParseWorkers"
+                      title="解析池并发：同时解析几份卷子；本机持续过载时会自动降档，只对下一次【开始解析】生效。">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="8">8</option>
+              </select>
+            </label>
           </div>
           <!-- 批次列表右上角的两颗入口并排成一组（窄屏整组换行，按钮不拉伸）：
                模型配置与 API 配置都住画布这一帧，配置视图内联展开，不跨帧发令。
@@ -135,10 +148,9 @@
 
     <main class="ed-cols" id="edCols" data-swap="false">
       <section class="ed-col ed-col-image" id="edPaneImage" aria-label="原图">
-        <div class="ed-pane-head">
-          <span>原图</span>
-          <em id="edImageName">未载入</em>
-        </div>
+        <!-- 原图栏头部整行已删除（2026-12-13 布局压缩）：栏名走 aria-label，
+             文件名「未载入」只留给读屏与脚本，视觉上不再占一行高度。 -->
+        <span class="ed-sr" id="edImageName">未载入</span>
         <div class="ed-pane-body" id="edImageBody" tabindex="0" role="list"
              aria-label="逐题原图与静态框"></div>
       </section>
@@ -151,10 +163,10 @@
       <div class="ed-workbench" id="edWorkbench">
         <div class="ed-workbench-panes">
           <section class="ed-col ed-col-source" id="edPaneSource" aria-label="LaTeX 源码">
-            <div class="ed-pane-head ed-src-tools">
+            <!-- 源码栏工具条：悬浮在代码区右上角，不再单独占一行（2026-12-13 布局压缩）。
+                 框选原图插配图（终极军令 任务四）：移除本模块时连同 ui_illustration.js 一起删。 -->
+            <div class="ed-src-floattools" role="toolbar" aria-label="源码工具">
               <span class="ed-cmp-label" id="edCmpSourceLabel" hidden>新题源码（可编辑）</span>
-              <!-- 源码栏工具条：按钮一律靠左排，后续功能往右追加。
-                   框选原图插配图（终极军令 任务四）：移除本模块时连同 ui_illustration.js 一起删。 -->
               <button type="button" class="ed-pane-insert-illustration" id="edAddIllustration"
                       title="框选原图上的一块，插到光标所在的题干、解析或选项里">添加配图</button>
               <!-- 悬浮切题画板（整块可下架）：点开后在整页原卷上增删框，Enter 提交。 -->
@@ -168,20 +180,17 @@
                tabindex="0" aria-label="拖动调整源码栏与渲染栏宽度"></div>
 
           <section class="ed-col ed-col-render" id="edPaneRender" aria-label="渲染结果">
-            <div class="ed-pane-head">
-              <span id="edRenderHeadLabel">渲染</span>
-              <em>按内容实际高度</em>
-            </div>
+            <!-- 渲染栏头部整行已删除（2026-12-13 布局压缩）：头部右侧只是说明文字，
+                 没有开关逻辑，随整行一起撤除；栏名由 aria-label 承担。 -->
+            <span class="ed-sr" id="edRenderHeadLabel">渲染</span>
             <div class="ed-pane-body" id="edRenderBody"></div>
           </section>
 
           <!-- 查重对比第三栏（军令·查重三栏）：主库原题渲染，从右侧滑出。
                只在 compare 模式出现；容器始终是同一只节点，换题时只换内容不换壳。 -->
           <section class="ed-col ed-col-original" id="edPaneOriginal" aria-label="原题渲染" hidden>
-            <div class="ed-pane-head">
-              <span>原题渲染</span>
-              <em id="edOriginalIdent">主库原题</em>
-            </div>
+            <!-- 头部行同批删除：主库题号只留读屏，三栏正文起点才能齐平。 -->
+            <span class="ed-sr" id="edOriginalIdent">主库原题</span>
             <div class="ed-pane-body" id="edOriginalBody"></div>
           </section>
         </div>

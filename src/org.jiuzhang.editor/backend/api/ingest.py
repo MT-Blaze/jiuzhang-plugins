@@ -18,6 +18,8 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, HTTPException
 
+from ..ingest import adaptive
+from ..ingest import parallel
 from ..ingest import service as ingest
 from ..pending import service
 from ..questions import store as questions
@@ -29,10 +31,19 @@ router = APIRouter(tags=["ingest"])
 
 logger = logging.getLogger(__name__)
 
-# 解析重活（页图渲染 / OCR / 裁图）一律进这条单工作线程：事件循环只负责回包，
+# 解析重活（页图渲染 / OCR / 裁图）一律进工作线程池：事件循环只负责回包，
 # 老师点「开始解析」后 /healthz 与批次轮询不再被堵成假卡死。
-# 单槽保证多文件仍串行解析，内存不爆；整块下架＝恢复直接 add_task(run_ingest_jobs)。
-_JOB_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jzo-ingest")
+# 线程池按最大档 8 常开，真正同时跑几个由 ParseGate 现算：默认 1（旧行为不变），
+# 前端每次请求带 parse_workers（只认 1/2/4/8）；本地引擎同样认档，引擎内部
+# 由 local_guard 串行化不可重入的共享实例。系统持续过载时 AdaptiveMonitor
+# 只下调运行时有效档，不改用户偏好。
+# 整块下架＝恢复直接 add_task(run_ingest_jobs)。
+_JOB_POOL = ThreadPoolExecutor(max_workers=max(parallel.ALLOWED_WORKERS),
+                               thread_name_prefix="jzo-ingest")
+_JOB_GATE = parallel.ParseGate(parallel.DEFAULT_WORKERS)
+# 运行时有效档（requested/effective 两层）；批次列表接口读同一份状态给前端。
+_WORKERS = adaptive.WORKERS
+_LOAD_MONITOR = adaptive.AdaptiveMonitor(_JOB_GATE, _WORKERS)
 
 
 def _apply_globals(staged: dict[str, Any], globals_hint: Any) -> None:
@@ -57,13 +68,18 @@ def _apply_globals(staged: dict[str, Any], globals_hint: Any) -> None:
             one["meta_globals"] = report
 
 
-def _deliver_group(background: BackgroundTasks, group: dict[str, Any]) -> bool:
-    """把一组作业交给单槽解析池：带着批次身份证交付，不只带一个批次号。
+def _deliver_group(background: BackgroundTasks, group: dict[str, Any],
+                   workers: int = parallel.DEFAULT_WORKERS,
+                   exclusive: bool = False) -> bool:
+    """把一组作业交给解析池：带着批次身份证交付，不只带一个批次号。
 
     分组里的 batch_id 与作业自己的 batch_claim.batch_id 必须是同一批；对不上说明
     上游把作业配错了批，宁可不排这一组（日志留痕），也绝不把 A 卷写进 B 批。
     作业进池之后还要在 run_ingest_jobs 开工前、每次落盘前再对一次身份证——
-    单槽队列里一排就是几十分钟，期间批次可能被删、号可能被下一批复用。
+    队列里一排就是几十分钟，期间批次可能被删、号可能被下一批复用。
+
+    ``workers`` / ``exclusive`` 来自本次请求：本地与云端都按同一档位限流；
+    引擎内部的共享实例由 ``ingest.local_guard`` 串行化，不再整池独占。
     """
     batch_id = str((group or {}).get("batch_id") or "")
     jobs = [job for job in ((group or {}).get("jobs") or []) if isinstance(job, dict)]
@@ -76,10 +92,22 @@ def _deliver_group(background: BackgroundTasks, group: dict[str, Any]) -> bool:
             logger.error("[INGEST] 分组批次号 %s 与作业身份证 %s 对不上，这一组不排解析",
                          batch_id, claimed or "（无）")
             return False
-    background.add_task(_JOB_POOL.submit, _run_job_sync, batch_id, jobs,
+    background.add_task(_JOB_POOL.submit, _run_job_guarded, batch_id, jobs,
                         str((group or {}).get("layout_engine") or "auto"),
-                        str((group or {}).get("recognize_engine") or "auto"))
+                        str((group or {}).get("recognize_engine") or "auto"),
+                        bool(exclusive))
     return True
+
+
+def _run_job_guarded(batch_id: str, jobs: list[dict[str, Any]],
+                     layout_engine: str, recognize_engine: str,
+                     exclusive: bool = False) -> None:
+    """闸门内跑一段后台解析：按档位限流；异常也必须放闸。"""
+    _JOB_GATE.acquire(exclusive)
+    try:
+        _run_job_sync(batch_id, jobs, layout_engine, recognize_engine)
+    finally:
+        _JOB_GATE.release(exclusive)
 
 
 def _run_job_sync(batch_id: str, jobs: list[dict[str, Any]],
@@ -103,9 +131,11 @@ async def ingest_files(background: BackgroundTasks,
 
     ``layout_engine`` / ``recognize_engine`` 取 ``auto`` 或插件 catalog 声明的引擎 id；
     老插件的 ``cloud`` / ``full_ocr`` / ``channel`` 旧值经 catalog 别名兼容映射。
-    具体档只走选中的引擎，失败显性化；未就绪的残留值归一回 auto 并在批次 note 说明。
-    后端按**后缀**分拣：文本类与 Word 走轻量解析，
-    PDF 一律渲染成原卷大图，图片走识别引擎。``.zip`` 静默忽略。
+    ``parse_workers`` 是解析池并发档，只认 1/2/4/8，缺省或越界一律回 1；
+    本地引擎同样认档（引擎内部串行化共享实例），系统持续过载时只下调本次
+    运行的有效档，不改这里保存的偏好。具体档只走选中的引擎，失败显性化；
+    未就绪的残留值归一回 auto 并在批次 note 说明。后端按**后缀**分拣：文本类
+    与 Word 走轻量解析，PDF 一律渲染成原卷大图，图片走识别引擎。``.zip`` 静默忽略。
 
     **一个文件一个批次**：拖 9 份卷子就立 9 个批次（B-002、B-003……），
     各认各的、各解析各的；``batch_id`` 回第一份的批次号，``batch_ids`` / ``batches``
@@ -125,6 +155,13 @@ async def ingest_files(background: BackgroundTasks,
         if not recognize_engine and payload.get("channel"):
             recognize_engine = recognize_router.from_legacy_channel(payload.get("channel"))
         recognize_engine = recognize_router.normalize_engine(recognize_engine)
+        # 解析池并发：只认 1/2/4/8，缺省/越界回 1；本地引擎同样认档。
+        # 档位每次请求现设，改完下一次【开始解析】立刻生效，不用重启宿主。
+        # 用户偏好写进 requested；自适应只动 effective，下个请求重新按偏好起算。
+        local_engine = parallel.engines_local(layout_engine, recognize_engine)
+        workers = parallel.workers_for(payload.get("parse_workers"), local=local_engine)
+        _WORKERS.set_requested(workers)
+        _JOB_GATE.set_limit(_WORKERS.effective)
         staged = ingest.stage_ingest(files, layout_engine=layout_engine,
                                      recognize_engine=recognize_engine,
                                      force=payload.get("force") is True)
@@ -134,10 +171,18 @@ async def ingest_files(background: BackgroundTasks,
         # 一个文件一个批次：每批各排各的后台解析，互不拖累；
         # submit 本身瞬间返回，重活在 _JOB_POOL 的工作线程里跑，不占事件循环。
         # 交付的凭据是「批次身份证」而不只是批次号：号会被下一批复用（next_batch_id
-        # 取现有最大号 + 1），作业在单槽队列里可能排几十分钟，只认号就会把旧卷写进
+        # 取现有最大号 + 1），作业在队列里可能排几十分钟，只认号就会把旧卷写进
         # 新批（2026-12-08 错配事故）。_deliver_group 是交付前的最后一道配对自检。
-        delivered = sum(1 for group in job_groups if _deliver_group(background, group))
+        delivered = sum(1 for group in job_groups
+                        if _deliver_group(background, group, workers, False))
+        if delivered:
+            # 有任务才起负载监控：空闲时不采样、不动作。
+            _LOAD_MONITOR.ensure_running()
         staged["parsing"] = delivered > 0
+        # parse_workers＝老师偏好（前端刷新后按它显示）；effective 才是当前运行档。
+        staged["parse_workers"] = workers
+        staged["parse_workers_effective"] = _WORKERS.effective
+        staged["parse_workers_note"] = _WORKERS.status().get("note") or ""
         return staged
     except ingest.IngestError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

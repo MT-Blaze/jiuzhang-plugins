@@ -22,6 +22,7 @@ from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import vlm_notation
 from ...ai.recognition import type_guard
 from . import shared as recognize_shared
+from .. import local_guard
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +198,19 @@ def _typed_question(question: dict[str, Any]) -> tuple[dict[str, Any] | None, st
 def recognize_image(png: bytes, endpoint: dict[str, str], *,
                     kind: str = "question",
                     wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
-    """单图能力：question＝整题契约 JSON；formula＝公式 LaTeX 正文。"""
+    """单图能力：question＝整题契约 JSON；formula＝公式 LaTeX 正文。
+
+    本地 llama-server 默认单槽，整题图推理可长达 15 分钟；同一时刻只放一个
+    请求（含题型重试）进去，其余槽在客户端排队，避免把服务队列挤到超时。
+    """
+    with local_guard.serialized("vlm_local"):
+        return _recognize_image(png, endpoint, kind=kind, wait=wait)
+
+
+def _recognize_image(png: bytes, endpoint: dict[str, str], *,
+                     kind: str = "question",
+                     wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
+    """单图能力实现（调用方负责持有 ``vlm_local`` 锁）。"""
     if not png:
         return {"ok": False, "detail": "题图为空，没法交本地 VLM"}
     prompt = FORMULA_PROMPT if kind == "formula" else QUESTION_PROMPT
@@ -239,7 +252,22 @@ def recognize_image_recovering(png: bytes, endpoint: dict[str, str], *,
                                wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
     """单图识别＋服务器级失败恢复：mtmd-500/连接被拒 → 停旧起新 → 同题恰好重试一次。
     budget=None（单块公式路径）只许一次；批内传 {"left": n} 共享预算，耗尽即显性失败。
-    超时、普通 HTTP 错、坏 JSON 一律不重起（宁可不重起也不风暴）。"""
+    超时、普通 HTTP 错、坏 JSON 一律不重起（宁可不重起也不风暴）。
+
+    「推理→重起→重试」整段持 ``vlm_local`` 锁：重起会换端口/杀进程，两个线程
+    同时进来会把新实例互相踩掉。``recognize_image`` 用的是同一把 ``RLock``，
+    嵌套调用不会自锁。
+    """
+    with local_guard.serialized("vlm_local"):
+        return _recognize_image_recovering(
+            png, endpoint, kind=kind, budget=budget, wait=wait)
+
+
+def _recognize_image_recovering(png: bytes, endpoint: dict[str, str], *,
+                                kind: str = "question",
+                                budget: dict[str, int] | None = None,
+                                wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
+    """恢复流程实现（调用方负责持有 ``vlm_local`` 锁）。"""
     outcome = recognize_image(png, endpoint, kind=kind, wait=wait)
     if outcome.get("ok") or not is_restartable(outcome):
         return outcome
