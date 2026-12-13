@@ -107,16 +107,10 @@
           <div class="ed-batch-list" id="edBatchList" role="list" aria-label="批次列表"></div>
           <p class="ed-batches-empty" id="edBatchesEmpty" hidden>中转站里还没有批次。</p>
         </div>
-        <!-- 两栏分隔条（可整块下架：删这段 + ui_batch_split.js 与它的 script 引用、
-             layout.css 的 .ed-batch-split 两段样式即可）：拖动改两栏宽，双击复位黄金分割。 -->
-        <div class="ed-batch-split" id="edBatchSplit" role="separator"
-             aria-orientation="vertical" tabindex="0"
-             aria-label="拖动调整批次列表与收集筐宽度，双击恢复默认比例"
-             title="拖动调整两栏宽度，双击恢复默认"></div>
         <!-- 文件收集筐（军令 #27）：右栏整块是一只巨大的圆角虚线筐，文字居中。
              点框选文件；拖到画布任何位置都算落进这个筐（.zip 静默忽略）；
              图片贴进来直接出大缩略图，老师一眼看得出贴的是哪道题；
-             每项带一个 × 移除；底部的【开始解析】才是唯一的建批次入口。 -->
+             每项带一个垃圾桶移除；底部的【开始解析】才是唯一的建批次入口。 -->
         <div class="ed-basket-col" id="edBasketCol">
           <div class="ed-basket" id="edBasket" data-count="0" tabindex="0" role="button"
                aria-label="文件收集筐：点此选择文件，或把文件拖到这里">
@@ -762,10 +756,10 @@
   <!-- 首屏批次列表的画（一行式卡片 / 排序筛选 / 日期 / 徽标）：先定义，再被 ui_batches.js 取用。 -->
   <script src="ui_batch_view.js"></script>
   <script src="ui_batches.js"></script>
-  <!-- 两栏分隔条（2026-12-07 版式小刀卡）：独立兄弟模块，守住 ui_intake.js 的 1000 行线。 -->
-  <script src="ui_batch_split.js"></script>
   <!-- 文件级查重（v14）的收集筐那块：已导入过标记 + 【仍要导入】，先定义再被 ui_intake 取用。 -->
   <script src="ui_intake_dup.js"></script>
+  <!-- 收集筐文件名就地改名：先定义再被 ui_intake 取用。 -->
+  <script src="ui_basket_rename.js"></script>
   <script src="ui_intake.js"></script>
   <script src="ui_meta_hist.js"></script>
   <script src="core_meta_parse.js"></script>
@@ -798,6 +792,7 @@
   <script src="ui_columns_scan.js"></script>
   <script src="ui_src_highlight.js"></script>
   <script src="ui_answer_blocks.js"></script>
+  <script src="ui_image_tools.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
   <script src="ui_panel.js"></script>

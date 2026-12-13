@@ -60,6 +60,24 @@
     return "solution";
   }
 
+  // 答案多行（2026-12-13）：小问答案之间是空行，最后一个答案行与解析之间只有一个换行。
+  // 只认「空行 + 行首小问标记」的续行，且首行本身必须是小问；这样「答案：C」后面
+  // 空行开头的解析首行（1）不会被吞进答案，单行答案/无答案也维持原样。
+  var ANSWER_SUBITEM_RE = /^[（(]\s*\d{1,2}\s*[）)]/;
+  var ANSWER_CONTINUATION_RE = /^\n(?:[ \t]*\n)+([ \t]*[（(]\s*\d{1,2}\s*[）)][^\n]*)/;
+  var ANSWER_LINE_END_RE = /[。；;！？!?，,]\s*$/;
+  var ANALYSIS_LEAD_RE = /^(?:由|根据|利用|结合|应用|直接|已知|因为|所以|从而|即可|可得|设|令|依题意|由题|赋值|代入|求解)/;
+
+  /** 空行后面的小问行是否还属于答案：明显是整句解析/解释口吻的，宁可留给解析。 */
+  function looksLikeAnswerLine(line) {
+    var text = String(line || "").trim();
+    if (!text || !ANSWER_SUBITEM_RE.test(text)) return false;
+    if (text.length > 80 || ANSWER_LINE_END_RE.test(text)) return false;
+    if (/【(?:小问|详解|分析|点评)/.test(text)) return false;
+    var tail = text.replace(ANSWER_SUBITEM_RE, "").trim();
+    return !ANALYSIS_LEAD_RE.test(tail);
+  }
+
   /** 一整段 exam-zh 源码 → 结构化（题干/选项/答案/解析）；认不出的逐项进 errors，绝不静默。 */
   function parseExamSource(text) {
     var src = String(text == null ? "" : text).replace(/\r\n/g, "\n");
@@ -100,8 +118,23 @@
       // 「答案：」只吃同一行里的空格：后面直接换行就是空答案，不许把解析首行吞成答案。
       var answerMatch = /^答案[ \t]*[:：][ \t]*([^\n]*)([\s\S]*)$/.exec(body);
       if (answerMatch) {
-        result.answer = (answerMatch[1] || "").trim();
-        result.analysis = (answerMatch[2] || "").trim();
+        var answerText = answerMatch[1] || "";
+        var remainder = answerMatch[2] || "";
+        // 首行就是小问答案时，才继续吃「空行 + 小问行」的续行；否则解析首行不动。
+        if (ANSWER_SUBITEM_RE.test(answerText.trim())) {
+          var consumed = 0;
+          var next;
+          while ((next = ANSWER_CONTINUATION_RE.exec(remainder.slice(consumed)))) {
+            if (!looksLikeAnswerLine(next[1])) break;
+            consumed += next[0].length;
+          }
+          if (consumed > 0) {
+            answerText += remainder.slice(0, consumed);
+            remainder = remainder.slice(consumed);
+          }
+        }
+        result.answer = answerText.trim();
+        result.analysis = remainder.trim();
       } else if (body) {
         result.analysis = body;
         result.errors.push("solution 开头缺「答案：」");
@@ -137,7 +170,10 @@
   var TAIL_PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?[$ \t\u3000。．.；;：:！!？?…，,、]*$/;
 
   function ensureChoiceBracket(stem, multi) {
-    var text = String(stem == null ? "" : stem).replace(/\s+$/, "").replace(EMPTY_BRACKET, "");
+    // 题干不再显示「（多选）」：题型标签已写明多选题，存量标记一并删掉。
+    var text = String(stem == null ? "" : stem)
+      .replace(/[（(]\s*多选\s*[）)]/g, "")
+      .replace(/\s+$/, "").replace(EMPTY_BRACKET, "");
     var kept = false;
     text = text.replace(PAREN_TOKEN, function (token) {
       if (kept) return "";
@@ -152,7 +188,6 @@
       kept = true;
     }
     var hand = TAIL_HAND_SLOT.test(text);
-    if (multi && text.indexOf("（多选）") < 0) text += "（多选）";
     if (!kept && !hand) text += "\\paren";
     return text;
   }
@@ -233,6 +268,57 @@
     return { ok: true, errors: [], patch: patch };
   }
 
+  /** 题干环境（question / problem 二选一）：取靠前的那个，整段含 choices。 */
+  function stemEnvSpan(text) {
+    var source = String(text == null ? "" : text);
+    var question = matchEnv(source, "question");
+    var problem = matchEnv(source, "problem");
+    if (!question) return problem;
+    if (!problem) return question;
+    return question.start <= problem.start ? question : problem;
+  }
+
+  /**
+   * 「AI 识题」只换题干与选项：把 incoming 的题干环境整段盖到 current 的同位置。
+   * solution / 答案行 / 环境外的老师自定义内容一律逐字保留；current 本来没有
+   * solution 时也不补空壳。current 没有题干环境时才把新段放最前，旧内容不丢。
+   */
+  function mergeStemSource(current, incoming) {
+    var oldText = String(current == null ? "" : current);
+    var newText = String(incoming == null ? "" : incoming);
+    var coming = stemEnvSpan(newText);
+    if (!coming) return "";
+    var block = newText.slice(coming.start, coming.end);
+    var existing = stemEnvSpan(oldText);
+    // 坏数据里 solution 被套进题干环境：换题干时把这一条照原样接回新段后面。
+    var solution = matchEnv(oldText, "solution");
+    var nested = existing && solution
+      && solution.start >= existing.start && solution.end <= existing.end
+      ? oldText.slice(solution.start, solution.end) : "";
+    var kept = nested ? "\n\n" + nested : "";
+    if (existing) {
+      return oldText.slice(0, existing.start) + block + kept + oldText.slice(existing.end);
+    }
+    return oldText.trim()
+      ? block + kept + "\n\n" + oldText.replace(/^\s+/, "")
+      : block + kept + "\n";
+  }
+
+  /**
+   * 「AI 解析」只换答案与解析：题干 / 选项 / 环境外的内容原样保留。
+   * current 本来没有 solution 时才在末尾补一段——补解析正是这个按钮的本职。
+   */
+  function mergeSolutionSource(current, incoming) {
+    var oldText = String(current == null ? "" : current);
+    var newText = String(incoming == null ? "" : incoming);
+    var coming = matchEnv(newText, "solution");
+    if (!coming) return "";
+    var block = newText.slice(coming.start, coming.end);
+    var existing = matchEnv(oldText, "solution");
+    if (existing) return oldText.slice(0, existing.start) + block + oldText.slice(existing.end);
+    return oldText.replace(/\s+$/, "") + (oldText.trim() ? "\n\n" : "") + block + "\n";
+  }
+
   /**
    * 这里曾经有一份本地清洗规则（定界符归一 + CRLF），判据 1.6 把它收走了：
    * 规则表只准有一处，就是底座的 app/core/latex_style_dict.py。
@@ -247,10 +333,13 @@
       detectType: detectType,
       ensureChoiceBracket: ensureChoiceBracket,
       matchEnv: matchEnv,
+      mergeSolutionSource: mergeSolutionSource,
+      mergeStemSource: mergeStemSource,
       parseExamSource: parseExamSource,
       solutionBlock: solutionBlock,
       sourceToPatch: sourceToPatch,
       splitChoices: splitChoices,
+      stemEnvSpan: stemEnvSpan,
       stemSaysMulti: stemSaysMulti,
     };
   }

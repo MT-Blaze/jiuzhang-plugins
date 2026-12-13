@@ -55,8 +55,9 @@ def build_exam_source(question: dict[str, Any]) -> str:
     stem = _normal(_CHOICES_ENV.sub("", str(item.get("stem") or "")))
     out = ""
     if kind in ("single_choice", "multiple_choice"):
+        # 纯图选项的 content 就是空串，但 image_ids 还在：这一项不能按「空正文」丢掉。
         options = [option for option in (item.get("options") or [])
-                   if str(option.get("content") or "").strip()]
+                   if str(option.get("content") or "").strip() or option.get("image_ids")]
         lines = ["  \\item " + _normal(option.get("content")) for option in options]
         out += ("\\begin{question}\n" + ensure_choice_bracket(stem, kind == "multiple_choice")
                 + "\n\\begin{choices}\n" + "\n".join(lines) + "\n\\end{choices}\n"

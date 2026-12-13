@@ -408,7 +408,7 @@
       if (typeof deps.onAiIdentify === "function") {
         var ai = el("span", "ed-q-meta-ais");
         [
-          ["ocr", "AI识题", "识别结果整题替换当前正文，并静默存入待审池；有人工修改时会先问"],
+          ["ocr", "AI识题", "只替换题干与选项，答案与解析原样保留；完成后静默存入待审池，有人工修改时会先问"],
           ["solve", "AI解析", "只补答案与解析，题干与选项原样保留；完成后静默存入待审池"]
         ].forEach(function (spec) {
           var button = el("button", "ed-q-meta-ai", spec[1]);

@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import unicodedata
 from typing import Any
@@ -16,22 +17,578 @@ from typing import Any
 HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
 # 区域文字开头的题号：``第 N 题`` / ``N.`` / ``N、``，比对前先剥掉。
 _NUMBER_LEAD_RE = re.compile(r"^\s*(?:第\s*\d{1,3}\s*题|\d{1,3}\s*[.．、:：)）])\s*")
+# Markdown 图片引用（``![](images/a.jpg)``）与 HTML ``<img src=...>``。
+_IMAGE_REF_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)[^)]*\)")
+_HTML_IMAGE_RE = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
+_IMAGE_PLACEHOLDER_RE = re.compile(r"@@JZOIMG(\d+)@@")
+# 题干图水印防护：结构化版面里图片中心落在页面右缘/上下装订边，按页边图跳过。
+# 只用于有 content_list/middle.json 的整卷结果；没有版面清单时保守只挂第一张。
+_STEM_RIGHT_MARGIN = 0.82
+_STEM_EDGE_MARGIN = 0.02
+# 选项标签行（``A.`` / ``B、`` / ``C）``）与整行只有一张图的图片行。
+_OPTION_LINE_RE = re.compile(r"^\s*([A-HＡ-Ｈ])\s*[.．、:：)）]\s*(.*)$")
+# 同一行里后续的选项标签：前面必须是空白，避免把公式里的 A/B/C 当选项。
+_INLINE_OPTION_RE = re.compile(r"(?<=[ \t\u3000\u00a0])([A-HＡ-Ｈ])\s*[.．、:：)）]\s*")
+_IMAGE_LINE_RE = re.compile(
+    r"^\s*(?:" + _IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern + r")\s*$", re.I)
 
 
-def document_of(block: str, number: int) -> dict[str, Any]:
+def _option_key(value: str) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).upper()
+
+
+def _split_option_line(line: str) -> list[str]:
+    """``B. … C. … D. …`` 一行多标签 → 独立选项行；标签不连续就整行不动。
+
+    只接受「当前标签 + 1」的严格递进（A→B→C…），且后续标签前必须是空白：
+    MinerU 偶尔把多个选项排成一行，公式里的字母（``A B=C``）不满足前缀空白
+    与递进两个条件，不会被误拆。
+    """
+    match = _OPTION_LINE_RE.match(line)
+    if match is None:
+        return [line]
+    key = _option_key(match.group(1))
+    if not "A" <= key <= "H":
+        return [line]
+    expected = chr(ord(key) + 1)
+    parts: list[str] = []
+    start = 0
+    cursor = match.start(2)  # 从标签后的正文起点找行内后续标签（group 2 吃到行尾）
+    while cursor < len(line):
+        inline = _INLINE_OPTION_RE.search(line, cursor)
+        if inline is None:
+            break
+        label = _option_key(inline.group(1))
+        if label == expected:
+            parts.append(line[start:inline.start()].rstrip())
+            start = inline.start()
+            expected = chr(ord(expected) + 1)
+        cursor = inline.end()
+    tail = line[start:].strip()
+    if tail:
+        parts.append(tail)
+    return [part for part in parts if part.strip()] if len(parts) >= 2 else [line]
+
+
+def _split_inline_options(block: str) -> str:
+    """只在选项区把一行多标签拆成独立行；正文/公式里的字母原样不动。
+
+    选项区从第一条 ``A./B./…`` 标签行开始，遇到空白与整行图片继续，遇到其他
+    正文行就结束。逐行按标签递进拆分，拆不出两项的行仍原样保留。
+    """
+    lines = str(block or "").split("\n")
+    built: list[str] = []
+    in_options = False
+    expected = ""
+    for line in lines:
+        match = _OPTION_LINE_RE.match(line)
+        if match is not None:
+            key = _option_key(match.group(1))
+            if not in_options or key == expected:
+                pieces = _split_option_line(line)
+                built.extend(pieces)
+                last_key = _option_key(_OPTION_LINE_RE.match(pieces[-1]).group(1))
+                in_options = True
+                expected = chr(ord(last_key) + 1)
+                continue
+            built.append(line)
+            in_options = True
+            expected = chr(ord(key) + 1)
+            continue
+        built.append(line)
+        if in_options and line.strip() and not _IMAGE_LINE_RE.match(line):
+            in_options = False
+            expected = ""
+    return "\n".join(built)
+
+
+def document_of(block: str, number: int, section: str = "") -> dict[str, Any]:
     """一块 Markdown → 契约题目；走既有 shapes＋parse_question 单段口径。"""
     from ..service import _document
     from ..intake import shapes
     from jzo_plugin_sdk.content import question_parser
 
-    text = HEAD_RE.sub("", shapes.normalize(block)[0], count=1).strip()
+    text = HEAD_RE.sub("", shapes.normalize(
+        _split_inline_options(block))[0], count=1).strip()
     parsed = question_parser.parse_question(text)
     options = [{"key": str(option.get("label") or ""),
                 "content": str(option.get("text") or "")}
                for option in parsed.get("options") or [] if isinstance(option, dict)]
     return _document(str(parsed.get("stem") or text).strip(), options,
                      str(parsed.get("answer") or ""), int(parsed.get("blanks") or 0),
-                     "", str(number))
+                     "", str(number), section=section)
+
+
+def _mask_images(block: str) -> tuple[str, list[str]]:
+    """把图片引用换成占位符，保留它在选项/题干里的位置。
+
+    ``shapes.normalize`` 会剥掉整行图片，导致「A. ![](images/a.jpg)」在
+    ``parse_question`` 里变成空选项。先把引用换成 ``@@JZOIMG0@@`` 再归一，
+    选项结构就不会丢；解析完再把占位符摘掉，挂回 ``image_ids``。
+    """
+    refs: list[str] = []
+    pattern = re.compile(_IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern, re.I)
+
+    def replace(match: re.Match[str]) -> str:
+        target = match.group(1) or match.group(2) or ""
+        if not target:
+            return ""
+        refs.append(target.strip())
+        return "@@JZOIMG%d@@" % (len(refs) - 1)
+
+    return pattern.sub(replace, block), refs
+
+
+# 选项区末尾的作答位：``（）`` / ``\fillin`` / 下划线空位。无标签的图选项靠它认。
+_OPTION_ENDING_RE = re.compile(r"(?:[（(]\s*[）)]|\\fillin|_{2,})\s*$")
+
+
+def _bind_unlabelled_images(lines: list[str], images: list[int]) -> str:
+    """无任何 A-H 标签、题干以作答位收尾、后面只跟 2–4 张图 → 按 A–D 顺序绑。"""
+    if not 2 <= len(images) <= 4:
+        return ""
+    image_set = set(images)
+    last_text = max((index for index, line in enumerate(lines)
+                     if line.strip() and index not in image_set), default=-1)
+    if last_text < 0 or not _OPTION_ENDING_RE.search(lines[last_text].strip()):
+        return ""
+    if any(index < last_text for index in images):
+        return ""
+    if any(lines[index].strip() and index not in image_set
+           for index in range(last_text + 1, len(lines))):
+        return ""
+    head = "\n".join(lines[:last_text + 1]).rstrip()
+    body = ["%s. %s" % (chr(ord("A") + position), lines[index].strip())
+            for position, index in enumerate(images)]
+    return "\n".join([head] + body)
+
+
+def _canonicalize_option_images(block: str) -> str:
+    """把「标签与图片分行」的选项块补成 ``A. ![](images/a.jpg)`` 一行一项。
+
+    MinerU 对图选项的排版并不稳定：B-001 第 4 题原卷是四幅图，Markdown 里
+    A/B 两个标签整行丢失、只剩两行裸图，C./D. 的图也另起一行。这里**只搬原文**：
+
+    - 选项区必须全由标签行、整行图片、空行组成，混进别的正文就整块不动；
+    - 首个标签是 C 且前面有 2 张裸图 → 依次补成 A、B；数量与缺失标签对不上
+      （如 C 前只有 1 张）就整块不动，不替老师猜哪张是 A、哪张是 B；
+    - 一个标签都没有、但题干以 ``（）``/``\fillin``/空位收尾、后面只跟 2–4 张
+      整行图片 → 按顺序补成 A–D（多幅选项图的兜底）；
+    - 标签后的连续图片挂到该标签；图片数量与缺失标签对不上就放弃，绝不硬塞。
+    """
+    split_block = _split_inline_options(block)
+    lines = split_block.split("\n")
+    labels: dict[int, tuple[str, str]] = {}
+    images: list[int] = []
+    for index, line in enumerate(lines):
+        match = _OPTION_LINE_RE.match(line)
+        if match:
+            key = unicodedata.normalize("NFKC", match.group(1)).upper()
+            labels[index] = (key, match.group(2).strip())
+        elif _IMAGE_LINE_RE.match(line):
+            images.append(index)
+    if not labels:
+        sealed = _bind_unlabelled_images(lines, images)
+        return sealed or split_block
+    if len(labels) < 2 or len(images) < 2:
+        return split_block
+    label_indexes = sorted(labels)
+    keys = [labels[index][0] for index in label_indexes]
+    if len(set(keys)) != len(keys) or keys != sorted(keys):
+        return split_block
+    first_label = label_indexes[0]
+    first_key = labels[first_label][0]
+    slots = ord(first_key) - ord("A")
+    leading = [index for index in images if index < first_label]
+    if slots <= 0 or len(leading) != slots:
+        return split_block
+    start = leading[0] if leading else first_label
+    option_lines = set(label_indexes) | set(images)
+    for index in range(start, len(lines)):
+        if lines[index].strip() and index not in option_lines:
+            return split_block
+    built: list[str] = []
+    head = "\n".join(lines[:start]).rstrip()
+    if head.strip():
+        built.append(head)
+    for offset, index in enumerate(leading):
+        key = chr(ord(first_key) - len(leading) + offset)
+        built.append("%s. %s" % (key, lines[index].strip()))
+    for position, index in enumerate(label_indexes):
+        key, content = labels[index]
+        end = label_indexes[position + 1] if position + 1 < len(label_indexes) else len(lines)
+        parts = ["%s." % key]
+        if content:
+            parts.append(content)
+        parts.extend(lines[image].strip() for image in images
+                     if index < image < end)
+        built.append(" ".join(parts))
+    return "\n".join(built)
+
+
+def document_of_with_images(
+        block: str, number: int, section: str = "", *, include_stem: bool = False
+        ) -> tuple[Any, ...]:
+    """一块 Markdown → (契约题目, {选项字母: [图片相对路径]}, [题干图位置])。
+
+    选项图只在「图片引用就写在选项文字里」时成立；引用先换占位符再走
+    既有 shapes＋parse_question，结构解析完再摘掉占位符。默认口径仍把题干
+    图静默剥掉并返回二元组（旧调用方不变）；``include_stem=True`` 时保留
+    题干里的占位符与位置，返回第三项 ``{占位序号: 图片相对路径}``，由
+    :func:`attach_stem_images` 决定挂哪张、落成什么资产。
+    """
+    from ..service import _document
+    from ..intake import shapes
+    from jzo_plugin_sdk.content import question_parser
+
+    masked, refs = _mask_images(_canonicalize_option_images(block))
+    text = HEAD_RE.sub("", shapes.normalize(masked)[0], count=1).strip()
+    parsed = question_parser.parse_question(text)
+    options: list[dict[str, str]] = []
+    images_by_key: dict[str, list[str]] = {}
+    for option in parsed.get("options") or []:
+        if not isinstance(option, dict):
+            continue
+        key = str(option.get("label") or "").strip().upper()
+        content = str(option.get("text") or "")
+        indexes = [int(index) for index in _IMAGE_PLACEHOLDER_RE.findall(content)]
+        content = _IMAGE_PLACEHOLDER_RE.sub("", content).strip()
+        options.append({"key": key, "content": content})
+        picked = [refs[index] for index in indexes
+                  if 0 <= index < len(refs) and refs[index]]
+        if key and picked:
+            images_by_key[key] = picked
+    stem_text = str(parsed.get("stem") or text)
+    stem_refs: dict[int, str] = {}
+    if include_stem:
+        for index in _IMAGE_PLACEHOLDER_RE.findall(stem_text):
+            position = int(index)
+            if 0 <= position < len(refs) and refs[position]:
+                stem_refs[position] = refs[position]
+    else:
+        stem_text = _IMAGE_PLACEHOLDER_RE.sub("", stem_text)
+    document = _document(
+        stem_text.strip(), options, str(parsed.get("answer") or ""),
+        int(parsed.get("blanks") or 0), "", str(number), section=section)
+    if include_stem:
+        return document, images_by_key, stem_refs
+    return document, images_by_key
+
+
+def _image_bytes(package: dict[str, bytes], target: str) -> bytes:
+    """按 Markdown 里的相对路径在结果包里找图；兼容去前缀/只留文件名。"""
+    text = str(target or "").strip()
+    if not text:
+        return b""
+    candidates = [text, text.lstrip("./"), text.split("?", 1)[0]]
+    name = text.rsplit("/", 1)[-1]
+    if name:
+        candidates.append(name)
+        candidates.append("images/" + name)
+    for candidate in candidates:
+        data = package.get(candidate)
+        if data:
+            return data
+    return b""
+
+
+def _mime_of(data: bytes) -> str:
+    """按魔数认图；不是 PNG/JPEG/WebP 返回空串。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _ref_key(target: str) -> str:
+    """图片相对路径归一：反斜杠换正斜杠、去掉 ``./`` 前缀。"""
+    text = str(target or "").replace("\\", "/").strip()
+    return text.lstrip("./")
+
+
+def _layout_keys(target: str) -> list[str]:
+    text = _ref_key(target)
+    if not text:
+        return []
+    name = text.rsplit("/", 1)[-1]
+    keys = [text, name]
+    if name:
+        keys.append("images/" + name)
+    return [key for key in dict.fromkeys(keys) if key]
+
+
+def _layout_index(layout: Any) -> dict[str, dict[str, Any]]:
+    index: dict[str, dict[str, Any]] = {}
+    for record in layout if isinstance(layout, list) else []:
+        if not isinstance(record, dict):
+            continue
+        path = str(record.get("path") or record.get("img_path") or "").strip()
+        if not path:
+            continue
+        normalized = {"path": path, "page_idx": record.get("page_idx"),
+                      "bbox": record.get("bbox")}
+        for key in _layout_keys(path):
+            index.setdefault(key, normalized)
+    return index
+
+
+def _layout_record(index: dict[str, dict[str, Any]],
+                   target: str) -> dict[str, Any] | None:
+    for key in _layout_keys(target):
+        record = index.get(key)
+        if record is not None:
+            return record
+    return None
+
+
+def _stem_page_ok(record: dict[str, Any], page_no: int | None) -> bool:
+    if not page_no:
+        return True
+    page = record.get("page_idx")
+    if page is None:
+        return True
+    try:
+        return int(page) + 1 == int(page_no)
+    except (TypeError, ValueError):
+        return True
+
+
+def _stem_margin(record: dict[str, Any]) -> bool:
+    """图片中心落在右缘/上下装订边 → 判为页边水印图，不挂题干。"""
+    bbox = record.get("bbox")
+    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return False
+    try:
+        x0, y0, x1, y1 = [float(value) for value in bbox]
+    except (TypeError, ValueError):
+        return False
+    center_x = (x0 + x1) / 2.0
+    center_y = (y0 + y1) / 2.0
+    return (center_x >= _STEM_RIGHT_MARGIN
+            or center_y <= _STEM_EDGE_MARGIN
+            or center_y >= 1.0 - _STEM_EDGE_MARGIN)
+
+
+def _stem_blacklisted(raw: bytes, root: Any) -> bool:
+    if not raw:
+        return False
+    try:
+        from ...pending import image_blacklist
+
+        return bool(image_blacklist.match_bytes(raw, root).hit)
+    except Exception:  # noqa: BLE001 - 黑名单读失败不该打断整卷识别
+        return False
+
+
+def attach_stem_images(document: dict[str, Any],
+                       stem_refs: dict[int, str] | None,
+                       package: dict[str, bytes] | None, *,
+                       layout: list[dict[str, Any]] | None = None,
+                       page_no: int | None = None,
+                       blacklist_root: Any = None) -> list[dict[str, str]]:
+    """把题干里的图片占位换成 ``asset://`` 引用，并返回 assets 清单。
+
+    - 图片字节从结果包里取；取不到或不是位图就跳过，绝不造空图；
+    - 先过图片黑名单（sha256＋pHash），命中的水印图不挂；
+    - 有 ``content_list.json``/``middle.json`` 版面时，只挂同一页、且图片中心
+      不在页面右缘/上下装订边的图，页边水印被排除；同一题有多张合法图则都挂；
+    - 没有版面清单时保守只挂第一张，避免把题块右侧水印带进题干；
+    - 被跳过的占位符一并摘掉，原文里绝不残留 ``@@JZOIMG<n>@@``。
+    """
+    if not isinstance(document, dict) or not isinstance(stem_refs, dict):
+        return []
+    stem = document.get("stem")
+    if not isinstance(stem, str) or not stem:
+        return []
+    package = package if isinstance(package, dict) else {}
+    images = document.setdefault("images", [])
+    if not isinstance(images, list):
+        return []
+    number = document_no(document) or 0
+    layout_index = _layout_index(layout)
+
+    candidates: list[dict[str, Any]] = []
+    for position in sorted(stem_refs):
+        ref = str(stem_refs[position] or "")
+        raw = _image_bytes(package, ref)
+        mime = _mime_of(raw)
+        if not raw or not mime:
+            continue
+        if _stem_blacklisted(raw, blacklist_root):
+            continue
+        record = _layout_record(layout_index, ref) if layout_index else None
+        candidates.append({"position": position, "ref": ref, "raw": raw,
+                           "mime": mime, "record": record})
+    if not candidates:
+        document["stem"] = _IMAGE_PLACEHOLDER_RE.sub("", stem)
+        return []
+
+    with_layout = [item for item in candidates if item["record"]]
+    if with_layout and len(with_layout) == len(candidates):
+        allowed = [item for item in with_layout
+                   if _stem_page_ok(item["record"], page_no)
+                   and not _stem_margin(item["record"])]
+        # 版面判读把图全排除了（坐标异常/整页图）时退回第一张，
+        # 至少保住原题图；不能因为版面清单坏掉把题干图又丢掉。
+        if not allowed:
+            allowed = candidates[:1]
+    else:
+        # 没有版面清单，或清单只覆盖了一部分图：已知页边图仍然排除，
+        # 剩下的图只挂第一张（MinerU 的正文图通常先出，页边水印在后）。
+        known_good = [item for item in candidates
+                      if not item["record"]
+                      or (_stem_page_ok(item["record"], page_no)
+                          and not _stem_margin(item["record"]))]
+        allowed = (known_good or candidates)[:1]
+
+    picked: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
+    for item in allowed:
+        key = _ref_key(item["ref"])
+        if key in seen_refs:
+            continue
+        seen_refs.add(key)
+        picked.append(item)
+    if not picked:
+        document["stem"] = _IMAGE_PLACEHOLDER_RE.sub("", stem)
+        return []
+
+    assets: list[dict[str, str]] = []
+    positions: dict[int, str] = {}
+    counter = 0
+    for item in picked:
+        image_id = "img_fig_stem_%d_%d" % (number, counter)
+        while any(str(row.get("id") or "") == image_id for row in images
+                  if isinstance(row, dict)):
+            counter += 1
+            image_id = "img_fig_stem_%d_%d" % (number, counter)
+        counter += 1
+        images.append({"id": image_id, "role": "stem", "uri": ""})
+        positions[int(item["position"])] = image_id
+        assets.append({
+            "id": image_id,
+            "data_url": "data:%s;base64,%s" % (
+                item["mime"], base64.b64encode(item["raw"]).decode("ascii")),
+        })
+
+    def replace(match: re.Match[str]) -> str:
+        position = int(match.group(1))
+        image_id = positions.get(position)
+        return "![](asset://%s)" % image_id if image_id else ""
+
+    document["stem"] = _IMAGE_PLACEHOLDER_RE.sub(replace, stem)
+    return assets
+
+
+def attach_option_images(document: dict[str, Any],
+                         refs_by_key: dict[str, list[str]],
+                         package: dict[str, bytes] | None) -> list[dict[str, str]]:
+    """把选项图挂进文档，并返回交给 ``save_draft`` 的 assets 清单。
+
+    - 每张图生成 ``role="option"`` + ``option_key`` 的 image 条目；
+    - 对应的 ``options[*].image_ids`` 追加该 id（契约最多 4 张）；
+    - ``uri`` 先留空，由 ``service.save_draft`` 落盘后统一改写；
+    - 结果包里找不到或不是位图的一律跳过，绝不造空图。
+    """
+    if not isinstance(document, dict) or not refs_by_key:
+        return []
+    package = package if isinstance(package, dict) else {}
+    number = document_no(document)
+    options = [option for option in document.get("options") or []
+               if isinstance(option, dict)]
+    by_key = {str(option.get("key") or "").strip().upper(): option
+              for option in options}
+    images = document.setdefault("images", [])
+    if not isinstance(images, list):
+        return []
+    assets: list[dict[str, str]] = []
+    for key, refs in refs_by_key.items():
+        option = by_key.get(key)
+        if option is None:
+            continue
+        existing = option.get("image_ids")
+        image_ids = list(existing) if isinstance(existing, list) else []
+        for position, ref in enumerate(refs):
+            if len(image_ids) >= 4:
+                break
+            raw = _image_bytes(package, ref)
+            mime = _mime_of(raw)
+            if not raw or not mime:
+                continue
+            image_id = "img_opt_%d_%s_%d" % (number or 0, key.lower(), position)
+            if any(str(item.get("id") or "") == image_id for item in images
+                   if isinstance(item, dict)):
+                continue
+            images.append({"id": image_id, "role": "option",
+                           "option_key": key, "uri": ""})
+            image_ids.append(image_id)
+            assets.append({
+                "id": image_id,
+                "data_url": "data:%s;base64,%s" % (
+                    mime, base64.b64encode(raw).decode("ascii")),
+            })
+        if image_ids:
+            option["image_ids"] = image_ids
+    return assets
+
+
+def attach_solution_images(document: dict[str, Any],
+                           package: dict[str, bytes] | None) -> list[dict[str, str]]:
+    """把解析正文里的 Markdown 图片挂成 ``role="solution"`` 的资源。
+
+    MinerU 的解析常带 ``![](images/<hash>.jpg)``，整卷链路原先直接把这串相对
+    路径写进 solution：前端不认识，只能原样显示地址。这里在结果包里取到字节
+    就登记 assets，并把引用换成临时 ``asset://<image_id>``，由
+    ``service.save_draft`` 落盘后统一改写成 ``/static/pending/<name>``。
+    取不到字节的引用原样留着，交给渲染层显示「配图未落盘」，绝不伪造空图。
+    """
+    if not isinstance(document, dict):
+        return []
+    solution = document.get("solution")
+    if not isinstance(solution, str) or not solution:
+        return []
+    package = package if isinstance(package, dict) else {}
+    images = document.setdefault("images", [])
+    if not isinstance(images, list):
+        return []
+    number = document_no(document) or 0
+    assets: list[dict[str, str]] = []
+    pattern = re.compile(_IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern, re.I)
+    counter = 0
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal counter
+        target = str(match.group(1) or match.group(2) or "").strip()
+        if not target or target.startswith(("/static/", "asset://", "data:")):
+            return match.group(0)
+        raw = _image_bytes(package, target)
+        mime = _mime_of(raw)
+        if not raw or not mime:
+            return match.group(0)
+        image_id = "img_sol_%d_%d" % (number, counter)
+        counter += 1
+        if not any(str(item.get("id") or "") == image_id for item in images
+                   if isinstance(item, dict)):
+            images.append({"id": image_id, "role": "solution", "uri": ""})
+            assets.append({
+                "id": image_id,
+                "data_url": "data:%s;base64,%s" % (
+                    mime, base64.b64encode(raw).decode("ascii")),
+            })
+        return "![](asset://%s)" % image_id
+
+    document["solution"] = pattern.sub(replace, solution)
+    return assets
+
+
+def document_no(document: dict[str, Any]) -> int | None:
+    """题目文档里的原卷题号；取不到返回 None。"""
+    source = document.get("source") if isinstance(document.get("source"), dict) else {}
+    match = re.search(r"\d{1,3}", str(source.get("question_no") or ""))
+    return int(match.group()) if match else None
 
 
 def region_anchors(batch_id: str) -> dict[int, str]:

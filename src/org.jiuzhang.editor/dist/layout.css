@@ -9,6 +9,8 @@
   color-scheme: light;
   --ink: #2a241d;
   --ink-soft: #6d6355;
+  /* 青黛：解析标签专用色（2026-12-12 用户拍板），与答案标签同一套字形。 */
+  --ink-dai: #45465E;
   --line: #d8ccb8;
   --line-strong: #b9ae9c;
   --paper: #f5f0e7;
@@ -600,48 +602,63 @@ body {
   text-align: center;
 }
 
-/* 首屏：左批次列表 | 右文件收集筐（军令 #27，黄金分割 1.618 : 1——左宽右窄）。
+/* 首屏：左批次列表 | 右文件收集筐（军令 #27）。
+   右栏按筐里的文件名收缩、最宽只到主区一半；收集筐再填满右栏。
    收集筐是这一屏唯一的收件处：拖入、粘贴、点选都先落筐，
    底部的【开始解析】才是唯一的建批次入口。 */
 .ed-batches-body {
-  position: relative;   /* 分隔条 absolute 在两栏缝隙正中 */
-  display: grid;
-  /* 默认黄金分割；拖动后由 ui_batch_split.js 写内联 px，两栏之和恒等于可用宽度。 */
-  grid-template-columns: 1.618fr 1fr;
+  position: relative;   /* 两栏之间的缝隙不再放分隔条，保留定位给其他浮层用 */
+  display: flex;
+  /* 左栏吃掉剩余宽度，右栏按内容收缩；两栏不再手动拖宽。
+     50% 的上限必须挂在右栏容器（.ed-basket-col）上，
+     挂在筐上会相对右栏自身解析，被 min-width 240px 顶成恒宽。 */
   gap: 16px;
   flex: 1 1 auto;
   min-height: 0;
 }
 
+/* 左栏：批次列表，吃掉右栏之外的全部宽度；min-width: 0 允许它随窗口收缩。 */
 .ed-batch-col {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1 1 0;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
 }
 
-/* 右栏：收集筐吃掉整块（竖排，不是左右并排）；引擎选择已搬去批次标题行。 */
+/* 右栏：宽度按收集筐里的文件名收缩（不再预占黄金分割的固定份额），
+   最窄 240px（原分栏拖动的最窄右栏）、最宽主区一半——这里的 50% 相对
+   整个 .ed-batches-body，所以右栏与筐最多只到主区一半；
+   筐再填满右栏（见 .ed-basket）。引擎选择已搬去批次标题行。 */
 .ed-basket-col {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
   gap: 8px;
-  min-width: 0;
+  flex: 0 0 auto;
+  width: max-content;
+  min-width: 240px;
+  max-width: 50%;
   min-height: 0;
 }
 
-/* 巨大圆角虚线框：文字居中，文件列表长在中间，【开始解析】钉在底边。 */
+/* 巨大圆角虚线框：文字居中，文件列表长在中间，【开始解析】钉在底边。
+   宽度直接填满右栏：收缩与「最宽主区一半」「最窄 240px」都由 .ed-basket-col 负责，
+   筐上不再自己算宽度（筐上再挂 50% 会相对右栏二次收窄，被 min-width 顶成死宽）。
+   文件名再长就单行裁掉尾巴，不换行、不滚动。 */
 .ed-basket {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
   gap: 10px;
-  /* 始终铺满右栏：右栏变宽变窄它都跟着走（分栏拖动改的是两栏的宽度）。 */
   width: 100%;
+  min-width: 0;
+  max-width: none;
+  margin-left: auto;   /* 右栏已按内容收缩，留作兜底，不影响筐宽 */
   flex: 1 1 auto;
   min-height: 240px;
   padding: 16px 14px;
@@ -662,55 +679,6 @@ body {
   border-color: var(--accent);
   background: var(--accent-soft);
   color: var(--ink);
-}
-
-/* 两栏分隔条：贯穿整个内容高度的一条竖线，默认只有 1px、几乎看不见；
-   命中区 14px 透明，悬停/聚焦/拖动时线变 3px 并转主色，提示「这里能拖」。
-   left 由脚本写的 --ed-split-mid（左栏宽 + 半条缝）定位，永远落在两栏正中。 */
-.ed-batch-split {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(var(--ed-split-mid, 61.8%) - 7px);
-  z-index: 4;
-  width: 14px;
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.ed-batch-split::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 1px;
-  margin-left: -0.5px;
-  background: var(--line-strong);
-  opacity: 0.55;
-  transition: width 120ms ease, margin-left 120ms ease,
-              background 120ms ease, opacity 120ms ease;
-}
-
-.ed-batch-split:hover::before,
-.ed-batch-split:focus-visible::before,
-body.ed-batch-splitting .ed-batch-split::before {
-  width: 3px;
-  margin-left: -1.5px;
-  background: var(--accent);
-  opacity: 1;
-}
-
-.ed-batch-split:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-/* 拖动期间整帧都换 col-resize，并禁掉文字选择，免得把卷名拖蓝。 */
-body.ed-batch-splitting,
-body.ed-batch-splitting * {
-  cursor: col-resize !important;
-  user-select: none !important;
 }
 
 /* 选文件用的隐藏 input：只由「点筐」触发，不占版面。 */
@@ -749,128 +717,144 @@ body.ed-batch-splitting * {
   min-height: 0;
   margin: 0;
   padding: 0 4px 0 0;
+  overflow-x: hidden;
   overflow-y: auto;
   list-style: none;
 }
 
+/* 一行文件：不套内层矩形框，只做虚线大框里的一行。
+   缩略图 / 文件名 / 删除钮排成一行，文件名过长时只裁名字这一截。 */
 .ed-basket-item {
   display: flex;
-  flex: none;
   align-items: center;
-  gap: 10px;
   width: 100%;
-  min-height: 56px;
-  padding: 6px 4px 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--bg, #fff);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 /* 图片给 44px 小缩略图：画在 canvas 上——插件沙箱的 CSP
    放行不了 blob:/data: 的 <img>，画布不受它管。 */
 .ed-basket-thumb {
-  display: block;
   flex: none;
   width: 44px;
   height: 44px;
+  margin: 0 10px 0 0;
   border-radius: 6px;
   background: var(--void, #fafafa);
 }
 
-/* 文档图标：一页纸的轮廓 + 右上角后缀标，后缀直接写在图标里。 */
-.ed-basket-icon {
-  position: relative;
-  display: flex;
-  flex: none;
-  align-items: flex-end;
-  justify-content: center;
-  width: 44px;
-  height: 44px;
-  padding-bottom: 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--card);
-  color: var(--ink-soft);
-  overflow: hidden;
-}
-
-.ed-basket-icon::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: 0;
-  border-width: 0 10px 10px 0;
-  border-style: solid;
-  border-color: transparent var(--bg, #fff) transparent transparent;
-}
-
-.ed-basket-icon-ext {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  line-height: 1;
-}
-
-/* 中间文件名：一行到底，超长自动省略，悬停看 title。 */
-.ed-basket-name {
-  flex: 1 1 auto;
+/* 文件名 + 后缀的裁切窗口：单行、放不下就裁掉尾巴（无省略号、无横向滚动）；
+   单击这一截进入就地改名（见 .ed-basket-editing / .ed-basket-rename）。 */
+.ed-basket-title {
+  display: inline-block;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
+  vertical-align: middle;
+  cursor: text;
+}
+
+/* 改名时窗口让位给输入框：不裁切、不吸固定宽，占住剩余空间。 */
+.ed-basket-title.ed-basket-editing {
+  flex: 1 1 auto;
+  overflow: visible;
+  white-space: normal;
+}
+
+.ed-basket-rename {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card, #fff);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+/* 文件名：单行，不换行；超出部分由外面的 .ed-basket-title 裁掉。 */
+.ed-basket-name {
+  display: inline;
   font-size: 12px;
   color: var(--ink);
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-/* 移除钮：触控面照 AGENTS §6 保 44px；视觉上只留一个红 ×。 */
+/* 后缀：粘在文件名末尾，跟名字一起被裁切窗口处理。 */
+.ed-basket-ext {
+  display: inline;
+  font-size: 12px;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+/* 删除钮：与批次列表同一只垃圾桶图标（.ed-batch-icon），视觉只占两个字符宽；
+   跟在裁切窗口之后同一行，自己不被裁、不压文件名，命中区用 ::after 撑大。 */
 .ed-basket-x {
-  display: flex;
+  position: relative;
   flex: none;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  width: 2em;
+  height: 2em;
+  /* 名字与图标之间正好隔两个字符。 */
+  margin-left: 2em;
   padding: 0;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   background: transparent;
-  color: var(--danger, #d33);
+  color: var(--ink-soft);
   font: inherit;
-  font-size: 18px;
+  font-size: 12px;
   line-height: 1;
+  vertical-align: middle;
   cursor: pointer;
+  opacity: 0.66;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.ed-basket-x::after {
+  content: "";
+  position: absolute;
+  /* 视觉 24×24，命中区撑到 44×44（AGENTS §6）；左右各 10px 仍落在两字符间隔里。 */
+  inset: -10px;
 }
 
 .ed-basket-x:hover {
   background: var(--danger-soft, #fdecec);
   color: var(--danger, #d33);
+  opacity: 1;
 }
 
 /* 文件级查重（v14）：同一份文件已经导入过、那一批还有未审题时，筐里那一行
-   不消失，改成黄线框 + 文字标记 + 【仍要导入】；状态不只靠颜色传达。 */
-.ed-basket-item[data-dup="1"] {
-  flex-wrap: wrap;
-  border-color: var(--warn, #d9a53a);
-  background: var(--warn-soft, #fff8e8);
-}
-
+   不消失，只加文字标记 + 【仍要导入】；不套内层框，状态不只靠颜色传达。 */
 .ed-basket-dup {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  margin-left: 10px;
   font-size: 11px;
   line-height: 1.4;
   color: var(--warn-ink, #7a5200);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .ed-basket-again {
-  display: flex;
+  display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
   min-height: 44px;
+  margin-left: 8px;
   padding: 0 12px;
   border: 1px solid var(--warn, #d9a53a);
   border-radius: 8px;
@@ -878,6 +862,7 @@ body.ed-batch-splitting * {
   color: var(--warn-ink, #7a5200);
   font: inherit;
   font-size: 12px;
+  vertical-align: middle;
   cursor: pointer;
 }
 

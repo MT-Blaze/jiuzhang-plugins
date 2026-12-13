@@ -21,7 +21,24 @@ logger = logging.getLogger(__name__)
 
 _ENGINES: dict[str, Any] = {}
 _FOOTER_SLASH = re.compile(r"第\s*(\d+)\s*页\s*[/／]\s*共\s*(\d+)\s*页")
-_DOTLESS = re.compile(r"^(\d{1,2})\s+(?=\S)")
+# 「17 已知…」与「10已知…」都算丢点题号；数字后的文/字母才算，避开「3.16」。
+_DOTLESS = re.compile(r"^(\d{1,2})\s*(?=[\u4e00-\u9fffA-Za-z(（])")
+
+
+def _head_numbers(rows: list[dict[str, Any]]) -> list[int]:
+    """行清单里的行首题号；只用于判断快档这一页有没有漏号。"""
+    numbers: list[int] = []
+    for row in rows:
+        matched = chain._PDF_HEAD.match(str(row.get("text") or ""))
+        if matched and not chain._PDF_INSTRUCTION.search(str(row.get("text") or "")):
+            numbers.append(int(matched.group(1)))
+    return numbers
+
+
+def _has_gap(numbers: list[int]) -> bool:
+    """同一页题号跳号（18 直接到 20）：中间那道多半被快档漏看了。"""
+    return any(current > previous + 1
+               for previous, current in zip(numbers, numbers[1:]))
 
 
 def _engine(tier: str = "small") -> Any:
@@ -220,14 +237,18 @@ def detect(name: str, data: bytes,
     """
     import cv2
     import numpy as np
-    label = "ocr" if tier == "small" else "ocr_medium"
-    say_name = "RapidOCR" if tier == "small" else "RapidOCR·准"
+    # tier=auto：自动档先跑快档，哪一页题号跳号就只把那一页交准档复检；
+    # 显式选「RapidOCR·快」仍只跑快档，不偷换老师选中的档位。
+    auto_tier = tier == "auto"
+    base_tier = "small" if auto_tier else tier
+    label = "ocr" if base_tier == "small" else "ocr_medium"
+    say_name = "RapidOCR" if base_tier == "small" else "RapidOCR·准"
     empty = {"ok": False, "engine": label, "pages": {}, "columns": {},
              "lines_by_page": {}, "status": []}
     if pdf_render._pdfium is None:
         return dict(empty, detail="内置 PDF 渲染器（pypdfium2）没有装上，OCR 切题未执行")
     try:
-        engine = _engine(tier)
+        engine = _engine(base_tier)
     except Exception as error:  # noqa: BLE001 - 引擎缺装只该降级，不该拖垮整批
         return dict(empty, detail=f"{say_name} 没装上或起不来（{error}）")
     wanted: list[int] = []
@@ -246,6 +267,8 @@ def detect(name: str, data: bytes,
     status: list[dict[str, str]] = [
         {"text": str(text), "level": "warn"}
         for text in warnings if str(text).strip()]
+    previous_max = 0
+    answer_mode = False
     for entry in page_images or []:
         try:
             page_no = int(entry.get("page") or 0)
@@ -261,6 +284,31 @@ def detect(name: str, data: bytes,
             continue
         height, width = arr.shape[:2]
         result = _orient(engine, arr, page_no == 1)
+        heads = _head_numbers(result["rows"])
+        first_head = heads[0] if heads else 0
+        # 答案/解析区从 1 重新编号：题号回跳不是漏号，别为它反复起准档。
+        if (not answer_mode and previous_max >= 8 and 0 < first_head <= 3):
+            answer_mode = True
+        needs_medium = (
+            auto_tier and not answer_mode
+            and ((heads and _has_gap(heads))
+                 or (not heads and bool(result["rows"])))
+        )
+        if needs_medium:
+            try:
+                alt = _orient(_engine("medium"), arr, page_no == 1)
+                alt_heads = _head_numbers(alt["rows"])
+                if alt["score"] >= result["score"] and (
+                        not alt_heads or not _has_gap(alt_heads)):
+                    result = alt
+                    heads = alt_heads
+                    status.append({"text": "第 %d 页快档题号缺号，已用准档复检" % page_no,
+                                   "level": "info"})
+            except Exception as error:  # noqa: BLE001 - 准档没装/起不来只影响这一页
+                status.append({"text": "第 %d 页题号缺号，准档复检没起来（%s），保留快档结果"
+                               % (page_no, error), "level": "warn"})
+        if heads:
+            previous_max = max(previous_max, max(heads))
         rot = result["rot"]
         regions = result["regions"]
         if rot:
@@ -272,7 +320,12 @@ def detect(name: str, data: bytes,
                 region["x"], region["y"] = round(x0, 1), round(y0, 1)
                 region["w"], region["h"] = round(x1 - x0, 1), round(y1 - y0, 1)
         columns[page_no] = result["columns"]
-        lines_by_page[page_no] = _down_lines(result["rows"], rot, width, height)
+        # 跨页判定也要看行级题号：OCR 一行常把上一题尾巴和下一题题号并在一起，
+        # 先拆开再交给 cross，别让「未见题号」的假象把续页判丢。
+        lines_by_page[page_no] = [
+            line for line in chain._split_mixed_lines(
+                _down_lines(result["rows"], rot, width, height))
+            if not chain._is_furniture_line(line, float(height))]
         if regions:
             pages[page_no] = regions
         status.append({"text": "第 %d 页 OCR %d 行%s，切 %d 块"

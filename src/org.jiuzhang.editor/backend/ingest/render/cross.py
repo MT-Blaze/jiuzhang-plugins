@@ -16,12 +16,14 @@ c) 下一页从顶部到下一个题号行（或下一节标题）之前的行�
 
 from __future__ import annotations
 
+import re
 import struct
 import zlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from .regions import _PDF_FOOTER, _PDF_HEAD, _PDF_SECTION
+from .regions import (_INSTRUCTION_FRAGMENT, _PDF_FOOTER, _PDF_HEAD,
+                      _PDF_INSTRUCTION, _PDF_SECTION)
 
 SEAM_MIN_PX = 8
 SEAM_MAX_PX = 12
@@ -30,6 +32,15 @@ DEFAULT_SEAM_PX = 10
 _CUT_PAD_PX = 4
 # 「下沿到页脚」的容差：12pt。题块墨迹裁边与页脚之间常留一道窄缝。
 _REACH_TOL_PT = 12.0
+# 没有行清单（YOLO/云端）时只看题块几何与标签：下沿到页高 88% 以上、
+# 下一页首块在页顶 35% 以内才进入候选；证据分够才合并。
+_REACH_RATIO = 0.88
+_TOP_STRIP_RATIO = 0.35
+_OPTION_HEAD = re.compile(r"^[A-H]\s*[.．、]\s*\S")
+# 2-up/双栏卷的选项常写成「（A）」或「A．」，与单栏「A.」口径分开认。
+_COLUMN_OPTION = re.compile(r"^[（(]?\s*[A-H]\s*[）).．、]\s*\S")
+_SUB_HEAD = re.compile(r"^[（(]\s*[1-9]\s*[）)]|^[①-⑩]")
+_CONTINUE_TAIL = re.compile(r"[，,、；;：:（(＝=＋+×÷/]$|[求则若且得为]$")
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
@@ -64,6 +75,9 @@ class Continuation:
     bottom: int
     stop_kind: str
     lines: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    # 没有行清单时用题块横向范围裁续段；有行清单时按续段行求左右沿。
+    left: float | None = None
+    right: float | None = None
 
 
 @dataclass(frozen=True)
@@ -147,20 +161,166 @@ def _last_region(regions: tuple[dict[str, Any], ...] | list[dict[str, Any]]
     return max(usable, key=lambda region: float(region["y"]) + float(region["h"]))
 
 
-def select_continuation(page: PageView, next_page: PageView) -> Continuation | None:
-    """按三条机械判据判定续页归属；判不出就交 ``None``，绝不按「看着像」拼。
+def _usable_regions(regions: tuple[dict[str, Any], ...] | list[dict[str, Any]]
+                    ) -> list[dict[str, Any]]:
+    usable: list[dict[str, Any]] = []
+    for region in regions or ():
+        x = _number(region.get("x"))
+        y = _number(region.get("y"))
+        w = _number(region.get("w"))
+        h = _number(region.get("h"))
+        no = _number(region.get("no"))
+        if None in (x, y, w, h, no) or w <= 0 or h <= 0:
+            continue
+        usable.append(region)
+    return usable
 
-    下一页的截止点取「下一个题号行」与「下一节标题」中更靠上的一条：
-    选项后面紧跟「二、多项选择题」时，下一节标题也是硬边界，不许吃进来。
+
+def _first_region(regions: tuple[dict[str, Any], ...] | list[dict[str, Any]]
+                  ) -> dict[str, Any] | None:
+    usable = _usable_regions(regions)
+    if not usable:
+        return None
+    return min(usable, key=lambda region: float(region["y"]))
+
+
+def _boundary_text(text: str) -> bool:
+    """题号、大题标题、卷头说明都是续段截止线。"""
+    clean = str(text or "").strip()
+    return bool(_PDF_HEAD.match(clean) or _PDF_SECTION.match(clean)
+                or _PDF_INSTRUCTION.search(clean)
+                or _INSTRUCTION_FRAGMENT.search(clean))
+
+
+def _boundary_line(line: dict[str, Any]) -> bool:
+    return bool(line.get("section")) or _boundary_text(str(line.get("text") or ""))
+
+
+@dataclass(frozen=True)
+class ColumnContinuation:
+    """2-up/双栏页里，左栏末题续到右栏顶部的那一段。"""
+
+    question_no: int
+    region: dict[str, Any]
+    top: int
+    bottom: int
+    lines: tuple[dict[str, Any], ...] = field(default_factory=tuple)
+    left: float | None = None
+    right: float | None = None
+
+
+def column_continuation(view: PageView) -> ColumnContinuation | None:
+    """左栏末题在右栏顶部还有续段（2-up 拼版 / 双栏卷）。
+
+    右栏首题题号行之前的行在阅读顺序上属于左栏末题；但只有出现选项或小问
+    起头时才认（这是「上一题被栏缝截断」的硬证据），右栏页眉/说明一律不并。
     """
-    if page.document != next_page.document:
+    if view.width <= 0 or len(view.regions or ()) < 2:
         return None
-    if next_page.page_no != page.page_no + 1:
+    usable = _usable_regions(view.regions)
+    half = view.width / 2.0
+    left = [region for region in usable
+            if float(region["x"]) + float(region["w"]) / 2.0 <= half]
+    right = [region for region in usable
+             if float(region["x"]) + float(region["w"]) / 2.0 > half]
+    if not left or not right:
         return None
+    last = _last_region(left)
+    first_right = _first_region(right)
+    if last is None or first_right is None:
+        return None
+    head_top = float(first_right["y"])
+    if head_top <= 0:
+        return None
+    lines = [line for line in _content_lines(view.lines)
+             if float(line["left"]) >= half and float(line["bottom"]) <= head_top]
+    if not lines:
+        return None
+    if any(_boundary_line(line) for line in lines):
+        return None
+    if not any(_COLUMN_OPTION.match(str(line.get("text") or "").strip())
+               or _SUB_HEAD.match(str(line.get("text") or "").strip())
+               for line in lines):
+        return None
+    ordered = tuple(sorted(lines, key=lambda line: float(line["top"])))
+    return ColumnContinuation(
+        question_no=int(last["no"]), region=last,
+        top=max(0, int(min(float(line["top"]) for line in ordered)) - _CUT_PAD_PX),
+        bottom=int(head_top),
+        lines=ordered,
+        left=min(float(line["left"]) for line in ordered),
+        right=max(float(line["right"]) for line in ordered))
+
+
+def _first_text(region: dict[str, Any]) -> str:
+    return str(region.get("label") or region.get("text") or "").strip()
+
+
+def _evidence(page: PageView, last: dict[str, Any], first_text: str,
+              first_top: float, reaches: bool) -> tuple[int, list[str]]:
+    """续页证据分：真实续页通常同时有「页尾到沿 + 页首非题号 + 选项/小问」。
+
+    分数只用于「证据够不够」，不替代几何硬条件；下一题题号/大题标题直接
+    判负，绝不会因为分数高把新题并进上一题。
+    """
+    score = 0
+    reasons: list[str] = []
+    if reaches:
+        score += 2
+        reasons.append("页尾到沿")
+    if _OPTION_HEAD.match(first_text):
+        score += 2
+        reasons.append("选项续行")
+    elif _SUB_HEAD.match(first_text):
+        score += 2
+        reasons.append("小问续行")
+    elif not _boundary_text(first_text):
+        score += 1
+        reasons.append("页首非题号")
+    tail = str(last.get("text") or last.get("label") or "").rstrip()
+    if tail and _CONTINUE_TAIL.search(tail):
+        score += 1
+        reasons.append("末句未收")
+    if first_top <= page.height * 0.12:
+        score += 1
+        reasons.append("内容贴近页顶")
+    if _boundary_text(first_text):
+        score -= 3
+        reasons.append("下一页是新题/标题")
+    if not first_text:
+        score -= 1
+        reasons.append("首块无文字")
+    if first_top > page.height * 0.25:
+        score -= 1
+        reasons.append("页首大片空白")
+    return score, reasons
+
+
+def continuation_evidence(page: PageView, next_page: PageView) -> dict[str, Any]:
+    """给调用方看的证据摘要：够合并没有、为什么；没有下一页/末题就空。"""
     last = _last_region(page.regions)
     if last is None:
-        return None
+        return {"score": 0, "reasons": [], "suspected": False}
+    following = _content_lines(next_page.lines)
+    if following:
+        first = min(following, key=lambda line: float(line["top"]))
+        first_text = str(first.get("text") or "")
+        first_top = float(first["top"])
+    else:
+        first = _first_region(next_page.regions)
+        if first is None:
+            return {"score": 0, "reasons": [], "suspected": False}
+        first_text = _first_text(first)
+        first_top = float(first["y"])
+    bottom = float(last["y"]) + float(last["h"])
+    reaches = bottom >= page.height * _REACH_RATIO
+    score, reasons = _evidence(page, last, first_text, first_top, reaches)
+    return {"score": score, "reasons": reasons,
+            "suspected": score >= 2 and not _boundary_text(first_text)}
 
+
+def _line_continuation(page: PageView, next_page: PageView,
+                       last: dict[str, Any]) -> Continuation | None:
     page_lines = _content_lines(page.lines)
     footer_top = _footer_top(list(page.lines or ()))
     limit = footer_top if footer_top is not None else float(page.height)
@@ -172,7 +332,9 @@ def select_continuation(page: PageView, next_page: PageView) -> Continuation | N
         below = [line for line in page_lines if float(line["top"]) >= bottom]
         if below:
             return None
-        if page_lines:
+        # 末题框底已按图象墨迹延伸（题下函数图象）时，文字行早在上方结束，
+        # 不能用文字底判断「框内还有空白」；框底越过页高 88% 即认作到沿。
+        if page_lines and bottom < page.height * _REACH_RATIO:
             ink_bottom = max(float(line["bottom"]) for line in page_lines)
             if bottom - ink_bottom > reach_tol:
                 return None  # 框内尾部还有一大段空白，不算写到尽头
@@ -186,19 +348,32 @@ def select_continuation(page: PageView, next_page: PageView) -> Continuation | N
     if not following:
         return None
     first = min(following, key=lambda line: float(line["top"]))
-    if _PDF_HEAD.match(str(first["text"])):  # (b) 下一页开门就是新题
+    if _boundary_line(first):  # (b) 下一页开门就是新题/新标题
+        return None
+    score, _reasons = _evidence(page, last, str(first.get("text") or ""),
+                                float(first["top"]), True)
+    if score < 2:  # 证据只有「页首不是题号」这一类时，宁可不拼
         return None
 
     stop_kind = "page_bottom"
     cutoff = float(next_page.height)
     for line in sorted(following, key=lambda item: float(item["top"])):
-        text = str(line["text"])
-        if _PDF_HEAD.match(text):
-            stop_kind, cutoff = "next_head", float(line["top"])
+        if _boundary_line(line):
+            stop_kind = ("next_section" if line.get("section")
+                         or _PDF_SECTION.match(str(line.get("text") or ""))
+                         else "next_head")
+            cutoff = float(line["top"])
             break
-        if _PDF_SECTION.match(text):
-            stop_kind, cutoff = "next_section", float(line["top"])
-            break
+
+    # 下一题公式的字形碎片可能比题号行更早出现在内容流里（B-001 第 21→22 题
+    # 实测：Q22 的分式碎片被当成 Q21 续段）。题块本身是从题号行起的，拿下一
+    # 页首块的上沿再收一次，碎片不会越过新题的上沿混进上一题。
+    if stop_kind == "next_head":
+        first_region = _first_region(next_page.regions)
+        if first_region is not None:
+            region_top = float(first_region["y"])
+            if 0.0 <= region_top <= cutoff:
+                cutoff = region_top
 
     body = [line for line in following if float(line["bottom"]) <= cutoff]
     if not body:  # (c) 截止线以上没有续段
@@ -208,9 +383,69 @@ def select_continuation(page: PageView, next_page: PageView) -> Continuation | N
     bottom = min(cutoff - _CUT_PAD_PX, last_body)
     if bottom - top < 8.0:
         return None
-    return Continuation(question_no=int(last["no"]), top=int(round(top)),
-                        bottom=int(round(bottom)), stop_kind=stop_kind,
-                        lines=tuple(body))
+    return Continuation(
+        question_no=int(last["no"]), top=int(round(top)),
+        bottom=int(round(bottom)), stop_kind=stop_kind, lines=tuple(body),
+        left=min(float(line.get("left") or 0) for line in body),
+        right=max(float(line.get("right") or 0) for line in body))
+
+
+def _region_continuation(page: PageView, next_page: PageView,
+                         last: dict[str, Any]) -> Continuation | None:
+    """没有行清单（YOLO/云端）时只看题块几何与标签，证据分够才拼。"""
+    bottom = float(last["y"]) + float(last["h"])
+    if bottom < page.height * _REACH_RATIO:
+        return None
+    first = _first_region(next_page.regions)
+    if first is None:
+        return None
+    first_top = float(first["y"])
+    if first_top > next_page.height * _TOP_STRIP_RATIO:
+        return None
+    first_text = _first_text(first)
+    if _boundary_text(first_text):
+        return None
+    score, _reasons = _evidence(page, last, first_text, first_top, True)
+    if score < 3:  # 无行清单时证据门槛更高：标签空/只有几何不够
+        return None
+    cutoff = float(next_page.height)
+    stop_kind = "page_bottom"
+    for region in sorted(_usable_regions(next_page.regions),
+                         key=lambda item: float(item["y"])):
+        if float(region["y"]) <= first_top:
+            continue
+        if _boundary_text(_first_text(region)):
+            cutoff = float(region["y"])
+            stop_kind = "next_head"
+            break
+    top = max(0.0, first_top - _CUT_PAD_PX)
+    bottom = min(cutoff - _CUT_PAD_PX, float(next_page.height))
+    if bottom - top < 8.0:
+        return None
+    left = float(first["x"])
+    return Continuation(
+        question_no=int(last["no"]), top=int(round(top)),
+        bottom=int(round(bottom)), stop_kind=stop_kind,
+        left=left, right=left + float(first["w"]))
+
+
+def select_continuation(page: PageView, next_page: PageView) -> Continuation | None:
+    """按几何 + 证据判定续页归属；判不出就交 ``None``，绝不按「看着像」拼。
+
+    有行清单时走行级判定（能精确停在下一题号/下一节标题前）；没有行清单
+    时退回题块几何与标签证据，证据分不够就保留两段，不把下一页内容塞进
+    上一题，也不把上一页尾巴塞进下一题。
+    """
+    if page.document != next_page.document:
+        return None
+    if next_page.page_no != page.page_no + 1:
+        return None
+    last = _last_region(page.regions)
+    if last is None:
+        return None
+    if page.lines:
+        return _line_continuation(page, next_page, last)
+    return _region_continuation(page, next_page, last)
 
 
 def stitch_cross_page(top: Segment, bottom: Segment,

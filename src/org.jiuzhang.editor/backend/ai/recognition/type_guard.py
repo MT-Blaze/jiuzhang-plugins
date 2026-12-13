@@ -90,8 +90,10 @@ def _choice_letters(answer: Any) -> list[str]:
 
 
 def _options(options: Any) -> list[dict[str, Any]]:
+    """有效选项：有正文，或有图片（纯图选项的 content 允许为空）。"""
     return [item for item in (options or []) if isinstance(item, dict)
-            and str(item.get("content") or "").strip()]
+            and (str(item.get("content") or "").strip()
+                 or item.get("image_ids"))]
 
 
 def title_says_multi(stem: Any) -> bool:
@@ -142,6 +144,6 @@ def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str 
     letters = _choice_letters(answer)
     if kind == "single_choice" and len(letters) > 1:
         return None, "单选题答案含多个选项字母，更像多选"
-    if kind == "multiple_choice" and len(letters) == 1:
-        return None, "多选题答案只有一个选项字母，更像单选"
+    if kind == "multiple_choice" and letters and not 2 <= len(letters) <= 8:
+        return None, "多选题答案必须是 2–8 个选项字母"
     return kind, ""

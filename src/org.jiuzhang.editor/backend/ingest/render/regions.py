@@ -25,20 +25,53 @@ from .furniture import (_PDF_BARE_PAGE,
 # 结尾必须允许「点后没有任何字」的行尾匹配：真卷里有整行只有「4.」的题头（题干是
 # 公式图，文字层就剩这一截）。长春外国语 2025-11 月考 p1 实测，收窄成「点后必须有字」
 # 会把这页读成 1,2,3，第 4 题整个消失——别为了躲分数碎片去收窄它。
-_PDF_HEAD = re.compile(r"^\s*(\d{1,2})\s*[.．、]\s*(?:\S|$)")
+# 题号后不能紧跟数字：选择题选项里的「3.16×10140s」「10.5」不是题号，
+# 否则会在链中间插一个假号，最长连续链被截断（B-009 第 5/6/10/11 题丢失）。
+_PDF_HEAD = re.compile(r"^\s*(\d{1,2})\s*[.．、]\s*(?!\d)(?:\S|$)")
 # 文本层常把题号并进上一句或大节标题：「…要求的. 1．」「…答题卡… 12．」。
 # 只认句末标点后的 1-2 位数字，且数字后不能紧跟数字——「1.5」不是题号。
 _PDF_EMBEDDED_HEAD = re.compile(
     r"[。．.；;：:]\s*(\d{1,2})\s*[.．、]\s*(?:(?!\d)\S|$)")
 # 卷首说明与页眉页脚：这些行也常带「1. 2. 3.」，但都不是题。
 _PDF_INSTRUCTION = re.compile(
-    r"答题卡|答卷前|考试结束|考生|考场|座位号|注意事项|绝密|启用前|"
-    r"姓名|班级|考号|准考证|密封线|本试卷共")
-_PDF_SECTION = re.compile(r"^\s*[一二三四五六七八九十]+\s*[、.．]")
+    r"答题卡|答题前|答卷前|考试结束|考生|考场|座位号|注意事项|绝密|启用前|"
+    r"回答选择题时|姓名|班级|考号|准考证|密封线|本试卷共")
+# 大题说明常被 PDFium 并进第一道题的 block：「二、多项选择题：本大题共 4 小题…
+# 9. …」。标题词必须排在「选择题」前面（「单项选择题」不能被短词截断）；
+# 标题后允许跟冒号说明或括号说明，但必须是整行标题起头，不能把普通正文当标题。
+_SECTION_TYPES = (r"(?:单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|"
+                  r"填空题|解答题|证明题|计算题|应用题)")
+_PDF_SECTION = re.compile(
+    r"^\s*(?:[一二三四五六七八九十]{1,2}\s*[、.．]\s*" + _SECTION_TYPES +
+    r"(?:\s*[：:][^\n]*|\s*[（(][^）)]*[）)][^\n]*|\s*$)"
+    r"|第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ一二三四五六七八九十\d]+\s*卷"
+    r"(?:\s*[（(][^）)]*[）)])?\s*$)")
+# 跨页后的说明碎片：上一页只留下「…要求，全部选对的得 6 分…」这类半截说明，
+# 没有「二、多项选择题」标题起头。只在这里认，不拿去过滤正文。
+_INSTRUCTION_FRAGMENT = re.compile(
+    r"全部选对|部分选对|有选错|选错得|得\s*\d+\s*分|每小题\s*\d+\s*分|"
+    r"本大题共|本题共")
 # 「第 N 页」式页脚：括号、斜杠、逗号、空白四种连接都认。真实素材里
 # 「第 1页，共 4 页」（全角逗号、无括号）常见，只认括号/斜杠会整条漏掉。
 _PDF_FOOTER = re.compile(
     r"第\s*\d+\s*页\s*(?:[（(]\s*共\s*\d+\s*页\s*[）)]?|[/／,，、]?\s*共\s*\d+\s*页)")
+# 卷商水印/站点角标：常以独立短行压在页脚或正文上，既不是题干也不是页脚。
+# 不能只按「页边带」剔，竖排水印会横穿正文（B-006 第 22 题解析页实测）。
+_PDF_WATERMARK = re.compile(
+    r"蜜蜂试卷|学科网|黑龙江考试资讯?|考试资讯|龙考网|启考网|试卷网|真题网|"
+    r"试题网|题库|版权所有")
+_BARE_WATERMARK = re.compile(r"^\s*资讯\s*$")
+# 文本层偶尔把题号与点拆成两行：「17」独占一行，下一行才以「. 已知…」开头。
+# 只在这种「窄纯数字 + 紧邻点起行」组合上合并，避免把分式分子当成题号。
+_SPLIT_HEAD_NUMBER = re.compile(r"^\s*(\d{1,2})\s*$")
+_SPLIT_HEAD_TAIL = re.compile(r"^\s*[.．、]\s*\S")
+# 同一 block 里被并进来的题号：只认句末/分号/冒号/顿号后的 1-2 位数字，
+# 且数字后不能紧跟数字。用它把「上一题尾巴 + 下一题题号」拆成行级片段。
+_EMBEDDED_HEAD_ALL = re.compile(
+    r"(?<=[。．.；;：:])\s*(\d{1,2})\s*[.．、]\s*(?!\d)(?=\S|$)")
+# 大题标题/说明作为硬边界时，不拿「一、」这种普通行首去误伤正文。
+_SECTION_START = re.compile(
+    r"[一二三四五六七八九十]{1,2}\s*[、.．]|第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ一二三四五六七八九十\d]+\s*卷")
 _REGION_TEXT_LIMIT = 2000
 _REGION_LABEL_LIMIT = 48
 # 题块上下各留一点呼吸位；相邻题之间至少留 5pt（约 14 像素 @200dpi），
@@ -53,6 +86,12 @@ _HEAD_BLOCK_PAGE_RATIO = 0.1
 # 分栏切块时沿用分栏前的题头上沿口径，水印判据只在整页单栏路生效。
 _IN_COLUMN = contextvars.ContextVar("jzo_region_in_column", default=False)
 _REGION_GAP_PT = 5.0
+# 题号行必须贴正文左沿：分式「1/9. 已知…」的分母会以「9.」落成一行，
+# 左沿比正文缩进一大截（B-003 第 3 页实测差 170pt），不能当第 9 题。
+_HEAD_LEFT_TOL_PT = 48.0
+# 页底 3% 内的行一律当页脚/角标：竖排水印、裸页码既滤不干净，也不能
+# 拿来当末题的下沿（否则框底拖到页脚）。
+_BOTTOM_BAND_RATIO = 0.03
 _INK_PAD_PX = 6
 # 页面图背景是白的；行内只要有明显偏暗的像素就算「有墨」，用于裁掉题块尾部空白。
 _INK_TABLE = bytes(0 if value >= 245 else 1 for value in range(256))
@@ -103,7 +142,7 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
         total = int(textpage.count_chars())
         lines: list[dict[str, Any]] = []
         chars: list[str] = []
-        marks: list[tuple[int, int, float, float]] = []
+        marks: list[tuple[int, int, float, float, float, float]] = []
         missing_boxes: list[tuple[float, float, float, float]] = []
         bounds = [math.inf, math.inf, -math.inf, -math.inf]
         missing = 0
@@ -139,7 +178,14 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
                     lead = width - len(joined.lstrip())
                     line["char_boxes"] = [
                         (offsets[i] - lead, offsets[i] + n - lead, l, r)
-                        for i, n, l, r in marks
+                        for i, n, l, r, _t, _b in marks
+                        if lead <= offsets[i] and offsets[i] + n <= lead + len(text)]
+                    # 行内每个字的纵向包围盒：同一 block 可能并进上一题尾巴、
+                    # 大题标题和本题题号，切区域顶时要按题号自己的行取 top。
+                    line["char_spans"] = [
+                        (offsets[i] - lead, offsets[i] + n - lead,
+                         l, r, t, b)
+                        for i, n, l, r, t, b in marks
                         if lead <= offsets[i] and offsets[i] + n <= lead + len(text)]
                     line["missing_boxes"] = list(missing_boxes)
                 lines.append(line)
@@ -149,6 +195,7 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
                 lines.append({"text": "", "left": bounds[0], "bottom": bounds[1],
                               "right": bounds[2], "top": bounds[3],
                               "missing": missing, "char_boxes": [],
+                              "char_spans": [],
                               "missing_boxes": list(missing_boxes)})
             chars = []
             marks = []
@@ -190,7 +237,7 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
             if chars and jumped(bottom, top) and starts_page_number(index):
                 flush()
             if want_boxes:
-                marks.append((len(chars), len(char), left, right))
+                marks.append((len(chars), len(char), left, right, top, bottom))
             chars.append(char)
             bounds[0] = min(bounds[0], left)
             bounds[1] = min(bounds[1], bottom)
@@ -201,6 +248,196 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
         return lines
     finally:
         textpage.close()
+
+
+def _head_spans(text: str) -> list[tuple[int, int, int, int, int]]:
+    """一行里所有题号 token：``(段起, 段止, 数字起, 数字止, 题号)``。
+
+    行首题号只认一次；行内题号必须跟在句末标点后，避免把「3.16」或
+    「共 20 分」里的数字当题号。
+    """
+    spans: list[tuple[int, int, int, int, int]] = []
+    matched = _PDF_HEAD.match(text)
+    if matched and not _PDF_INSTRUCTION.search(text):
+        spans.append((matched.start(0), matched.end(0),
+                      matched.start(1), matched.end(1), int(matched.group(1))))
+    for matched in _EMBEDDED_HEAD_ALL.finditer(text):
+        start, end = matched.start(1), matched.end(0)
+        if any(start < old_end and end > old_start
+               for old_start, old_end, *_ in spans):
+            continue
+        spans.append((start, end, matched.start(1), matched.end(1),
+                      int(matched.group(1))))
+    spans.sort()
+    return spans
+
+
+def _section_spans(text: str, head_starts: list[int]) -> list[tuple[int, int]]:
+    """行内大题标题片段；止于下一题号，不再把题号并进标题。"""
+    spans: list[tuple[int, int]] = []
+    for matched in _SECTION_START.finditer(text):
+        start = matched.start()
+        if start and not re.match(r"[\s。．.；;：:、，,]", text[start - 1]):
+            continue
+        if not _PDF_SECTION.match(text[start:]):
+            continue
+        end = next((head for head in head_starts if head > start), len(text))
+        if end <= start:
+            continue
+        spans.append((start, end))
+    return spans
+
+
+def _piece(line: dict[str, Any], text: str, start: int, end: int, kind: str,
+           token: tuple[int, int] | None = None) -> dict[str, Any] | None:
+    """从合并行里切一个纵向片段；有字级纵坐标就按字取沿，没有就按比例估。"""
+    body = text[start:end].strip()
+    if not body:
+        return None
+    chars = [span for span in line.get("char_spans") or ()
+             if span[0] < end and span[1] > start]
+    top_edge = float(line["top"])
+    bottom_edge = float(line["bottom"])
+    if chars:
+        top = max(span[4] for span in chars)
+        bottom = min(span[5] for span in chars)
+        left = min(span[2] for span in chars)
+        right = max(span[3] for span in chars)
+        if kind == "head" and token is not None:
+            token_chars = [span for span in chars
+                           if span[0] < token[1] and span[1] > token[0]]
+            if token_chars:
+                top = max(span[4] for span in token_chars)
+    else:
+        ratio = (token[0] if kind == "head" and token else start) / max(1, len(text))
+        top = bottom_edge + (top_edge - bottom_edge) * (1.0 - ratio)
+        bottom = top - max(1.0, (top_edge - bottom_edge) / 3.0)
+        left, right = float(line["left"]), float(line["right"])
+    piece = dict(line)
+    piece.update({"text": body, "left": left, "right": right,
+                  "top": top, "bottom": bottom, "split": True})
+    # 片段文本已经变了，行内字区间不再对得上，留给纯文本消费方会错位。
+    piece.pop("char_boxes", None)
+    piece.pop("char_spans", None)
+    if kind == "section":
+        piece["section"] = True
+    return piece
+
+
+def _join_split_heads(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把被文本层拆成「17」+「. 已知…」的题号接回同一行。
+
+    公式排版会把题号数字与点拆到上下两行；不接回去，题号链在 16→18 处断开，
+    ``_longest_number_run`` 只留前半段，后面的 18/19 便整块并进 16 题
+    （B-003 第 3 页 15–19 实测）。只认窄纯数字行紧邻点起行，分式分子不碰。
+    """
+    out: list[dict[str, Any]] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        text = str(line.get("text") or "")
+        matched = _SPLIT_HEAD_NUMBER.match(text)
+        if matched and index + 1 < len(lines):
+            following = lines[index + 1]
+            next_text = str(following.get("text") or "")
+            narrow = (float(line["right"]) - float(line["left"]) <= 18.0)
+            same_line = (0.0 <= float(following["top"]) - float(line["top"]) <= 24.0
+                         or 0.0 <= float(line["top"]) - float(following["top"]) <= 6.0)
+            if (_SPLIT_HEAD_TAIL.match(next_text) and narrow and same_line
+                    and abs(float(line["left"]) - float(following["left"])) <= 30.0):
+                merged = dict(line)
+                merged["text"] = (matched.group(1) + ". "
+                                  + next_text.lstrip(".．、 \t"))
+                merged["left"] = min(float(line["left"]), float(following["left"]))
+                merged["right"] = max(float(line["right"]), float(following["right"]))
+                merged["top"] = max(float(line["top"]), float(following["top"]))
+                merged["bottom"] = min(float(line["bottom"]),
+                                       float(following["bottom"]))
+                merged.pop("char_boxes", None)
+                merged.pop("char_spans", None)
+                out.append(merged)
+                index += 2
+                continue
+        out.append(line)
+        index += 1
+    return out
+
+
+def _split_mixed_lines(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """把「上一题尾巴 + 大题标题 + 下一题题号」同 block 拆成行级片段。
+
+    只在题号/标题 token 处切，不按字数猜；切完每段保留自己的 top/bottom，
+    区域顶就能落在题号自己的那一行，而不是整个 block 的顶。
+    """
+    out: list[dict[str, Any]] = []
+    for line in _join_split_heads(lines):
+        text = str(line.get("text") or "")
+        heads = _head_spans(text)
+        sections = _section_spans(text, [head[0] for head in heads])
+        events = [("section", start, end, None) for start, end in sections]
+        events += [("head", start, end, (token_start, token_end))
+                   for start, end, token_start, token_end, _no in heads]
+        events.sort(key=lambda event: event[1])
+        if not events:
+            piece = dict(line)
+            if _PDF_SECTION.match(text):
+                piece["section"] = True
+            out.append(piece)
+            continue
+        if (len(events) == 1 and events[0][0] == "head"
+                and events[0][1] <= len(text) - len(text.lstrip())):
+            piece = dict(line)
+            if _PDF_SECTION.match(text):
+                piece["section"] = True
+            out.append(piece)
+            continue
+        cursor = 0
+        for index, (kind, start, _end, token) in enumerate(events):
+            if start < cursor:
+                continue
+            segment_end = (events[index + 1][1]
+                           if index + 1 < len(events) else len(text))
+            if start > cursor:
+                prefix = text[cursor:start]
+                boundary = bool(_INSTRUCTION_FRAGMENT.search(prefix)
+                                or _PDF_INSTRUCTION.search(prefix))
+                piece = _piece(line, text, cursor, start,
+                               "section" if boundary else "tail")
+                if piece is not None:
+                    out.append(piece)
+            piece = _piece(line, text, start, segment_end, kind, token)
+            if piece is not None:
+                out.append(piece)
+            cursor = segment_end
+        if cursor < len(text):
+            piece = _piece(line, text, cursor, len(text), "tail")
+            if piece is not None:
+                out.append(piece)
+    return out
+
+
+def _in_margin(line: dict[str, Any], page_height: float) -> bool:
+    return (float(line["top"]) > page_height * 0.9
+            or float(line["bottom"]) < page_height * 0.1)
+
+
+def _is_watermark_line(line: dict[str, Any]) -> bool:
+    """卷商水印/站点角标；竖排水印也可能出现在正文中，不能只看页边带。"""
+    text = str(line.get("text") or "")
+    return bool(_PDF_WATERMARK.search(text) or _BARE_WATERMARK.match(text))
+
+
+def _is_furniture_line(line: dict[str, Any], page_height: float) -> bool:
+    """页眉/页脚/卷头说明/水印：说明词只在页边带剔，水印按词剔。"""
+    text = str(line.get("text") or "")
+    if _PDF_FOOTER.search(text) or _is_watermark_line(line):
+        return True
+    try:
+        if float(line.get("bottom") or 0) <= page_height * _BOTTOM_BAND_RATIO:
+            return True
+    except (TypeError, ValueError):
+        pass
+    return bool(_PDF_INSTRUCTION.search(text) and _in_margin(line, page_height))
 
 
 def _question_regions(lines: list[dict[str, Any]], page_width: float, page_height: float,
@@ -235,24 +472,35 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
                     ink_rows=ink_rows, first_page=first_page, words=words)
             finally:
                 _IN_COLUMN.reset(token)
+    has_watermark = any(_is_watermark_line(line) for line in lines)
     footer_lines = [line for line in lines if _PDF_FOOTER.search(line["text"])]
     footer_lines.extend(_bare_page_footer_lines(lines, page_height))
     # 多条页脚时取最高那条的上沿：框底要停在所有页脚之上。
     footer_top = max((line["top"] for line in footer_lines), default=None)
     footer_ids = {id(line) for line in footer_lines}
     content = [line for line in lines if id(line) not in footer_ids]
+    content = [line for line in content if not _is_furniture_line(line, page_height)]
+    # 先拆同 block 的「上一题尾巴 / 大题标题 / 下一题题号」，再做链和框：
+    # 这是页内干净切分的前提，跨页续接随后才判。没有字级纵坐标时按行内
+    # 字符比例估题号位置，OCR 行也能落在自己的那一行附近。
+    content = _split_mixed_lines(content)
     start_at = 0
     if first_page:
         section = next((index for index, line in enumerate(content)
-                        if _PDF_SECTION.match(line["text"])), None)
+                        if line.get("section") or _PDF_SECTION.match(line["text"])), None)
         if section is not None:
             start_at = section
     heads: list[tuple[int, int]] = []
+    margin_left = min(float(line["left"]) for line in content) if content else 0.0
     for position, line in enumerate(content):
         if position < start_at:
             continue
         matched = _PDF_HEAD.match(line["text"])
-        if matched and not _PDF_INSTRUCTION.search(line["text"]):
+        # 行首题号还得贴左沿；同 block 拆出来的片段（split）已按 token 定位，
+        # 不受这条限制，否则「上一题尾巴 + 18.」这类合法题号会被误杀。
+        if (matched and not _PDF_INSTRUCTION.search(line["text"])
+                and (line.get("split")
+                     or float(line["left"]) - margin_left <= _HEAD_LEFT_TOL_PT)):
             heads.append((position, int(matched.group(1))))
             continue
         # 行首没题号时，再看句末/大节标题后是否并着一个题号。这类行常带
@@ -285,8 +533,27 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
     box_x = left * scale_x
     box_w = max(1.0, (right - left) * scale_x)
     # PDF 坐标自页底向上数：末题限额须减缝向下留呼吸位，加缝反而切进末行。
-    page_bottom = (footer_top + _REGION_GAP_PT if footer_top is not None
+    text_bottom = (footer_top + _REGION_GAP_PT if footer_top is not None
                    else max(0.0, min(line["bottom"] for line in content) - _REGION_GAP_PT))
+    # 页脚之下还有水印（B-010 第 4 页「黑龙江考试资讯」压在正文和页脚之间）：
+    # 只靠页脚限额会把整页那么高的空白都算进末题，墨迹回收再被水印拉下去。
+    # 水印整体位于正文最低行之下时，以它的上沿当末题框底的硬限额。
+    if has_watermark:
+        content_bottom = min((float(item["bottom"]) for item in content), default=None)
+        if content_bottom is not None:
+            below = [float(item["top"]) for item in lines
+                     if _is_watermark_line(item)
+                     and float(item.get("top") or 0) < content_bottom]
+            if below:
+                text_bottom = max(text_bottom, max(below) + _REGION_GAP_PT)
+    # 末题只有文字行时，选项里的函数图象常落在最后一行文字下方；把限额放到
+    # 页脚/页底，再按页面真实墨迹回收，图就不会被截成半张（B-001 第 4 题实测）。
+    # 有卷商水印时不能这么做：水印墨迹在页底，会让框重新拖到页脚。
+    ink_bottom = text_bottom
+    if ink_rows is not None and not has_watermark:
+        ink_bottom = (footer_top + _REGION_GAP_PT if footer_top is not None
+                      else _REGION_GAP_PT)
+    page_bottom = ink_bottom
 
     # 中位行高：正常正文行高两倍以内的都算「同行兄弟」，高出一大截的是
     # 跨题大块。取靠下的中位数，两行页遇到「一行正文 + 一整块水印」时不会
@@ -296,6 +563,11 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
     block_height = median_height * _HEAD_BLOCK_FACTOR
     page_block_height = page_height * _HEAD_BLOCK_PAGE_RATIO
     skip_blocks = not _IN_COLUMN.get()
+    # 分节标题/卷头是上一题的硬边界：上一题到标题上沿就收，标题行不进任何题块，
+    # 也不许留到下一题题号行前被当成上一题尾巴（B-001 第 14/16 题实测）。
+    section_positions = [index for index, item in enumerate(content)
+                         if item.get("section")
+                         or _PDF_SECTION.match(item["text"])]
     regions: list[dict[str, Any]] = []
     for order, (position, number) in enumerate(run):
         line = content[position]
@@ -308,6 +580,7 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
         # 一成）的才算大块，不参与扩展：答案页里又高又真同排的公式堆叠
         # 只占页高几个百分点，照老规矩仍把上沿抬起来。
         head_top = line["top"]
+        head_center = (line["top"] + line["bottom"]) / 2.0
         for other in content:
             if other is line:
                 continue
@@ -315,14 +588,27 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
                                                              line["bottom"])
             if overlap <= 0:
                 continue
+            # 只收同一视觉行的公式碎片：上下相邻的两行即使包围盒轻微重叠，
+            # 中心也不该差出一条行高。否则上一行标题会把本题框顶整行抬高
+            # （B-001 第 13/14 题、B-002 第 17/18 题实测）。
+            other_center = (other["top"] + other["bottom"]) / 2.0
+            if (median_height > 0
+                    and abs(other_center - head_center) > median_height * 1.5):
+                continue
             other_height = other["top"] - other["bottom"]
             if (skip_blocks and median_height > 0 and other_height > block_height
                     and other_height > page_block_height):
                 continue
             head_top = max(head_top, other["top"])
         top_pt = head_top + _HEAD_PAD_PT
-        if order + 1 < len(run):
-            stop = run[order + 1][0]
+        next_head = run[order + 1][0] if order + 1 < len(run) else len(content)
+        section_stop = next((index for index in section_positions
+                             if position < index < next_head), None)
+        if section_stop is not None:
+            stop = section_stop
+            bottom_pt = content[stop]["top"] + _REGION_GAP_PT
+        elif order + 1 < len(run):
+            stop = next_head
             bottom_pt = content[stop]["top"] + _REGION_GAP_PT
         else:
             stop = len(content)
@@ -350,6 +636,45 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
             "label": re.sub(r"\s+", " ", line["text"]).strip()[:_REGION_LABEL_LIMIT],
             "text": text[:_REGION_TEXT_LIMIT],
         })
+    return _clamp_vertical(regions)
+
+
+def _clamp_vertical(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """相邻题块纵向不许叠：下一题的框沿压进上一题时，把上一题裁到它上方。
+
+    题头行常带公式分栏（如第 14 题的分数式）会向上抬高到上一题的最后一行里，
+    只靠「下一题题号行上沿减缝」算框底挡不住（B-001 第 13/14 题实测叠 14px）。
+    只处理横向明显重叠的框（同一栏上下题）；左右并排的框互不裁剪。
+    """
+    ordered = sorted(regions, key=lambda item: item["y"])
+    for index, upper in enumerate(ordered):
+        if upper["no"] is None:
+            continue
+        upper_right = upper["x"] + upper["w"]
+        bottom = upper["y"] + upper["h"]
+        for lower in ordered[index + 1:]:
+            if lower["y"] >= bottom:
+                break
+            overlap = min(upper_right, lower["x"] + lower["w"]) - max(upper["x"], lower["x"])
+            if overlap <= min(upper["w"], lower["w"]) * 0.5:
+                continue
+            # 同顶薄框：题号与下一题题号被同一个 block 顶对齐时，薄框是上一题
+            # 的行级残片，按阅读顺序留在上面；把下一题的框顶压到它下方，避免
+            # 两题共用同一个顶把上一题整行吞掉（B-001 第 13/14 题旧口径）。
+            if (lower["y"] <= upper["y"] + 2
+                    and upper["h"] < lower["h"] * 0.35
+                    and upper["h"] < 80):
+                shift = upper["y"] + upper["h"] - lower["y"]
+                if shift > 0:
+                    lower["y"] = round(lower["y"] + shift, 1)
+                    lower["h"] = round(max(8.0, lower["h"] - shift), 1)
+                    bottom = lower["y"] + lower["h"]
+                continue
+            trimmed = lower["y"] - upper["y"]
+            if 0 < trimmed < upper["h"]:
+                upper["h"] = round(trimmed, 1)
+                bottom = upper["y"] + upper["h"]
+            break
     return regions
 
 
@@ -470,7 +795,9 @@ def _trim_to_ink(top: float, height: float, ink_rows: bytearray | None,
     if not ink_rows:
         return top, height
     start = max(0, int(round(top)))
-    stop = min(page_height, int(round(top + height)))
+    # 页底 3% 是页脚/水印带：那里的墨迹不能把末题框重新拉回页脚。
+    limit = int(round(page_height * (1.0 - _BOTTOM_BAND_RATIO)))
+    stop = min(page_height, int(round(top + height)), max(start, limit))
     first = None
     last = None
     for row in range(start, stop):

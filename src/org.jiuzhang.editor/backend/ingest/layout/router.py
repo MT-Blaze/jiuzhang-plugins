@@ -88,7 +88,8 @@ async def run_scan(name: str, data: bytes, pages: list[dict[str, Any]],
     picked = normalize_engine(engine)
     if picked == LAYOUT_AUTO and not (health or {}).get("has_text_layer"):
         from ..recognize import ocr as recognize_ocr
-        layout = recognize_ocr.detect(name, data, pages, on_crash=on_crash)
+        layout = recognize_ocr.detect(name, data, pages, tier="auto",
+                                      on_crash=on_crash)
         if layout.get("ok"):
             return layout
     return await run(name, data, pages, picked, providers, on_crash=on_crash)

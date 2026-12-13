@@ -46,9 +46,29 @@ class WrapTextTest(unittest.TestCase):
 
     def test_internal_commas_stay_inside_math(self) -> None:
         self.assertEqual(math_wrap.wrap_text("f(x,y)"), "$f(x,y)$")
-        # 纯数字区间按保守口径留在正文，逗号同样不被拆开。
-        self.assertEqual(math_wrap.wrap_text("[0,1]"), "[0,1]")
+        # 纯数字区间也按公式包，逗号留在公式内。
+        self.assertEqual(math_wrap.wrap_text("[0,1]"), "$[0,1]$")
         self.assertEqual(math_wrap.wrap_text("(x,y)"), "$(x,y)$")
+
+    def test_intervals_are_wrapped(self) -> None:
+        for text in ("(0,1]", "[0,1]", "[a,b)", "(-∞,+∞)", "（0，1]"):
+            with self.subTest(text=text):
+                wrapped = math_wrap.wrap_text(text)
+                self.assertTrue(wrapped.startswith("$") and wrapped.endswith("$"),
+                                wrapped)
+        self.assertEqual(math_wrap.wrap_text("区间(0,1]上"), "区间$(0,1]$上")
+        self.assertEqual(math_wrap.wrap_text("（0，1]"), "$(0,1]$")
+        # 单个端点、中文端点、三个端点都不算区间，原样不动。
+        for text in ("[1]", "(甲,乙)", "(0,1,2]"):
+            with self.subTest(text=text):
+                self.assertEqual(math_wrap.wrap_text(text), text)
+
+    def test_set_relations_are_wrapped(self) -> None:
+        self.assertEqual(math_wrap.wrap_text("若x∈A且y∈B"), "若$x∈A$且$y∈B$")
+        self.assertEqual(math_wrap.wrap_text("集合M∩N中"), "集合$M∩N$中")
+        self.assertEqual(math_wrap.wrap_text("当x∈(0,1]时"), "当$x∈(0,1]$时")
+        self.assertEqual(math_wrap.wrap_text("集合M中的元素-1"),
+                         "集合$M$中的元素-1")
 
     def test_fullwidth_coordinate_source_folds_to_ascii(self) -> None:
         self.assertEqual(math_wrap.wrap_text("（1，2）"), "$(1,2)$")
@@ -85,6 +105,64 @@ class WrapTextTest(unittest.TestCase):
         self.assertEqual(math_wrap.wrap_text("无公式"), "无公式")
 
 
+class RelationWrapTest(unittest.TestCase):
+    """哈师大附中卷（B-002）：MinerU 原文漏包的关系式与函数记号补包。"""
+
+    def test_equation_and_inequality_chains_are_wrapped(self) -> None:
+        self.assertEqual(math_wrap.wrap_text("解得 a=2 或 a=-2（舍），"),
+                         "解得 $a=2$ 或 $a=-2$（舍），")
+        self.assertEqual(math_wrap.wrap_text("解得-1<x<3，"),
+                         "解得$-1<x<3$，")
+        self.assertEqual(math_wrap.wrap_text("不妨设 m < n，∵ 函数"),
+                         "不妨设 $m < n$，∵ 函数")
+        self.assertEqual(math_wrap.wrap_text("得到 x > 12 - x > 0，即"),
+                         "得到 $x > 12 - x > 0$，即")
+        self.assertEqual(math_wrap.wrap_text("设a>0且a≠1，"),
+                         "设$a>0$且$a≠1$，")
+
+    def test_function_relation_next_to_chinese_is_wrapped(self) -> None:
+        # 中文紧贴公式也算边界：``得出f(x)=...的图象`` 整条关系式成式。
+        self.assertEqual(math_wrap.wrap_text("得出f(x)=x-[x]的图象"),
+                         "得出$f(x)=x-[x]$的图象")
+        self.assertEqual(
+            math_wrap.wrap_text("当$x∈[-2,-1)$时，f(x)=x-[x]=x+2，"),
+            "当$x∈[-2,-1)$时，$f(x)=x-[x]=x+2$，")
+
+    def test_bare_function_calls_and_subscripts_are_wrapped(self) -> None:
+        self.assertEqual(math_wrap.wrap_text("由图知，f(x)的值域"),
+                         "由图知，$f(x)$的值域")
+        self.assertEqual(math_wrap.wrap_text("求C_1与A_1的距离"),
+                         "求$C_1$与$A_1$的距离")
+        self.assertEqual(math_wrap.wrap_text("由sin(2x)的周期"),
+                         "由$sin(2x)$的周期")
+
+    def test_relation_wrap_is_idempotent(self) -> None:
+        sample = ("【详解】当$x∈[-2,-1)$时，f(x)=x-[x]=x+2，"
+                  "由图知，f(x)的值域为$[0,1)$，所以选项$A$正确.")
+        once = math_wrap.wrap_text(sample)
+        self.assertIn("$f(x)=x-[x]=x+2$", once)
+        self.assertIn("$f(x)$的值域", once)
+        self.assertNotIn("$$", once)
+        self.assertEqual(math_wrap.wrap_text(once), once)
+
+    def test_chinese_narrative_is_not_wrapped(self) -> None:
+        for text in (
+            "利用“高斯函数”的定义，对各个选项分析判断，即可求解.",
+            "（1）求 a 的值及函数的定义域；",
+            "函数的定义域为全体实数，值域为全体实数.",
+            "详见附录(第3页)，答案见说明.",
+            "这个单词是apple，不是fruit.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(math_wrap.wrap_text(text), text)
+
+    def test_existing_math_spans_are_untouched(self) -> None:
+        for text in (r"$f(x) = x - [x]$", r"$x∈[-2,-1)$",
+                     r"$a^{2}=4$", r"$\log_{a}(1+x)$"):
+            with self.subTest(text=text):
+                self.assertEqual(math_wrap.wrap_text(text), text)
+
+
 class ApplyDocumentTest(unittest.TestCase):
     def test_stem_and_options_are_wrapped(self) -> None:
         document = {
@@ -99,6 +177,22 @@ class ApplyDocumentTest(unittest.TestCase):
         self.assertEqual(document["options"][0]["content"],
                          "$A$，$C$，$C_1$，$A_1$")
         self.assertEqual(document["options"][1]["content"], "$(1,2)$")
+
+    def test_solution_is_wrapped(self) -> None:
+        document = {
+            "stem": "已知集合",
+            "options": [],
+            "solution": "集合M中的元素-1在集合N中没有对应，所以 x∈(0,1] 上恒成立。",
+        }
+        changed = dict(document)
+        math_wrap.apply_document(document)
+        self.assertNotEqual(document["solution"], changed["solution"])
+        self.assertIn("$M$", document["solution"])
+        self.assertIn("$N$", document["solution"])
+        self.assertIn("$x∈(0,1]$", document["solution"])
+        # 已有公式段不重复包。
+        math_wrap.apply_document(document)
+        self.assertEqual(document["solution"], math_wrap.wrap_text(document["solution"]))
 
     def test_exam_zh_item_coordinate_option(self) -> None:
         """第2题 D 选项源码 ``\\item (1,2)``：剥 item 后整段包进 math。"""

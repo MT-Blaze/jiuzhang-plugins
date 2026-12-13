@@ -709,6 +709,8 @@
       WEEKDAYS: batchViewApi.WEEKDAYS,
       backToList: backToList,
       batchStamp: batchViewApi.batchStamp,
+      // 收集筐的删除钮复用批次列表同一只垃圾桶图标（一处画法，两处使用）。
+      batchIcon: batchViewApi.batchIcon,
       currentBatch: currentBatch,
       loadForEdit: loadForEdit,
       openBatch: openBatch,

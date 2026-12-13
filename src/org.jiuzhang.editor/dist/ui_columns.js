@@ -32,6 +32,8 @@
     var setFormatButtons = deps.setFormatButtons;
     var amberReasons = deps.amberReasons;
     var metaFor = deps.metaFor;
+    // 配图浮动工具条（可整块下架）：没交就不装饰，读图与渲染一切照旧。
+    var imageTools = deps.imageTools || null;
     var state = coreState.state;
     var toast = deps.toast;
     var colsEl = deps.dom.colsEl;
@@ -70,7 +72,11 @@
       onAiIdentify: deps.onAiIdentify,
     }) : null;
     // 答案与解析各自成块：标题文案与「空块不画」的判据都收在 ui_answer_blocks.js 一处。
-    var answerBlocks = global.JzoAnswerBlocks.create({ el: el, appendBody: appendBody });
+    var answerBlocks = global.JzoAnswerBlocks.create({
+      el: el, appendBody: appendBody, appendRich: appendRich,
+      // 内联小问切行的唯一实现收在 core_rich（与题干 .ed-subitem 同一族规则）。
+      splitSubitems: coreRich && coreRich.splitInlineSubitems
+    });
 
   var renderTimer = 0;
   var scrollLock = false;
@@ -95,8 +101,12 @@
   function itemImage(item) {
     var images = (item.question && Array.isArray(item.question.images)) ? item.question.images : [];
     for (var index = 0; index < images.length; index += 1) {
-      var uri = imageUri(images[index]);
-      if (uri) return { uri: uri, id: String((images[index] && images[index].id) || "") };
+      var image = images[index];
+      // 单题识别/解析裁出的图（img_fig_*）与选项/解析图不是整题题图：识别时不能拿它们当基准图。
+      if (image && (image.role === "option" || image.role === "solution"
+          || String(image.id || "").indexOf("img_fig_") === 0)) continue;
+      var uri = imageUri(image);
+      if (uri) return { uri: uri, id: String((image && image.id) || "") };
     }
     // 原卷页是批次层的东西：题自己没裁图时，左栏拿它给老师对照原卷。
     var page = item && item.pageImage;
@@ -356,14 +366,20 @@
       block.appendChild(el("p", "ed-opt-img", "源码尚未认全：" + parsed.errors.join("；")));
     }
     // 自动切出来的题：右边直接看着题图录题干，不用来回对原卷。
+    // 题干/选项/解析里的配图各自在正文位置显示，这里只放整题对照图（无 role 或 stem）。
     var images = (item.question && Array.isArray(item.question.images)) ? item.question.images : [];
     images.forEach(function (image) {
+      // 单题识别裁出的图（img_fig_*）已在题干/解析正文原位显示，顶部只留整题对照图。
+      if (image && (image.role === "option" || image.role === "solution"
+          || String(image.id || "").indexOf("img_fig_") === 0)) return;
       var uri = imageUri(image);
       if (!uri) return;
       var figure = el("figure", "ed-q-image");
       var picture = document.createElement("img");
       picture.src = uri;
       picture.alt = "第 " + (index + 1) + " 题题图";
+      picture.setAttribute("data-img-uri", uri);
+      if (image && image.id) picture.setAttribute("data-img-id", String(image.id));
       figure.appendChild(picture);
       block.appendChild(figure);
     });
@@ -385,6 +401,23 @@
         li.appendChild(badge);
         var text = el("span", "ed-choice-text");
         appendRich(text, content);
+        // 纯图选项：正文可能为空，图在 options[*].image_ids 里，按 id 找回图片条目。
+        var optionDoc = ((item.question && item.question.options) || [])[position] || {};
+        var optionIds = Array.isArray(optionDoc.image_ids) ? optionDoc.image_ids : [];
+        optionIds.forEach(function (imageId) {
+          var image = images.filter(function (candidate) {
+            return candidate && candidate.id === imageId;
+          })[0];
+          var optionUri = imageUri(image);
+          if (optionUri) {
+            var optionImg = coreRich.appendImageRef(text, optionUri, "选项 " + key + " 配图", "");
+            // 纯图选项的图不在源码里，删除时按选项键回写 image_ids。
+            if (optionImg) optionImg.setAttribute("data-img-option", key);
+            if (optionImg && image && image.id) {
+              optionImg.setAttribute("data-img-id", String(image.id));
+            }
+          }
+        });
         li.appendChild(text);
         list.appendChild(li);
       });
@@ -395,6 +428,8 @@
     // 来源角标只认题目自己的扩展键：original 不画，solution / ai_solved 各一枚细字角标。
     answerBlocks.append(block, parsed, (item.question && item.question.extensions) || {});
     if (parsed.stray) block.appendChild(el("pre", "ed-raw", parsed.stray));
+    // 单击配图浮出「放大 / 缩小 / 加入黑名单 / 删除」；删除只改这张图的引用。
+    if (imageTools) imageTools.decorate(block, item, index);
     return block;
   }
 

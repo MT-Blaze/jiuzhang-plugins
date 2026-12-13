@@ -6,6 +6,7 @@ import base64
 import binascii
 import io
 import re
+import unicodedata
 import zipfile
 from typing import Any
 
@@ -55,6 +56,10 @@ IMAGE_MIME = {".png": "image/png", ".jpg": "image/jpeg",
 _DATA_URL_RE = re.compile(r"^data:([\w./+-]+);base64,([A-Za-z0-9+/=]+)$")
 
 _ANSWER_HEAD_RE = re.compile(r"^\s*答案\s*[:：]\s*([^\n]*)")
+
+# 行首选项标记：``A.`` / ``B、`` / ``C）``。选项正文被拆散、解析不出 options 时，
+# 至少两个不同字母的行首标记仍是选择题的硬证据（2026-12-12 B-001 第 4 题）。
+_OPTION_LINE_RE = re.compile(r"(?:^|\n)\s*([A-HＡ-Ｈ])\s*[.．、:：)）]")
 
 # 主问题题号：边界规则单源在 boundaries；此处别名保留给既有调用方。
 _HEAD_NUM_RE = boundaries.HEAD_NUM_RE
@@ -201,8 +206,12 @@ def _strip_multi_marks(text: str) -> str:
 
 def _document(stem: str, options: list[dict[str, str]], answer_text: str,
               blanks: int, solution: str = "", question_no: str = "",
-              warnings: list[str] | None = None) -> dict[str, Any]:
-    """按解析结果拼一道**契约口径**的题目文档。"""
+              warnings: list[str] | None = None, section: str = "") -> dict[str, Any]:
+    """按解析结果拼一道**契约口径**的题目文档。
+
+    ``section`` 是整卷扫描时跟踪到的大题题型（权威判据）；空串才退回按选项/
+    作答位/正文特征推断。标题与契约冲突时如实记警告，绝不静默改题型。
+    """
     warnings = warnings if warnings is not None else []
     # 静态写法表（normalize_latex）之后紧跟记号标准（只读、不登记 unknown）：
     # 整份文档的题干/选项/答案/解析都走这一处，保证同一文本只洗一遍。
@@ -212,19 +221,53 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
     # clean_recognized_text 剥掉、不许留在题干里（2026-12-08）。整段只剩标题
     # （剥完是空串）时题型仍按正文特征收敛，不拿标题给空壳题定类型。
     head = question_text.strip_section_heads(stem)
-    section = head["kind"] if head["changed"] else ""
+    section = str(section or "").strip() or (head["kind"] if head["changed"] else "")
+    if section not in ("single_choice", "multiple_choice", "fill_blank",
+                       "solution", "proof"):
+        section = ""
     clean_options = [
         {"key": option["key"],
          "content": dollar_number.unwrap_bare_number_dollars(
              notation.clean(question_parser.normalize_latex(option["content"])))[0]}
         for option in options
     ]
-    if clean_options:
+    if section in ("single_choice", "multiple_choice"):
+        # 大题标题是权威判据：标题说单选就单选，不因答案/选项个数改判。
+        kind = section
+        keys = match_choice_keys(answer_text, clean_options) if clean_options else []
+        if not clean_options:
+            warnings.append("大题标题判定为%s，但正文没有解析出选项；题型以标题为准，"
+                            "答案暂不写入，请人工核对"
+                            % ("单选题" if kind == "single_choice" else "多选题"))
+        elif answer_text and not keys:
+            warnings.append("答案「%s」对不上选项，未写入" % answer_text)
+    elif section == "fill_blank":
+        kind, keys = "fill_blank", []
+        if clean_options:
+            warnings.append("大题标题判定为填空题，但正文解析出选项；题型以标题为准，"
+                            "答案暂不写入，请人工核对")
+    elif section in ("solution", "proof"):
+        kind, keys = section, []
+        if clean_options:
+            warnings.append("大题标题判定为%s，但正文解析出选项；题型以标题为准，"
+                            "答案暂不写入，请人工核对"
+                            % ("解答题" if kind == "solution" else "证明题"))
+    elif clean_options:
         keys = match_choice_keys(answer_text, clean_options)
         # 速查表里 2 个以上字母就是多选：答案本身就是最硬的依据，不靠题干自报。
         multi = (len(keys) >= 2 or "（多选）" in stem or "(多选)" in stem
                  or section == "multiple_choice")
         kind = "multiple_choice" if multi else "single_choice"
+    elif len({unicodedata.normalize("NFKC", key).upper()
+              for key in _OPTION_LINE_RE.findall(stem)}) >= 2:
+        # 选项被 OCR 拆散、parse_question 没拼出 options 时，行首仍留着至少两个
+        # 不同字母的选项标记：题型按选择题收（2026-12-12 B-001 第 4 题，四幅图
+        # 选项只剩 C./D. 标签，题干末尾「（）」被当成填空位而误判填空）。
+        # 判定优先级：大题标题 > 解析出的 options > ≥2 个不同选项标记 > 空位/
+        # 填空标题 > 解答/证明标题 > 默认解答。
+        multi = ("（多选）" in stem or "(多选)" in stem
+                 or section == "multiple_choice")
+        kind, keys = ("multiple_choice" if multi else "single_choice"), []
     elif blanks > 0 or section == "fill_blank":
         # 填空横线被识别甩丢了也要按填空收：标题说填空就是填空。
         kind, keys = "fill_blank", []
@@ -247,12 +290,16 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         document["type"] = kind
         document["options"] = clean_options
         if keys:
-            if document["type"] == "multiple_choice":
+            from ..answer_extract import choice_key_problem
+
+            problem = choice_key_problem(kind, keys)
+            if problem:
+                warnings.append("%s：%s，答案未写入"
+                                % (("第 %s 题" % question_no) if question_no else "本题",
+                                   problem))
+            else:
                 document["answer"] = {"kind": "choice", "choice_keys": keys,
                                       "final": "".join(keys)}
-            elif len(keys) == 1:
-                document["answer"] = {"kind": "choice", "choice_keys": keys,
-                                      "final": keys[0]}
     else:
         document["type"] = kind
         if answer_text:
@@ -302,11 +349,12 @@ def _document_from_exam_zh(block: dict[str, Any],
     return _document(stem, options, answer_text, blanks, analysis, warnings=warnings)
 
 
-def _split_numbered(text: str) -> list[tuple[str, str]]:
-    """按题号切段；题号不成串就退回按空行切段。返回 [(段落, 题号)]。
+def _split_numbered(text: str) -> list[tuple[str, str, str]]:
+    """按题号切段；题号不成串就退回按空行切段。返回 [(段落, 题号, 大题题型)]。
 
     主问题题号成串时优先用它，``（1）``/``(1)`` 小问标号不再截断 15 题
-    以后的主问题；整卷只有小问标号时才退回旧的统一切法。
+    以后的主问题；整卷只有小问标号时才退回旧的统一切法。大题标题在段与段
+    之间出现时只带走题型，标题行本身不并进上一题。
     """
     lines = text.split("\n")
     for pattern in (boundaries.HEAD_NUM_RE, boundaries.SUB_HEAD_NUM_RE):
@@ -318,7 +366,7 @@ def _split_numbered(text: str) -> list[tuple[str, str]]:
             lines = kept
             run = _longest_number_run(_heads_of(lines, pattern))
         return _segments_from(lines, run)
-    return [(part.strip(), "") for part in _split_paragraphs(text)]
+    return [(part.strip(), "", "") for part in _split_paragraphs(text)]
 
 
 def _heads_of(lines: list[str], pattern: re.Pattern[str]) -> list[tuple[int, int]]:
@@ -334,13 +382,28 @@ def _heads_of(lines: list[str], pattern: re.Pattern[str]) -> list[tuple[int, int
 
 
 def _segments_from(lines: list[str],
-                   run: list[tuple[int, int]]) -> list[tuple[str, str]]:
-    segments: list[tuple[str, str]] = []
+                   run: list[tuple[int, int]]) -> list[tuple[str, str, str]]:
+    segments: list[tuple[str, str, str]] = []
+    kind = ""
+    scanned = 0
     for order, (line_index, number) in enumerate(run):
+        # 标题行在上一题段尾与本题题号之间：只记题型，不并进任何题干。
+        while scanned < line_index:
+            found = question_text.section_kind(lines[scanned])
+            if found:
+                kind = found
+            scanned += 1
         stop = run[order + 1][0] if order + 1 < len(run) else len(lines)
-        segment = "\n".join(lines[line_index:stop]).strip()
+        # 段尾若又出现大题标题（下一大题的第一题前），标题连同其说明都不属本题：
+        # 题型已在上面记下，正文到标题行为止，标题行本身一个字都不进题干。
+        end = stop
+        for position in range(line_index, stop):
+            if question_text.section_kind(lines[position]):
+                end = position
+                break
+        segment = "\n".join(lines[line_index:end]).strip()
         if segment:
-            segments.append((segment, str(number)))
+            segments.append((segment, str(number), kind))
     return segments
 
 
@@ -428,7 +491,7 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
     warnings.extend(shape_warnings)
     segments = _split_numbered(normalized)
     single = len(segments) == 1
-    for segment, number in segments:
+    for segment, number, section in segments:
         parsed = question_parser.parse_question(segment)
         note = str(parsed.get("option_note") or "").strip()
         if note:
@@ -449,6 +512,7 @@ def build_documents(text: str) -> tuple[list[dict[str, Any]], list[str]]:
             int(parsed.get("blanks") or 0),
             question_no=number,
             warnings=warnings,
+            section=section,
         ))
     _apply_appendix(documents, entries, warnings)
     if not documents:

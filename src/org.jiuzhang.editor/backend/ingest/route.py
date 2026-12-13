@@ -301,14 +301,101 @@ def surface_failure(service: Any, batch_id: str, ledger: dict[str, Any], *,
         save_route(service, batch_id, attach_surface({}, ledger))
 
 
+def _bad_refs(items: list[Any], indexes: list[Any],
+              reasons: Any = None) -> list[dict[str, Any]]:
+    """坏题下标翻成播报定位：真题号优先，没认出题号就退回全卷第几块。
+
+    ``reasons`` 是 ``triage_documents`` 的 ``{下标: [判定项]}``；原样附到
+    对应定位上，供日志点名「第 4 题：连续空选项」和诊断面板结构化查看。
+    """
+    docs = [item.get("question") if isinstance(item, dict) else None for item in items]
+    by_index = reasons if isinstance(reasons, dict) else {}
+    refs: list[dict[str, Any]] = []
+    for index in indexes:
+        if not isinstance(index, int) or not 0 <= index < len(docs):
+            continue
+        question = docs[index] if isinstance(docs[index], dict) else {}
+        source = question.get("source")
+        source = source if isinstance(source, dict) else {}
+        found = by_index.get(index)
+        refs.append({
+            "question_no": str(source.get("question_no") or "").strip(),
+            "block": index + 1,
+            "reasons": [str(reason) for reason in found
+                        if str(reason).strip()] if isinstance(found, list) else [],
+        })
+    return refs
+
+
+def _stats_payload(report: dict[str, Any], items: list[Any]) -> dict[str, Any]:
+    """统计账连同坏题定位与原因一起落 route，日志才能点名到题。"""
+    return {
+        "total": int(report["total"]),
+        "bad": int(report["bad"]),
+        "rate": round(float(report["rate"]) * 100.0, 1),
+        "bad_refs": _bad_refs(items, report.get("bad_indexes") or [],
+                              report.get("reasons")),
+    }
+
+
+def _bad_sort_key(ref: dict[str, Any]) -> tuple[int, int, str, int]:
+    """有题号的按题号升序在前，没题号的按切块序号升序在后。"""
+    question_no = str(ref.get("question_no") or "").strip()
+    match = re.match(r"\d+", question_no)
+    if match:
+        return (0, int(match.group()), question_no, int(ref.get("block") or 0))
+    if question_no:
+        return (1, 0, question_no, int(ref.get("block") or 0))
+    return (2, int(ref.get("block") or 0), "", int(ref.get("block") or 0))
+
+
+def _bad_label(refs: list[dict[str, Any]]) -> str:
+    """「第 4、17 题」；题号缺失的题并成「第 N 块」。
+
+    有判定原因时逐题带上：``第 1 题：空题干；第 4 题：连续空选项``。
+    没有原因（老 route 或体检未给）时保持原来的紧凑题号串，不改旧口径。
+    """
+    ordered = sorted(refs, key=_bad_sort_key)
+    numbered: list[str] = []
+    blocks: list[int] = []
+    detailed = False
+    for ref in ordered:
+        question_no = str(ref.get("question_no") or "").strip()
+        if question_no:
+            numbered.append(question_no)
+        else:
+            blocks.append(int(ref.get("block") or 0))
+        if any(str(reason).strip() for reason in (ref.get("reasons") or [])):
+            detailed = True
+    if not detailed:
+        parts = []
+        if numbered:
+            parts.append("第 %s 题" % "、".join(numbered))
+        if blocks:
+            parts.append("、".join("第 %d 块" % block for block in blocks))
+        return "，".join(parts)
+    rows: list[str] = []
+    for ref in ordered:
+        question_no = str(ref.get("question_no") or "").strip()
+        prefix = ("第 %s 题" % question_no) if question_no \
+            else ("第 %d 块" % int(ref.get("block") or 0))
+        found = [str(reason).strip() for reason in (ref.get("reasons") or [])
+                 if str(reason).strip()]
+        rows.append("%s：%s" % (prefix, "、".join(found)) if found else prefix)
+    return "；".join(rows)
+
+
 def ledger_stats(ledger: dict[str, Any], name: str, route: dict[str, Any]) -> None:
     """识别收口后把坏题账翻成一条过程摘要：无坏题绿字，有坏题黄字。"""
     stats = route.get("stats") or {}
     if stats:
-        ledger_progress(
-            ledger, "%s 识别完成：共 %s 题，坏题 %s 道" % (
-                name, stats.get("total"), stats.get("bad")),
-            "warn" if stats.get("bad") else "ok")
+        text = "%s 识别完成：共 %s 题，坏题 %s 道" % (
+            name, stats.get("total"), stats.get("bad"))
+        if int(stats.get("bad") or 0) > 0:
+            label = _bad_label(stats.get("bad_refs") or [])
+            if label:
+                text += "（%s）" % label
+        ledger_progress(ledger, text, "warn" if stats.get("bad") else "ok")
     backfill = route.get("backfill") or {}
     if backfill.get("filled"):
         ledger_progress(ledger, "%s %d 处行内公式已原位回填"
@@ -411,8 +498,9 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
     columns = (layout or {}).get("columns") or {}
     notes = tailcut.split_unlabelled_tail(page_images, lines_by_page,
                                           ledger=ledger, file=name)
+    guard_stats = stats if stats is not None else {}
     notes += guards.apply_chain_guards(page_images, lines_by_page,
-                                       ledger=ledger, file=name, stats=stats)
+                                       ledger=ledger, file=name, stats=guard_stats)
     def report_pdf_crash(crash: Any) -> None:
         if ledger is None:
             return
@@ -426,14 +514,18 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
         return notes
     extra, trace, cross_notes = crosspage.stitch_cross_questions(
         name, data, page_images, lines_by_page, columns, crops,
-        on_crash=report_pdf_crash)
+        on_crash=report_pdf_crash,
+        excluded_pages=set(guard_stats.get("excluded_pages") or ()))
     notes += cross_notes
     if trace and ledger is not None:
         ledger_progress(ledger, "%s 跨页题 %d 道已按 D15 纵拼，两段原图随题留存"
                         % (name, len(trace)), "ok")
     title = str(Path(name or "").stem or name or "")[:120]
     items: list[dict[str, Any]] = []
-    regions: list[dict[str, Any]] = []
+    # 每个题块在页图清单里的"落点"：页图条目 + regions 下标。裁图跑在子进程里，
+    # crop["region"] 是重新反序列化出来的副本，往它上面写 pending_id 写不回页图。
+    # 必须按 (条目, index) 回到 page_images 里的原件上改，重开批次才认得「已入池」。
+    region_slots: list[tuple[dict[str, Any], int]] = []
     for entry in page_images:
         try:
             page_no = int(entry.get("page") or 0)
@@ -451,7 +543,7 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
                                         + base64.b64encode(crop["png"]).decode("ascii")}]
                           + (extra.get(key) or []),
                 "page_no": page_no})
-            regions.append(region)
+            region_slots.append((entry, int(crop["index"])))
     if not items:
         return notes
     if not allowed():  # 批次号被复用/批次已删：一题都不许写
@@ -463,9 +555,12 @@ def auto_split_pages(name: str, data: bytes, batch_id: str,
         notes.append(f"自动切图落池失败（{error}），可在左侧逐框确认切分")
         return notes
     saved_ids = [str(value) for value in (result.get("saved_ids") or [])]
-    for region, pending_id in zip(regions, saved_ids):
-        if pending_id:
-            region["pending_id"] = pending_id
+    for (entry, index), pending_id in zip(region_slots, saved_ids):
+        if not pending_id:
+            continue
+        regions = entry.get("regions")
+        if isinstance(regions, list) and 0 <= index < len(regions):
+            regions[index]["pending_id"] = pending_id
     if not allowed():
         return notes
     try:
@@ -542,7 +637,7 @@ async def fill_scan_batch(
 
     返回值就是写回批次的 route：老师重开批次时能看到这次选了哪两个引擎、
     实际由谁探出题块、坏题率多少、最后补回几道；闸口归一原因不被识别汇总吞掉。
-    PDF 一律整页识别；版面能读到答案区时再补一次答案速查回填。
+    PDF 一律整页识别；版面能读到答案区时再补一次答案页整页识别回填。
     """
     from ..pending import service
 
@@ -557,11 +652,7 @@ async def fill_scan_batch(
     if layout:
         route["layout_detected"] = str(layout.get("engine") or "")
         route["layout_attempts"] = list(layout.get("attempts") or [])
-    route["stats"] = {
-        "total": int(report["total"]),
-        "bad": int(report["bad"]),
-        "rate": round(float(report["rate"]) * 100.0, 1),
-    }
+    route["stats"] = _stats_payload(report, items)
 
     def allowed() -> bool:
         """落盘前问一句：这一批还是作业当初那一批吗（号可能已被复用）。"""
@@ -601,26 +692,17 @@ async def fill_scan_batch(
         return route
     filled = await recognize_router.fill_batch(
         batch_id, items, recognize_engine, report, route, progress)
-    answer_page_result: dict[str, Any] = {}
     if layout:
         from . import answer_pages
 
-        # 答案页是独立角色：整页送云端、按题号回填；它没接手的批次才退回本地速查表。
-        answer_page_result = await answer_pages.backfill(batch_id, layout, filled)
+        # 答案页是独立角色：整页送云端；未识别/失败时如实留空，不再走本地规则兜底。
+        await answer_pages.backfill(batch_id, layout, filled)
     try:  # 回填后按成品重算坏题账，失败保留切题前的旧 stats
         latest = service.list_batch_questions(batch_id).get("items") or []
         fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
         if int(fresh.get("total") or 0) > 0:
-            filled["stats"] = {
-                "total": int(fresh["total"]),
-                "bad": int(fresh["bad"]),
-                "rate": round(float(fresh["rate"]) * 100.0, 1),
-            }
+            filled["stats"] = _stats_payload(fresh, latest)
             log_stats(fresh)
     except Exception:  # noqa: BLE001 - 统计读不通不能打断回填返回
         pass
-    if layout and not answer_page_result.get("handled"):
-        from . import answer_backfill
-
-        answer_backfill.backfill(batch_id, items, layout, filled)
     return append_notes(filled, [gate_note])

@@ -84,7 +84,8 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
     numbers = [question_number(item) for item in items]
     # 没有整卷暂存的批次一个字都不多写：既不算「缺块」，也不挂来源标记。
     has_whole = bool(whole_text.stashed(route))
-    blocks, repairs = whole_text.resolve(route, batch_id, numbers) if has_whole else ({}, [])
+    blocks, repairs = (whole_text.resolve_entries(route, batch_id, numbers)
+                       if has_whole else ({}, []))
     if repairs:
         route["whole_text_repairs"] = repairs
     # 整卷块能盖住的题不必出网；只有真要退回裁图时才需要「视觉识别(OCR)」指派。
@@ -102,12 +103,14 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
     async def one(index: int) -> bool:
         item = items[index]
         number = numbers[index]
-        block = blocks.get(number) if number > 0 else None
-        if block is not None:
+        entry = blocks.get(number) if number > 0 else None
+        if entry is not None:
+            block, section = entry
             # 云端清单是真相：题干整块搬过来，裁图只作对照图（merge_local 保留本地图）。
             try:
                 document = recognize_shared.merge_local(
-                    whole_text.document(block, number), item.get("question") or {})
+                    whole_text.document(block, number, section),
+                    item.get("question") or {})
             except Exception:  # noqa: BLE001 - 块解析不了才退回裁图，绝不吞成空题
                 document = None
             if document is not None:
@@ -134,7 +137,13 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
             return False
         document = recognize_shared.document_from_ai(
             outcome["question"], item.get("question") or {}, task="ocr")
-        ok = recognize_shared.save_back(item, document, batch_id, ORIGIN_CROP)
+        figure_assets = outcome.get("figure_assets") or []
+        # 没有配图时保持旧的四参调用，别让只认旧签名的调用方/夹具被空资产绊倒。
+        if figure_assets:
+            ok = recognize_shared.save_back(
+                item, document, batch_id, ORIGIN_CROP, assets=figure_assets)
+        else:
+            ok = recognize_shared.save_back(item, document, batch_id, ORIGIN_CROP)
         if has_whole:
             whole_text.mark(route, number, "crop")
         if ok:

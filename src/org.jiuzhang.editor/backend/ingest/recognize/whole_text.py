@@ -68,33 +68,52 @@ def stashed(route: Any) -> str:
     return text
 
 
-def blocks_of(route: Any) -> list[tuple[int, str]]:
-    """暂存原文 → [(题号, 块文本)]；切法与正式整卷同一条（答案区照样截断）。"""
+def entries_of(route: Any) -> list[tuple[int, str, str]]:
+    """暂存原文 → [(题号, 块文本, 大题题型)]；切法与正式整卷同一条。"""
     text = stashed(route)
     if not text:
         return []
     from . import mineru_whole  # 切法只有一处；整卷模块反向依赖本文件，只能就地取
 
-    return mineru_whole.split_with_tail(text)[0]
+    return mineru_whole.split_with_tail_kinds(text)[0]
+
+
+def blocks_of(route: Any) -> list[tuple[int, str]]:
+    """暂存原文 → [(题号, 块文本)]；切法与正式整卷同一条（答案区照样截断）。"""
+    return [(number, text) for number, text, _kind in entries_of(route)]
+
+
+def resolve_entries(route: Any, batch_id: str, expected: Any
+                    ) -> tuple[dict[int, tuple[str, str]], list[str]]:
+    """按本地题号取块：无号题先用页区域锚点补拆，再按题号**精确**配对。
+
+    返回的每项是 ``(块文本, 大题题型)``；题型为空的题由 ``_document`` 退回
+    按选项/作答位等结构兜底，绝不硬塞。
+    """
+    numbers = sorted({_digits(number) for number in (expected or [])} - {0})
+    entries = entries_of(route)
+    if not entries:
+        return {}, []
+    from . import mineru_whole
+    from .whole_anchor import region_anchors
+
+    entries, notes = mineru_whole.repair_with_kinds(
+        entries, numbers, region_anchors(batch_id))
+    return ({int(number): (str(text), str(kind))
+             for number, text, kind in entries if int(number) > 0}, notes)
 
 
 def resolve(route: Any, batch_id: str, expected: Any) -> tuple[dict[int, str], list[str]]:
-    """按本地题号取块：无号题先用页区域锚点补拆，再按题号**精确**配对。"""
-    numbers = sorted({_digits(number) for number in (expected or [])} - {0})
-    blocks = blocks_of(route)
-    if not blocks:
-        return {}, []
-    from .whole_anchor import region_anchors, repair
-
-    blocks, notes = repair(blocks, numbers, region_anchors(batch_id))
-    return {int(number): str(body) for number, body in blocks if int(number) > 0}, notes
+    """按本地题号取块（只要文本）；题型请用 :func:`resolve_entries`。"""
+    entries, notes = resolve_entries(route, batch_id, expected)
+    return {number: text for number, (text, _kind) in entries.items()}, notes
 
 
-def document(block: str, number: int) -> dict[str, Any]:
+def document(block: str, number: int, section: str = "") -> dict[str, Any]:
     """整卷块 → 契约题目；题号写在 source 上，正文一字不动。"""
     from .whole_anchor import document_of
 
-    return document_of(str(block), int(number))
+    return document_of(str(block), int(number), section)
 
 
 def mark(route: Any, number: Any, source: str) -> None:

@@ -30,8 +30,8 @@
     var basketGoEl = deps.dom.basketGoEl;
     var basketListEl = deps.dom.basketListEl;
     var root = deps.dom.root;
-    // 两栏分隔条的拖动 / 比例代持住同目录兄弟模块；模块不在时两栏按 CSS 默认比例走。
-    var batchSplit = deps.batchSplit || null;
+    // 收集筐的删除钮复用批次列表同一只垃圾桶图标（由 ui_batch_view.js 顶层画）。
+    var batchIcon = deps.batchIcon || null;
     // 文件级查重（v14）的收集筐那一块：拆在 ui_intake_dup.js，守住本文件 1000 行线。
     // 画与转交都在那边，判据在底座；这里只把同一套依赖交过去。
     var basketDup = (global.JzoEditorIntakeDup
@@ -52,6 +52,15 @@
           isBusy: function () { return basketBusy; },
           setBusy: function (on) { basketBusy = Boolean(on); setBasketBusy(Boolean(on)); },
           basketClear: basketClear,
+        })
+      : null;
+    // 文件名就地改名拆在 ui_basket_rename.js：单击进编辑，Enter / 失焦提交，Esc 取消。
+    var basketRename = (global.JzoEditorBasketRename
+        && typeof global.JzoEditorBasketRename.create === "function")
+      ? global.JzoEditorBasketRename.create({
+          el: el,
+          isBusy: function () { return basketBusy; },
+          rerender: renderBasket,
         })
       : null;
 
@@ -156,7 +165,9 @@
 
   function fileEntry(file, fallbackName) {
     return new Promise(function (resolve) {
-      var name = String((file && file.name) || "") || String(fallbackName || "");
+      // 显式名字优先：筐里改名后 File.name 可能还是旧的（老环境包不出新 File），
+      // ingest.files 的 name 才是后端 source_name / 批次名的来源。
+      var name = String(fallbackName || "") || String((file && file.name) || "");
       if (!name) { resolve(null); return; }
       var reader = new FileReader();
       reader.onerror = function () { resolve(null); };
@@ -701,15 +712,6 @@
     ctx.drawImage(entry.bitmap, (THUMB_SIDE - drawW) / 2, (THUMB_SIDE - drawH) / 2, drawW, drawH);
   }
 
-  /** 文件类型角标：图片走缩略图，文档按后缀给一个短标记（PDF / DOCX / TEX …）。 */
-  function fileBadge(name) {
-    var text = String(name || "");
-    var dot = text.lastIndexOf(".");
-    var ext = dot < 0 ? "" : text.slice(dot + 1).toUpperCase();
-    if (!ext) return "FILE";
-    return ext.length > 5 ? ext.slice(0, 5) : ext;
-  }
-
   function renderBasket() {
     if (!basketListEl) return;
     basketListEl.textContent = "";
@@ -730,27 +732,36 @@
         item.appendChild(thumb);
         entry.thumb = thumb;
         paintThumb(entry);
-      } else {
-        // 文档给一张带后缀的图标，不装缩略图，也不留空框。
-        var icon = el("span", "ed-basket-icon");
-        icon.setAttribute("data-ext", fileBadge(entry.name));
-        icon.setAttribute("aria-hidden", "true");
-        icon.appendChild(el("span", "ed-basket-icon-ext", fileBadge(entry.name)));
-        item.appendChild(icon);
       }
-      // 中间文件名：再长也只占一行，超出自动省略，悬停看全名。
-      var nameEl = el("span", "ed-basket-name", entry.name);
-      nameEl.title = entry.name;
-      item.appendChild(nameEl);
+      // 文件名 + 后缀装进一只裁切窗口：单行显示，太长就裁掉尾巴（不换行、不省略号）；
+      // 删除钮在窗口外面，所以名字被裁时它照样可见可点。
+      var dot = entry.name.lastIndexOf(".");
+      var hasExt = dot > 0 && dot < entry.name.length - 1;
+      var titleEl = el("span", "ed-basket-title");
+      titleEl.title = entry.name;
+      titleEl.setAttribute("aria-label", "重命名：" + entry.name);
+      var nameEl = el("span", "ed-basket-name", hasExt ? entry.name.slice(0, dot) : entry.name);
+      titleEl.appendChild(nameEl);
+      if (hasExt) titleEl.appendChild(el("span", "ed-basket-ext", entry.name.slice(dot)));
+      // 单击文件名就地改名：不是删除钮、不是【仍要导入】，点了就进编辑。
+      titleEl.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (basketRename) basketRename.start(entry, titleEl);
+      });
+      item.appendChild(titleEl);
       if (entry.duplicateBatch) {
         // 文件级查重挡下的那一份：状态不只用颜色传达，文字与按钮都在筐里。
         if (basketDup) basketDup.appendNodes(item, entry);
         else item.appendChild(el("span", "ed-basket-dup",
           "已导入过（" + entry.duplicateBatch + "）"));
       }
-      var remove = el("button", "ed-basket-x", "×");
+      // 删除：与批次列表同一只垃圾桶图标，视觉只占两个字符宽；命中区由伪元素撑大。
+      var remove = el("button", "ed-basket-x");
       remove.type = "button";
+      remove.setAttribute("data-icon", "trash");
       remove.setAttribute("aria-label", "移除 " + entry.name);
+      if (batchIcon) remove.appendChild(batchIcon("trash"));
       remove.addEventListener("click", function (event) {
         event.preventDefault();
         event.stopPropagation();
@@ -888,15 +899,18 @@
         var files = event.dataTransfer && event.dataTransfer.files;
         if (files && files.length) basketAdd(files);
       });
-      // 点框选文件：筐里的移除钮与【开始解析】不触发它
+      // 点框选文件：移除钮、【开始解析】、文件名（单击改名）都不触发它
       basketEl.addEventListener("click", function (event) {
         var hit = event.target && event.target.closest
-          ? event.target.closest(".ed-basket-x, .ed-basket-go") : null;
+          ? event.target.closest(".ed-basket-x, .ed-basket-go, .ed-basket-title") : null;
         if (hit) return;
         if (basketFileEl) basketFileEl.click();
       });
       basketEl.addEventListener("keydown", function (event) {
         if (event.key !== "Enter" && event.key !== " ") return;
+        var onTitle = event.target && event.target.closest
+          ? event.target.closest(".ed-basket-title") : null;
+        if (onTitle) return;
         event.preventDefault();
         if (basketFileEl) basketFileEl.click();
       });
@@ -942,7 +956,6 @@
     });
     if (inCanvas) {
       wireEngineSelects();
-      if (batchSplit) batchSplit.wire();
       renderBasket();
     }
   }
@@ -965,7 +978,6 @@
       clipboardImageFiles: clipboardImageFiles,
       collectToCanvas: collectToCanvas,
       decodeThumb: decodeThumb,
-      fileBadge: fileBadge,
       fileEntry: fileEntry,
       hasFiles: hasFiles,
       ingestEntries: ingestEntries,

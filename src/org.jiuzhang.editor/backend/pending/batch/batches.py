@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from jzo_plugin_sdk import wire
@@ -268,15 +269,80 @@ def list_batch_questions(batch_id: str) -> dict[str, Any]:
         ).fetchall()
     finally:
         con.close()
+    items = [row_to_item(row) for row in rows]
+    pages = _page_images(batch)
+    _backfill_region_links(pages, items)
     return {
         "batch_id": batch_id,
-        "items": [row_to_item(row) for row in rows],
-        "page_images": _page_images(batch),
+        "items": items,
+        "page_images": pages,
         "pending_count": len(rows),
         "total": int(batch["total"] or 0),
         "scan_batch": bool(batch["scan_batch"]) if "scan_batch" in batch.keys() else False,
         "route": _route_for_client(read_route(batch)),
     }
+
+
+# 页框标签/正文开头的题号：``6. 已知函数…`` / ``10．下列说法…``。
+_REGION_NO_RE = re.compile(r"^\s*(\d{1,3})\s*[.．、]")
+_DIGITS_RE = re.compile(r"\d{1,3}")
+
+
+def _region_question_no(region: dict[str, Any]) -> str:
+    """页框自带的题号；标签与正文都按原卷开头取，认不出就留空。"""
+    for key in ("label", "text"):
+        match = _REGION_NO_RE.match(str(region.get(key) or "").strip())
+        if match:
+            return str(int(match.group(1)))
+    return ""
+
+
+def _item_question_no(item: dict[str, Any]) -> str:
+    """待审题自己的题号（source.question_no）；只认第一段数字。"""
+    question = item.get("question")
+    source = question.get("source") if isinstance(question, dict) else None
+    raw = str(source.get("question_no") or "") if isinstance(source, dict) else ""
+    match = _DIGITS_RE.search(raw)
+    return str(int(match.group(0))) if match else ""
+
+
+def _backfill_region_links(pages: list[dict[str, Any]], items: list[dict[str, Any]]) -> None:
+    """老批次补链：自动切图早期没把 pending_id 写回页图，框只显示「仅坐标」。
+
+    页框标签与原卷题号同源，按「同一批里题号唯一」补回；同号多题时再按页号
+    收窄，仍不唯一就宁可不补——绝不猜一个可能切错题的框。跨页题的两块同号
+    落不同页，各自能对回同一道题。
+    """
+    by_no: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        pending_id = str(item.get("id") or "")
+        number = _item_question_no(item)
+        if pending_id and number:
+            by_no.setdefault(number, []).append(item)
+    used: set[tuple[int, str]] = set()   # 同一页同一个框只补一次
+    for page in pages:
+        try:
+            page_no = int(page.get("page") or 0)
+        except (TypeError, ValueError):
+            continue
+        for region in page.get("regions") or []:
+            if not isinstance(region, dict) or region.get("pending_id"):
+                continue
+            number = _region_question_no(region)
+            candidates = by_no.get(number) or []
+            if len(candidates) > 1:
+                same_page = [item for item in candidates
+                             if int(item.get("page_no") or 1) == page_no]
+                if len(same_page) == 1:
+                    candidates = same_page
+            if len(candidates) != 1:
+                continue
+            pending_id = str(candidates[0].get("id") or "")
+            mark = (page_no, pending_id)
+            if not pending_id or mark in used:
+                continue
+            region["pending_id"] = pending_id
+            used.add(mark)
 
 
 def _page_images(row: sqlite3.Row) -> list[dict[str, Any]]:

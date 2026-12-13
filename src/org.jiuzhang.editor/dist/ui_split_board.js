@@ -119,11 +119,15 @@
       document.body.classList.add("ed-sb-locked");
       boardSession.baseWidth = fitWidth(boardSession);
       layoutStrip(boardSession);
-      loadRegions(boardSession);
+      var staleCount = loadRegions(boardSession);
       applyScale(boardSession);
       refreshState(boardSession);
       bindBoard(boardSession);
       shell.board.focus();
+      if (staleCount) {
+        dock("检测到 " + staleCount + " 个框的旧题图与当前框不一致；"
+          + "按【⏎ 确认切分】会按最新框重切。");
+      }
       // 缩放比例存在宿主数据舱里：读失败、读回怪值都只退 100%，画板照常能用。
       if (zoomStore) {
         zoomStore.read().then(function (scale) {
@@ -190,6 +194,10 @@
 
     function loadRegions(boardSession) {
       var groups = [], byPending = {};
+      var staleCount = 0;
+      // 旧题图是否还停在旧框上：自动切出的题图按框裁，图宽高比应与框一致；
+      // 老师手工裁的图与跨页拼接图不参与（见 cropIsStale）。
+      var sizes = renderedSizes();
       boardSession.pages.forEach(function (pageRec, pageIndex) {
         var regions = Array.isArray(pageRec.page.regions) ? pageRec.page.regions : [];
         regions.forEach(function (region) {
@@ -208,11 +216,12 @@
           var group = byPending[copy.pending_id];
           if (!group) {
             group = { pending_id: copy.pending_id, pieces: [], no: copy.no,
-              label: copy.label, text: copy.text };
+              label: copy.label, text: copy.text, cross: false };
             byPending[copy.pending_id] = group;
             groups.push(group);
           }
           group.pieces.push({ pageIndex: pageIndex, region: copy });
+          if (region.cross_page) group.cross = true;
           if (!group.no && copy.no) group.no = copy.no;
           if (!group.label && copy.label) group.label = copy.label;
           if (!group.text && copy.text) group.text = copy.text;
@@ -223,11 +232,62 @@
         var rect = geom.rectOfPieces(group.pieces, boardSession.pages,
           boardSession.rows, boardSession.baseWidth);
         if (!rect) return;
-        addBox(boardSession, rect, {
+        var box = addBox(boardSession, rect, {
           no: group.no, label: group.label, text: group.text,
           pending_id: group.pending_id
         }, false);
+        // 旧账自愈：框已入池但题图还是旧框裁的（如老师早先拖过框、当年没绑上题），
+        // 开板即标成「微调」，按确认就按最新框重切，不用老师从头再拖一遍。
+        if (cropIsStale(itemOf(group.pending_id), group, sizes)) {
+          box.modified = true;
+          staleCount += 1;
+        }
       });
+      return staleCount;
+    }
+
+    var CROP_ASPECT_TOLERANCE = 0.05;
+
+    function stemImageOf(item) {
+      var images = (item && item.question && Array.isArray(item.question.images))
+        ? item.question.images : [];
+      for (var index = 0; index < images.length; index += 1) {
+        var image = images[index];
+        if (!image || String(image.role || "") !== "stem") continue;
+        var uri = String(image.uri || "");
+        if (uri.indexOf("/static/") === 0) return { id: String(image.id || ""), uri: uri };
+      }
+      return null;
+    }
+
+    /** 左/右栏已落地的题图尺寸：按 src 收，没加载完的自然不在表里（宁可不判）。 */
+    function renderedSizes() {
+      var sizes = {};
+      var nodes = document.querySelectorAll("#edRenderBody .ed-q-image img, #edImageBody img");
+      for (var index = 0; index < nodes.length; index += 1) {
+        var node = nodes[index];
+        var src = String(node.getAttribute("src") || "");
+        if (!src || !(node.naturalWidth > 0) || !(node.naturalHeight > 0)) continue;
+        sizes[src] = { w: node.naturalWidth, h: node.naturalHeight };
+      }
+      return sizes;
+    }
+
+    function cropIsStale(item, group, sizes) {
+      if (!item || group.cross || group.pieces.length !== 1) return false;
+      // 跨页题的主图是两段纵拼出来的，天然比页框高：多出来的 _seg 资产就是证据。
+      if (Array.isArray(item.assets) && item.assets.length > 1) return false;
+      var image = stemImageOf(item);
+      // 只认自动切图的原生题图：老师手工裁的（img_crop_）宽高比本来就可以与框不同，
+      // 一律不碰，免得一次「确认」把人工选的图盖掉。
+      if (!image || !/^img_auto_/.test(image.id)) return false;
+      var size = sizes[image.uri];
+      if (!size) return false;
+      var region = group.pieces[0].region;
+      if (!(Number(region.w) > 0 && Number(region.h) > 0)) return false;
+      var regionAspect = Number(region.w) / Number(region.h);
+      var imageAspect = size.w / size.h;
+      return Math.abs(imageAspect / regionAspect - 1) > CROP_ASPECT_TOLERANCE;
     }
 
     function removeBox(boardSession, rec) {

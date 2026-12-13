@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any
 
 from jzo_plugin_sdk.content import question_text
@@ -50,6 +51,8 @@ __all__ = [
     "answer_is_empty",
     "answer_source",
     "apply",
+    "choice_key_problem",
+    "enforce_choice_answer",
     "extract",
     "mark_answer_source",
     "save_gate_problems",
@@ -91,12 +94,26 @@ SOURCE_MARKER = ANSWER_FROM_SOLUTION
 SOLUTION_TYPES = ("solution", "proof")
 # 选择题：答案只认选项字母。
 CHOICE_TYPES = ("single_choice", "multiple_choice")
+# 多选答案上限与契约一致：2–8 个字母。
+MAX_CHOICE_KEYS = 8
 
 # 抽出来的答案上限：超过这个字数就不是「填空答案」，是按解析首行凑，一律不认。
 FILL_ANSWER_MAX = 200
 
 # 字母后面紧跟字母、汉字或数字，说明它不是答案标号（「选 A 方案」里的 A 不是答案）。
 _LETTER_TAIL = r"(?![A-Za-z\u4e00-\u9fff0-9])"
+
+# 题干/解析经 math_wrap 后，`故选：B` 会变成 `故选：$B$`，答案也可能被
+# `\mathrm{B}` / `\text{B}` 包住。匹配前只对**副本**做归一：去掉 $ 与包裹命令，
+# 原文一个字不改，三道保险（多处一致、字母在选项里、单选 1/多选 2–8）照旧。
+_MATH_WRAP_RE = re.compile(r"\\(?:mathrm|text)\s*\{\s*([A-Ha-h]{1,8})\s*\}")
+_DOLLAR_RE = re.compile(r"\$+")
+
+
+def _match_copy(text: str) -> str:
+    value = unicodedata.normalize("NFKC", str(text or ""))
+    value = _MATH_WRAP_RE.sub(r"\1", value)
+    return _DOLLAR_RE.sub("", value)
 
 _CHOICE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"故\s*选\s*[:：]?\s*([A-H]{1,8})" + _LETTER_TAIL),
@@ -212,6 +229,57 @@ def _option_keys(document: dict[str, Any]) -> list[str]:
     return keys
 
 
+def _clear_answer_source(document: dict[str, Any]) -> None:
+    own = _own_extensions(document)
+    own.pop("answer_from", None)
+
+
+def enforce_choice_answer(document: dict[str, Any]) -> list[str]:
+    """落库前收口：选择题答案字母数/选项归属不合规就拒绝这次写入。
+
+    违反规则时只**摘掉答案**并挂 ``extensions[...].answer_guard`` 警告，题干、
+    题型、选项原样保留；绝不把单选静默改成多选、也不把缺选项的答案硬塞进去。
+    合法时清掉旧警告，返回空列表。非选择题若残留 choice 答案同样拒绝。
+    """
+    if not isinstance(document, dict):
+        return []
+    kind = str(document.get("type") or "")
+    answer = document.get("answer")
+    problems: list[str] = []
+    if kind not in CHOICE_TYPES:
+        if isinstance(answer, dict) and str(answer.get("kind") or "") == "choice":
+            document.pop("answer", None)
+            _clear_answer_source(document)
+            problems.append("题型「%s」不接受选择题答案，已拒绝写入" % (kind or "未知"))
+    elif answer is not None:
+        if not isinstance(answer, dict) or str(answer.get("kind") or "") != "choice":
+            document.pop("answer", None)
+            _clear_answer_source(document)
+            problems.append("选择题答案必须是 choice 结构，已拒绝写入")
+        else:
+            keys = [str(key).strip().upper()
+                    for key in answer.get("choice_keys") or [] if str(key).strip()]
+            problem = choice_key_problem(kind, keys)
+            if problem:
+                document.pop("answer", None)
+                _clear_answer_source(document)
+                problems.append(problem + "，已拒绝写入")
+            else:
+                options = set(_option_keys(document))
+                missing = [key for key in keys if key not in options]
+                if missing:
+                    document.pop("answer", None)
+                    _clear_answer_source(document)
+                    problems.append("答案字母 %s 不在选项里，已拒绝写入"
+                                    % "".join(missing))
+    own = _own_extensions(document)
+    if problems:
+        own["answer_guard"] = problems
+    elif answer is not None:
+        own.pop("answer_guard", None)
+    return problems
+
+
 def _clean_fill(text: str) -> str:
     """填空候选值收边：去空白、去句读、去图注；带 LaTeX 没定界符就补上行内公式。"""
     value = str(text or "").strip()
@@ -229,12 +297,33 @@ def _clean_fill(text: str) -> str:
     return value
 
 
+def choice_key_problem(kind: str, keys: Any) -> str:
+    """选择题答案字母数硬校验；合法回空串，不合法回人话原因。
+
+    单选必须恰好 1 个；多选必须 2–8 个（与契约、type_guard 同一口径）。
+    只数非空字母，重复字母由调用方先去重；这里不做猜测性修补。
+    """
+    values = [str(key).strip().upper() for key in keys or [] if str(key).strip()]
+    kind = str(kind or "")
+    if kind == "single_choice" and len(values) != 1:
+        return "单选题答案必须恰好 1 个选项字母（收到 %d 个）" % len(values)
+    if kind == "multiple_choice" and not 2 <= len(values) <= MAX_CHOICE_KEYS:
+        return ("多选题答案必须是 2–%d 个选项字母（收到 %d 个）"
+                % (MAX_CHOICE_KEYS, len(values)))
+    return ""
+
+
 def _choice_candidate(document: dict[str, Any], solution: str,
-                      kind: str) -> list[str] | None:
-    """选择题：解析里那些明确的答案标号必须**互相一致**，不一致就当没抽到。"""
+                      kind: str, problems: list[str] | None = None) -> list[str] | None:
+    """选择题：解析里那些明确的答案标号必须**互相一致**，不一致就当没抽到。
+
+    ``problems`` 只给落库收口用：解析里确实有答案标号、但字母数/选项归属
+    不合规时，把拒绝原因带出去挂 warning，避免「静默没抽到」。
+    """
     found: list[str] = []
+    match_text = _match_copy(solution)
     for pattern in _CHOICE_PATTERNS:
-        for match in pattern.finditer(solution):
+        for match in pattern.finditer(match_text):
             letters = [ch for ch in match.group(1).upper()]
             if letters:
                 found.append("".join(letters))
@@ -244,20 +333,24 @@ def _choice_candidate(document: dict[str, Any], solution: str,
     if len(unique) != 1:
         # 同一份解析里冒出两套标号（多半是多小问混排），抽谁都是猜。
         return None
-    keys = [ch for ch in unique.pop()]
+    deduped: list[str] = []
+    for key in unique.pop():
+        if key not in deduped:
+            deduped.append(key)
     options = _option_keys(document)
     if not options:
         return None
-    if any(key not in options for key in keys):
+    missing = [key for key in deduped if key not in options]
+    if missing:
+        if problems is not None:
+            problems.append("答案字母 %s 不在选项里，已拒绝写入"
+                            % "".join(missing))
         return None
-    if kind == "single_choice" and len(keys) != 1:
+    problem = choice_key_problem(kind, deduped)
+    if problem:
+        if problems is not None:
+            problems.append(problem + "，已拒绝写入")
         return None
-    if kind == "multiple_choice" and not 2 <= len(keys) <= 8:
-        return None
-    deduped: list[str] = []
-    for key in keys:
-        if key not in deduped:
-            deduped.append(key)
     return deduped
 
 
@@ -282,6 +375,12 @@ def extract(document: dict[str, Any]) -> dict[str, Any] | None:
 
     调用方自己决定要不要落盘；落盘请走 :func:`apply`，它顺带把来源标记挂好。
     """
+    return _extract(document)
+
+
+def _extract(document: dict[str, Any],
+             problems: list[str] | None = None) -> dict[str, Any] | None:
+    """``extract`` 的本体；``problems`` 仅供 :func:`apply` 收集拒绝原因。"""
     if not isinstance(document, dict):
         return None
     if not answer_is_empty(document):
@@ -293,7 +392,7 @@ def extract(document: dict[str, Any]) -> dict[str, Any] | None:
     if kind in SOLUTION_TYPES:
         return None
     if kind in CHOICE_TYPES:
-        keys = _choice_candidate(document, solution, kind)
+        keys = _choice_candidate(document, solution, kind, problems)
         if not keys:
             return None
         return {"kind": "choice", "choice_keys": keys, "final": "".join(keys)}
@@ -316,7 +415,16 @@ def apply(document: dict[str, Any]) -> dict[str, Any] | None:
     # 补在手绘空括号后面（``(\quad)\paren``），不在这里收掉就会落进 doc_json，
     # 再渲染成「( ) ( )」。幂等：已收敛的文档一个字都不变。
     question_text.finalize_answer_slots(document)
-    candidate = extract(document)
+    solution = str(document.get("solution") or "").strip()
+    if solution:
+        # 解析本身过不了质量门禁（分数碎片/上下标丢失/串题）时，从它抽出的
+        # 「故答案为」同样不可信：不抽，空着等重识别，绝不硬填。
+        from .intake import answer_quality  # 延迟导入，避开包初始化顺序
+        if not answer_quality.check_solution(solution, document).ok:
+            return None
+    candidate = _extract(document, problems := [])
+    if problems:
+        _own_extensions(document)["answer_guard"] = problems
     if candidate is None:
         return None
     document["answer"] = candidate

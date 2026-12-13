@@ -100,6 +100,7 @@ from .db import (
     next_batch_id,
 )
 from .batch.finish import finish_pending
+from . import image_blacklist
 from .dedupe.engine import (
     answer_key,
     answer_mismatch,
@@ -416,8 +417,23 @@ def _prepare_document(payload: Any, assets: Any,
     # answer_from = "solution" 的来源标记；认不出就让它空着。解答/证明题的答案
     # 本来就是解析本身，一条都不抽。这一步必须在契约校验之前——抽出来的答案要过同一道校验。
     answer_extract.apply(document)
+    # 答案写入的最后一关：单选恰好 1 个、多选 2–8 个、字母必须在选项里；
+    # 不合规只摘答案并挂 answer_guard 警告，题型/题干原样留待重识别或人工确认。
+    answer_extract.enforce_choice_answer(document)
 
     stored_assets: list[dict[str, Any]] = []
+    # 图片黑名单（sha256 精确 + pHash 相似）：已在池子里的图先按 uri 核一遍；
+    # 新送来的 data URL 在落盘前核一遍。命中的图不写盘、不进 images/options、
+    # 正文引用一并摘掉。match_* 命中会自己打 INFO 日志。
+    blocked_ids: set[str] = set()
+    blocked_uris: set[str] = set()
+    for image in document.get("images") or []:
+        if not isinstance(image, dict):
+            continue
+        uri = str(image.get("uri") or "")
+        if uri and image_blacklist.match_uri(uri).hit:
+            blocked_ids.add(str(image.get("id") or ""))
+            blocked_uris.add(uri)
     if assets is not None:
         if not isinstance(assets, list):
             raise PendingError("assets 必须是数组")
@@ -428,23 +444,49 @@ def _prepare_document(payload: Any, assets: Any,
             if not image_id:
                 raise PendingError("配图缺少 id")
             mime, raw = decode_data_url(entry.get("data_url"))
+            digest = hashlib.sha256(raw).hexdigest()
+            # 落盘前核：字节完全一样或感知相似都算命中，直接不写盘。
+            if image_blacklist.match_bytes(raw).hit:
+                blocked_ids.add(image_id)
+                continue
             name = write_pending_asset(raw, mime)
             stored_assets.append({
                 "image_id": image_id,
                 "name": name,
                 "mime": mime,
                 "bytes": len(raw),
-                "sha256": hashlib.sha256(raw).hexdigest(),
+                "sha256": digest,
             })
+    if blocked_ids or blocked_uris:
+        blocked_ids.discard("")
+        image_blacklist.drop_blocked(document, blocked_ids, blocked_uris)
 
     images = document.get("images")
+    by_id = {item["image_id"]: item["name"] for item in stored_assets}
     if isinstance(images, list):
-        by_id = {item["image_id"]: item["name"] for item in stored_assets}
         for image in images:
             if isinstance(image, dict):
                 name = by_id.get(str(image.get("id") or ""))
                 if name:
                     image["uri"] = PENDING_ASSET_URI_PREFIX + name
+
+    # 正文里的临时 asset:// 占位一律换成真实地址：题干、选项、解析都可能有图，
+    # 前端只认 /static/pending/。逐字段换，别只照顾解析。
+    def fill_refs(value: Any) -> Any:
+        if not isinstance(value, str) or "asset://" not in value:
+            return value
+        for image_id, name in by_id.items():
+            value = value.replace("asset://" + image_id,
+                                  PENDING_ASSET_URI_PREFIX + name)
+        return value
+
+    if isinstance(document.get("stem"), str):
+        document["stem"] = fill_refs(document["stem"])
+    if isinstance(document.get("solution"), str):
+        document["solution"] = fill_refs(document["solution"])
+    for option in document.get("options") or []:
+        if isinstance(option, dict) and isinstance(option.get("content"), str):
+            option["content"] = fill_refs(option["content"])
 
     try:
         questions.validate_question(contract_probe(document))

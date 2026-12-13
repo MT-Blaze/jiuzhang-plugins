@@ -25,7 +25,7 @@ from ..platform.client import OpenAICompatibleProvider
 from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
-from . import type_guard
+from . import figures, type_guard
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +40,8 @@ SOLVE_MAX_TOKENS = 8000
 # 服务端各家写法不一，能表示「撞上限被截断」的都算。
 TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
 SOLVE_RETRY_SUFFIX = (
-    "\n注意：上一轮输出被截断了。这次只输出答案，解析省略到 300 字以内；"
-    "最后一行仍写「答案：<答案>」。"
+    "\n注意：上一轮输出被截断了。这次只输出一个 JSON 对象：solution 省略到 300 字以内，"
+    "末尾仍写「答案：<答案>」；figures 留空数组。"
 )
 # 解析末尾的答案行：容忍 Markdown 粗体/引用符号与全角冒号。
 _ANSWER_LINE_RE = re.compile(r"^[\s>*#_\-]*答案\s*[:：]\s*(.*?)\s*$")
@@ -62,6 +62,20 @@ SYSTEM_PROMPT = (
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
 - "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（拿不准就 "L2"）
+- "figures": 题干/选项/解析里的图片清单，没有图就给空数组。每一项：
+  {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
+   "bbox":[x0,y0,x1,y1],"note":""}
+  · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
+    多张图时必须写明，禁止猜基准图；
+  · role=option 时 option_key 必填；role=stem/solution 时 option_key 留空；
+  · bbox 看不清就写 null，并在 note 里用一句人话说明，绝不估算或编造坐标。
+图与正文的写法（必须严格照做）：
+- 题干与解析：在图片原来的位置写占位符 {{fig:F1}}，不要改写、不要用文字描述替代；
+- 纯图片选项：content 只写占位符 {{fig:F1}}，不要留空、不要编文字；
+- 选项图仍放在 options 的对应项里，不要塞进题干；
+- 禁止输出 ![](images/...)、base64、文件路径，也不要重画图片；
+- 每张 figure 必须在正文或对应选项里恰好引用一次，不许出现没人引用的孤儿图。
 """
     + type_guard.PROMPT_RULES
     + r"""
@@ -72,13 +86,28 @@ SYSTEM_PROMPT = (
 )
 
 SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责补答案与解析，不改题干、不改选项。
-只输出解析正文，不要 JSON，不要 Markdown 代码块，不要解释。
-格式（严格照做）：
-- 先写完整解析正文：推导步骤，公式用 $...$；正文里不要再写「答案：」三个字；
-- 选择题：逐项判断 A、B、C、D 每个选项是否正确，把所有正确选项的字母按字母序写成
-  连续串（多选写连续字母如 AD）；只有一个正确才写一个字母；
-- 填空题写最终值，解答题写最终结果；
-- 解析写完后，另起单独一行写「答案：<答案>」。
+只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+字段：
+- "solution": 完整解析正文：推导步骤，公式用 $...$；正文里不要用文字描述替代图；
+- "answer": 最终答案（选择题把正确字母按字母序写成连续串，多选写连续字母如 AD；
+  只有一个正确才写一个字母；填空题写最终值，解答题写最终结果）；
+- "figures": 解析里要用到的图片清单，没有就给空数组。每一项：
+  {"id":"F1","role":"solution","option_key":"","image_index":0,
+   "bbox":[x0,y0,x1,y1],"note":""}
+  · 这里只允许 role="solution"，option_key 必须留空；不许把图挂到题干或选项；
+  · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
+    多张图时必须写明，禁止猜基准图；
+  · 只允许引用本次输入图里真实看得见的图；图里没有的图，绝不输出 figures 项，
+    绝不用文字描述、重画或生成一张“看起来像”的图来冒充原卷图；
+  · bbox 看不清就写 null，并在 note 里用一句人话说明，绝不估算或编造坐标；
+  · 每张 figure 必须在 solution 里恰好引用一次，不许出现没人引用的孤儿图；
+  · 本次没有输入图时，figures 必须是空数组，不要凭空造图。
+- "note": 只写一句补充说明，没有就留空。
+解析正文与图的写法（必须严格照做）：
+- 需要复用输入图里的图时，在图片原来的位置写占位符 {{fig:F1}}，不要改写、不要用文字描述替代；
+- 禁止输出 ![](images/...)、base64、文件路径，也不要重画图片；
+- 解析写完后，在 solution 末尾另起单独一行写「答案：<答案>」，这一行必须与 answer 字段一致。
 铁律：
 1. 数学事实必须正确；题干已给答案时以其为准，只补推导，不另造答案。
 2. 不得编造题干里没有的条件、数值或图形；信息不足就在解析里说明。
@@ -175,29 +204,62 @@ def _normalize_type(raw: Any, options: list[dict[str, str]], answer: Any) -> str
 
 
 def normalize_question(document: dict[str, Any], context: dict[str, Any],
-                       warnings: list[str] | None = None) -> dict[str, Any]:
+                       warnings: list[str] | None = None,
+                       images: list[str] | None = None,
+                       figure_assets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """模型输出 → 契约口径的结构化题；缺什么就老实留空，不猜。
 
     折行/记号/作答位统一走 ``question_text.clean_recognized_text``（军令 #52）；
     合并时的「短数字碎片」警告经 ``warnings`` 交回调用方，不吞掉。
+
+    ``images`` 是本次实际送给模型的图片 data URL（按发送顺序）；模型给的
+    ``figures`` 由 :mod:`figures` 按千分比 bbox 从原始分辨率裁切，裁图资产追加
+    到 ``figure_assets``，由调用方随 ``save_draft`` 落盘。
     """
     warnings = warnings if warnings is not None else []
+    raw_figures = document.get("figures")
+    figure_list = raw_figures if isinstance(raw_figures, list) else []
+    figure_keys_by_option: dict[str, str] = {}
+    for item in figure_list:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("role") or "").strip().lower() != "option":
+            continue
+        key = _raw_text(item.get("option_key"), 1).upper()
+        fid = _raw_text(item.get("id"), 32).upper()
+        if key and fid and key not in figure_keys_by_option:
+            figure_keys_by_option[key] = fid
+
     stem = _clean_text(document.get("stem"), 8000)
     stem = re.sub(r"\\begin\{(question|problem)\}", "", stem)
     stem = re.sub(r"\\end\{(question|problem)\}", "", stem)
     stem = re.sub(r"\\begin\{choices\}[\s\S]*?\\end\{choices\}", "", stem).strip()
-    options: list[dict[str, str]] = []
+    options: list[dict[str, Any]] = []
+    used_keys: set[str] = set()
     raw_options = document.get("options")
     if isinstance(raw_options, list):
         for index, option in enumerate(raw_options[: len(OPTION_KEYS)]):
             if isinstance(option, dict):
                 content = _clean_text(option.get("content"), 2000)
-                key = _raw_text(option.get("key"), 4) or OPTION_KEYS[index]
+                key = _raw_text(option.get("key"), 4).upper()
             else:
                 content = _clean_text(option, 2000)
+                key = ""
+            if not key:
                 key = OPTION_KEYS[index]
+                # 纯图选项最容易丢标号：不再静默按数组顺序补，补了也如实说一声。
+                warnings.append("第 %d 个选项没有标号，暂按 %s 记，请核对"
+                                % (index + 1, key))
+            if key in used_keys:
+                warnings.append("选项标号 %s 重复，后一条仍保留，请核对" % key)
+            used_keys.add(key)
+            if not content and key in figure_keys_by_option:
+                # 模型把纯图选项的 content 留空时，用对应配图占位，保住这一项。
+                content = "{{fig:%s}}" % figure_keys_by_option[key]
             if content:
                 options.append({"key": key, "content": content})
+            else:
+                warnings.append("第 %d 个选项没有正文也没有配图，已忽略" % (index + 1))
 
     answer = document.get("answer")
     if isinstance(answer, list):
@@ -233,7 +295,7 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         _clean_text(solution, 8000), "", "解析")
     warnings.extend(polished_solution["warnings"])
 
-    return {
+    question: dict[str, Any] = {
         "type": kind,
         "stem": stem,
         "options": options if kind in ("single_choice", "multiple_choice") else [],
@@ -242,6 +304,9 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         "question_no": question_no,
         "difficulty": difficulty,
     }
+    if figure_list:
+        figures.apply(question, figure_list, images or [], warnings, figure_assets)
+    return question
 
 
 def _context_question(context: dict[str, Any]) -> dict[str, Any]:
@@ -286,12 +351,12 @@ def _split_answer_line(text: str) -> tuple[str, str]:
     return str(text or "").strip(), ""
 
 
-def _parse_solve_content(content: str) -> tuple[str, str, str, str]:
-    """模型输出 → (解析正文, 答案, 答案来源, note)。
+def _parse_solve_content(content: str) -> tuple[str, str, str, str, list[Any]]:
+    """模型输出 → (解析正文, 答案, 答案来源, note, 原始 figures)。
 
-    新提示词只要求「正文 + 末尾答案行」；模型若仍按旧契约回 JSON，也照样能读，
-    并从 JSON 的 answer 字段兜底。答案来源只有两种：solution（末尾答案行）与
-    fallback（模型 answer 字段），调用方把后者如实标出去。
+    JSON 契约里有 solution / answer / figures；模型若仍按旧契约只吐
+    「正文 + 末尾答案行」，也照样能读，figures 为空。答案来源只有两种：
+    solution（末尾答案行）与 fallback（模型 answer 字段），调用方把后者如实标出去。
     """
     text = str(content or "").strip()
     document: dict[str, Any] | None = None
@@ -309,23 +374,27 @@ def _parse_solve_content(content: str) -> tuple[str, str, str, str]:
             solution = document.get("analysis")
         if isinstance(solution, dict):
             solution = solution.get("content") or solution.get("final") or ""
+        raw_figures = document.get("figures")
+        figures_list = raw_figures if isinstance(raw_figures, list) else []
         body, from_tail = _split_answer_line(str(solution or ""))
         note = _raw_text(document.get("note"), 200)
         if from_tail:
-            return body, from_tail, "solution", note
+            return body, from_tail, "solution", note, figures_list
         return (str(solution or "").strip(),
                 type_guard.answer_text(document.get("answer")).strip(),
-                "fallback", note)
+                "fallback", note, figures_list)
     body, from_tail = _split_answer_line(text)
     if from_tail:
-        return body, from_tail, "solution", ""
-    return body, "", "fallback", ""
+        return body, from_tail, "solution", "", []
+    return body, "", "fallback", "", []
 
 
-async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
+async def solve(context: dict[str, Any] | None = None,
+                images: list[str] | None = None) -> dict[str, Any]:
     """【解析本题】：只补答案与解析，题干与选项原样保留。
 
-    不需要题图：老师往往已经识别并改过题干，再让模型看图只会多烧一遍 token。
+    题图是可选的：有图才允许模型在解析里复用图里真实看得见的图（figures 只能
+    role=solution）；没图就纯文字解题，figures 必须为空——绝不凭空生成原卷解析图。
     答案与解析来自同一份输出——解析正文末尾的「答案：」行是唯一答案来源，
     抽不到才回退模型 answer 字段（answer_source=fallback），两者不会互相矛盾。
     """
@@ -338,6 +407,12 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
             "ok": False,
             "detail": "「解题」还没指派可用的模型：先在【API 配置】里填账号、指派任务并保存。",
         }
+    source_images: list[str] = []
+    for uri in (images or [])[:MAX_IMAGES]:
+        data_url, reason = _resolve_image(uri)
+        if not data_url:
+            return {"ok": False, "detail": f"题图没读出来：{reason}"}
+        source_images.append(data_url)
     # 不把录入的题型交给模型：第 9–12 题正是被录成 single_choice 的多选题，
     # 把 type 一起发过去，模型会照着「本题为单选题」自圆其说，只肯写一个字母。
     payload = {
@@ -353,6 +428,15 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
         label=binding.name,
     )
     user_message = "题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False)
+    if source_images:
+        user_message += (
+            "\n本次输入共 %d 张图，按发送顺序从 0 编号；第 0 张是本题题目截图。"
+            "figures 的 bbox 一律以 image_index 指定的那张图为基准，未写 image_index 默认第 0 张。"
+            "只允许引用这张图里真实看得见的图；看不见的原卷解析图，绝不输出 figures 项。"
+            % len(source_images)
+        )
+    else:
+        user_message += "\n本次没有输入图：figures 必须是空数组，不要凭空生成或描述任何图。"
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     finish_reason = ""
     content = ""
@@ -366,6 +450,7 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
                 user_message=user_message + (SOLVE_RETRY_SUFFIX if attempt else ""),
                 temperature=0.1,
                 max_tokens=SOLVE_MAX_TOKENS,
+                images=source_images,
                 task=binding.task,
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
@@ -399,7 +484,7 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
             "attempts": attempts,
         }
 
-    solution_body, answer_text, answer_source, note_text = _parse_solve_content(content)
+    solution_body, answer_text, answer_source, note_text, raw_figures = _parse_solve_content(content)
     solution_body = _clean_text(solution_body, 8000)
     answer_text = _clean_text(answer_text, 2000)
     if not solution_body:
@@ -422,6 +507,16 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
         }
     polished = question_text.clean_recognized_text(solution_body, "", "解析")
     solution_text = polished["text"]
+    figure_assets: list[dict[str, Any]] = []
+    figure_warnings: list[str] = []
+    # 就算 figures 是空的也走一遍：解析里若只剩孤零零的 {{fig:F1}}，要显性换成
+    # 「未定义」说明，绝不让占位符漏进文本区。
+    solver_doc: dict[str, Any] = {"solution": solution_text, "images": []}
+    figures.apply(solver_doc, raw_figures, source_images, figure_warnings,
+                  figure_assets, only_role="solution")
+    solution_text = str(solver_doc.get("solution") or "")
+    if solver_doc.get("images"):
+        question["images"] = solver_doc["images"]
     # 题型双重判定：题干标题优先，答案字母数兜底；只动选择题，填空/解答题的答案不参与。
     kind, type_source, type_conflict = type_guard.decide_choice_type(
         question["type"], question["stem"], answer_text, question["options"])
@@ -435,8 +530,9 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
     question["solution"] = solution_text
     _mark_answer(question, "solve")
     note = _raw_text(note_text, 200)
-    if polished["warnings"]:
-        note = "；".join(([note] if note else []) + polished["warnings"])
+    warnings = list(polished["warnings"]) + figure_warnings
+    if warnings:
+        note = "；".join(([note] if note else []) + warnings)
     logger.info(
         "solve ok model=%s attempts=%d finish_reason=%s answer_source=%s type=%s "
         "type_source=%s prompt_tokens=%d completion_tokens=%d elapsed_ms=%d",
@@ -448,7 +544,8 @@ async def solve(context: dict[str, Any] | None = None) -> dict[str, Any]:
         "question": question,
         "source": build_exam_source(question),
         "note": note,
-        "warnings": polished["warnings"],
+        "warnings": warnings,
+        "figure_assets": figure_assets,
         "mock": bool(result.get("mock")),
         "model": binding.model,
         "answer_source": answer_source,
@@ -471,7 +568,7 @@ async def recognize(
     不传就是老样子，日志行不受影响。
     """
     if task == "solve":
-        return await solve(context)
+        return await solve(context, images)
     binding = ai_center.resolve_task(task if task in ai_center.TASK_KEYS else "ocr")
     if not binding.is_configured:
         label = ai_center.TASK_LABELS.get(binding.task, "视觉识别(OCR)")
@@ -495,6 +592,9 @@ async def recognize(
     base_message = (
         "已有信息（可能为空，仅作对照；以图为准）：\n"
         + wire.dumps(payload, ensure_ascii=False)
+        + "\n本次输入共 %d 张图，按发送顺序从 0 编号；第 0 张是本题题目截图。"
+          "figures 的 bbox 一律以 image_index 指定的那张图为基准，未写 image_index 默认第 0 张。"
+          % len(source_images)
         + "\n请只输出一个 JSON 对象。"
     )
 
@@ -531,8 +631,11 @@ async def recognize(
             return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
 
         warnings: list[str] = []
+        figure_assets: list[dict[str, Any]] = []
         try:
-            question = normalize_question(document, payload, warnings)
+            question = normalize_question(
+                document, payload, warnings, images=source_images,
+                figure_assets=figure_assets)
         except type_guard.TypeUnresolved as exc:
             if attempt == 0:
                 corrective = "\n" + type_guard.TYPE_RETRY_PROMPT
@@ -556,6 +659,7 @@ async def recognize(
             "source": source,
             "note": note,
             "warnings": warnings,
+            "figure_assets": figure_assets,
             "mock": bool(result.get("mock")),
             "model": binding.model,
             # 截断与用量一并回传：前端与日志能看出这次是不是被 max_tokens 砍断的。

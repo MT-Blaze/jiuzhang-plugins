@@ -28,6 +28,39 @@ _SKIP_SEG = re.compile(r"\\|https?://|\]\(")
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 # 1～2 个大写拉丁字母连续串，两侧不贴字母/数字/下划线/反斜杠。
 _UPPER_WORD = re.compile(r"(?<![A-Za-z0-9_\\])([A-Z]{1,2})(?![A-Za-z0-9_])")
+# 集合关系式：两个及以上简单操作数用 ∈/⊆/∩/∪ 这类符号连起来（``x∈A``、``A∩B``）。
+# 只认 ASCII/希腊字母、数字、∞ 与常见上下标，中文与反斜杠一律不碰。
+_SET_OPERAND = r"[A-Za-z0-9\u0370-\u03ff∞][A-Za-z0-9\u0370-\u03ff∞_^{}'′]*"
+# 区间也可作为集合关系式的端点：``x∈(0,1]``、``A∩[0,1)``。
+_SET_ATOM = r"(?:" + _SET_OPERAND + r"|[\(\[](?:[^()\[\]\s]+)[\)\]])"
+_SET_EXPR = re.compile(
+    r"(?<![A-Za-z0-9_$\\])(" + _SET_ATOM
+    + r"(?:\s*[∈∉⊆⊂⊇⊃∩∪∖∁]\s*" + _SET_ATOM + r")+)(?![A-Za-z0-9_$\\])")
+# 关系链（方程/不等式）：至少一个 = < > ≤ ≥ ≠ ≈ 把两个数学项连起来。
+# 项只认数字、单字母/函数名（可带上下标）、函数调用 f(x)、方括号 [x]，
+# 算术 +-−*/ 连接；中文与反斜杠一律不进来，保证只包片段、不吞叙述。
+_REL_ATOM = (
+    r"(?:[A-Za-z\u0370-\u03ff][A-Za-z0-9\u0370-\u03ff]*"
+    r"(?:[_^](?:\{[^{}]*\}|[A-Za-z0-9]))?[A-Za-z]?"
+    r"(?:\s*\([^()\u4e00-\u9fff]*\))?"
+    r"|[+\-−]?\d+(?:\.\d+)?"
+    r"|\[[^\[\]\u4e00-\u9fff]*\])")
+_REL_TERM = _REL_ATOM + r"(?:\s*[+\-−*/×÷·]\s*" + _REL_ATOM + r")*"
+# 两侧只挡 ASCII 字母/数字/下划线：中文紧贴也算边界（``得出f(x)=x-[x]的图象``）。
+_REL_EXPR = re.compile(
+    r"(?<![A-Za-z0-9_$\\])(" + _REL_TERM
+    + r"(?:\s*[=<>≤≥≠≈∈∉]\s*" + _REL_TERM + r")+)(?![A-Za-z0-9_$\\])")
+# 裸函数记号：``f(x)``、``g_1(x)``、``log_a(1+x)``、``sin(2x)``；
+# 括号内只认 ASCII 数学字符，中文一出现就不算函数式。
+_FUNC_NAME = r"(?:arcsin|arccos|arctan|log|ln|lg|sin|cos|tan|cot|sec|csc|[A-Za-z])"
+_FUNC_CALL = re.compile(
+    r"(?<![A-Za-z0-9_$\\])" + _FUNC_NAME
+    + r"(?:[_^](?:\{[^{}\u4e00-\u9fff]*\}|[A-Za-z0-9]))?"
+    + r"\([^()\\\u4e00-\u9fff]*\)(?!\$)")
+# 裸上下标变量：``x^2``、``a_1``、``C_1``——单字母名，附一个上下标。
+_SUBSUP_VAR = re.compile(
+    r"(?<![A-Za-z0-9_$\\])([A-Za-z][_^](?:\{[^{}\u4e00-\u9fff]*\}|[A-Za-z0-9]))"
+    r"(?![A-Za-z0-9_])")
 # 内联选项角标：A. / B、 / C） 这类，出现就说明这段是整串选项，不整段包。
 _OPTION_LABEL = re.compile(r"[A-HＡ-Ｈ]\s*[.．、:：)）]")
 # 公式特征：至少有一个字母或希腊字母；纯数字（选项「1」「2」）不算公式，保持原文。
@@ -63,19 +96,49 @@ def _fullwidth_boundary(text: str, after_math: bool, before_math: bool) -> str:
     return text
 
 
+def _math_spans(segment: str) -> list[tuple[int, int, str]]:
+    """普通中文片段里的数学 span：裸坐标、区间、集合关系式。
+
+    返回 ``(起, 止, 规范文本)``，按起点排序；重叠时保留先出现（更长）的那一段。
+    """
+    candidates: list[tuple[int, int, str]] = []
+    for start, end in math_terms.coordinate_spans(segment):
+        candidates.append((start, end,
+                           math_terms.normalize_coordinate(segment[start:end]) or
+                           segment[start:end]))
+    for start, end in math_terms.interval_spans(segment):
+        normalized = math_terms.normalize_interval(segment[start:end])
+        if normalized:
+            candidates.append((start, end, normalized))
+    for match in _SET_EXPR.finditer(segment):
+        candidates.append((match.start(), match.end(), match.group(1).strip()))
+    for match in _REL_EXPR.finditer(segment):
+        candidates.append((match.start(), match.end(), match.group(1).strip()))
+    for match in _FUNC_CALL.finditer(segment):
+        candidates.append((match.start(), match.end(), match.group(0).strip()))
+    for match in _SUBSUP_VAR.finditer(segment):
+        candidates.append((match.start(), match.end(), match.group(1).strip()))
+    candidates.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+    spans: list[tuple[int, int, str]] = []
+    for start, end, text in candidates:
+        if spans and start < spans[-1][1]:
+            continue
+        spans.append((start, end, text))
+    return spans
+
+
 def _wrap_cjk(segment: str, left_block: bool, right_block: bool) -> str:
-    """中文片段：裸坐标整段包，其余只包 1～2 个大写变量。"""
+    """中文片段：裸坐标、区间、集合关系式整段包，其余只包 1～2 个大写变量。"""
     pieces: list[str] = []
     cursor = 0
-    for start, end in math_terms.coordinate_spans(segment):
+    for start, end, value in _math_spans(segment):
         pieces.append(_uppercase_vars(
             segment[cursor:start], cursor, len(segment), left_block, right_block
         ))
-        coord = math_terms.normalize_coordinate(segment[start:end])
         if (start == 0 and left_block) or (end == len(segment) and right_block):
             pieces.append(segment[start:end])
         else:
-            pieces.append("$" + coord + "$")
+            pieces.append("$" + value + "$")
         cursor = end
     pieces.append(_uppercase_vars(
         segment[cursor:], cursor, len(segment), left_block, right_block
@@ -106,6 +169,9 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     core, tail = math_terms.split_sentence_tail(core)
     if not core:
         return segment
+    interval = math_terms.normalize_interval(core)
+    if interval:
+        return lead + "$" + interval + "$" + tail + trail
     coord = math_terms.normalize_coordinate(core)
     if coord:
         return lead + "$" + coord + "$" + tail + trail
@@ -215,7 +281,11 @@ def wrap_text(text: str) -> str:
 
 
 def apply_document(document: dict) -> None:
-    """原地处理题面的 ``stem`` 与 ``options[*].content``，不碰解析与答案。"""
+    """原地处理题面 ``stem``、``options[*].content`` 与 ``solution``。
+
+    解析正文与题干同口径：裸坐标、区间、集合关系式与 1～2 个大写变量补 ``$...$``；
+    已有公式段、LaTeX 命令与作答位原样保留。
+    """
     if not isinstance(document, dict):
         return
     stem = document.get("stem")
@@ -226,6 +296,9 @@ def apply_document(document: dict) -> None:
         for option in options:
             if isinstance(option, dict) and isinstance(option.get("content"), str):
                 option["content"] = wrap_text(option["content"])
+    solution = document.get("solution")
+    if isinstance(solution, str) and solution:
+        document["solution"] = wrap_text(solution)
 
 
 __all__ = ["apply_document", "wrap_text"]

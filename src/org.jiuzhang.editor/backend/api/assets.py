@@ -27,6 +27,8 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.security import require_write_token
 
+from ..pending import image_blacklist
+
 router = APIRouter(tags=["assets"])
 
 MAX_ASSET_BYTES = 8 * 1024 * 1024
@@ -73,6 +75,10 @@ def upload_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="不是可识别的 PNG / JPEG / WebP 图片")
     if actual != declared:
         raise HTTPException(status_code=400, detail="图片魔数与声明的格式不一致")
+    digest = hashlib.sha256(raw).hexdigest()
+    if image_blacklist.match_bytes(raw).hit:
+        raise HTTPException(status_code=409,
+                            detail="与黑名单中的图片相同或高度相似，不再上传")
 
     root = settings.uploads_dir
     root.mkdir(parents=True, exist_ok=True)
@@ -94,6 +100,30 @@ def upload_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             "uri": "/static/uploads/" + target.name,
             "mime": actual,
             "bytes": len(raw),
-            "sha256": hashlib.sha256(raw).hexdigest(),
+            "sha256": digest,
         }
     raise HTTPException(status_code=500, detail="生成资产文件名失败，请重试")
+
+
+@router.post("/api/assets/blacklist", summary="把一张托管配图加入图片黑名单（按 sha256 + 感知哈希）",
+             dependencies=[Depends(require_write_token)])
+def blacklist_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    """录入端「加入黑名单」唯一的写入口：只认底座托管地址，绝不收任意路径。"""
+    uri = body.get("uri")
+    note = body.get("note")
+    if not isinstance(uri, str) or not uri.strip():
+        raise HTTPException(status_code=400, detail="缺少 uri")
+    if note is not None and not isinstance(note, str):
+        raise HTTPException(status_code=400, detail="note 必须是字符串")
+    try:
+        entry = image_blacklist.add(uri=uri.strip(), note=(note or "").strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "sha256": entry.sha256,
+        "phash": entry.phash,
+        "uri": entry.uri,
+        "added_at": entry.added_at,
+        "threshold": image_blacklist.load_threshold(),
+        "total": len(image_blacklist.load_entries()),
+    }

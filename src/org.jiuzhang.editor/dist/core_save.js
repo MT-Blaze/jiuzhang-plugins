@@ -194,8 +194,19 @@
     };
     var isChoice = type === "single_choice" || type === "multiple_choice";
     if (isChoice) {
+      var baseOptions = Array.isArray(question.options) ? question.options : [];
       doc.options = parsed.choices.map(function (content, position) {
-        return { key: OPTION_KEYS[position] || "A", content: String(content == null ? "" : content) };
+        var key = OPTION_KEYS[position] || "A";
+        var option = { key: key, content: String(content == null ? "" : content) };
+        // 纯图选项的正文可能为空，图挂在 image_ids 上；按标号（缺失时按位置）继承，
+        // 否则老师一保存，选项图关系就被源码重建抹掉。
+        var base = baseOptions.filter(function (candidate) {
+          return candidate && String(candidate.key || "").toUpperCase() === key;
+        })[0] || baseOptions[position];
+        if (base && Array.isArray(base.image_ids) && base.image_ids.length) {
+          option.image_ids = base.image_ids.slice(0, 4);
+        }
+        return option;
       });
     }
     var letters = lettersFrom(parsed.answer, type);

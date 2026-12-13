@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import http.client
 import io
+import json
+import math
 import socket
 import ssl
 import time
@@ -37,6 +39,16 @@ CHUNK_BYTES = 64 * 1024
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_MARKDOWN_CHARS = 600_000
 MAX_REDIRECTS = 3
+# 结果包里的配图：只收常见位图，单张 8 MiB、总量 32 MiB、最多 64 张。
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
+MAX_IMAGES_TOTAL = 32 * 1024 * 1024
+MAX_IMAGES = 64
+# 结构化版面清单（content_list.json / middle.json）：只留图片路径、页码、bbox。
+# 清单比图片小得多，但仍是外部输入，按文件大小与条数设上限，坏 JSON 一律跳过。
+MAX_LAYOUT_BYTES = 16 * 1024 * 1024
+MAX_LAYOUT_ITEMS = 5000
+_IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
+_LAYOUT_BASENAMES = ("content_list.json", "middle.json")
 REDIRECT_STATUSES = (301, 302, 303, 307, 308)
 
 
@@ -57,16 +69,175 @@ def size_text(count: int) -> str:
     return "%d B" % count
 
 
-def pick_markdown(blob: bytes) -> str:
-    """结果包 → 整卷 Markdown：优先 ``full.md``，没有就取第一个 .md。"""
+def _is_package_image(name: str, size: int) -> bool:
+    """结果包里的配图：位于 images 目录、常见位图后缀、单张不超上限。"""
+    lowered = name.lower()
+    if not lowered.endswith(_IMAGE_SUFFIXES):
+        return False
+    if "/images/" not in "/" + lowered:
+        return False
+    return 0 < size <= MAX_IMAGE_BYTES
+
+
+def _is_layout_file(name: str) -> bool:
+    base = name.rsplit("/", 1)[-1].lower()
+    return (base in _LAYOUT_BASENAMES
+            or (base.startswith("content_list") and base.endswith(".json"))
+            or (base.startswith("middle") and base.endswith(".json")))
+
+
+def _layout_page_index(item: dict[str, Any]) -> int | None:
+    """版面条目 → 0 基页码；``page_idx`` 原样用，只有 ``page_no`` 时减 1。"""
+    for key in ("page_idx", "page_index"):
+        value = item.get(key)
+        if isinstance(value, bool):
+            continue
+        try:
+            return max(0, int(value))
+        except (TypeError, ValueError):
+            continue
+    for key in ("page_no", "page"):
+        value = item.get(key)
+        if isinstance(value, bool):
+            continue
+        try:
+            return max(0, int(value) - 1)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _layout_image_path(item: dict[str, Any]) -> str:
+    for key in ("img_path", "image_path", "path"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip().lower().endswith(_IMAGE_SUFFIXES):
+            return value.strip()
+    return ""
+
+
+def _normalized_bbox(value: Any) -> list[float] | None:
+    """bbox → ``[x0, y0, x1, y1]`` 归一坐标；像素坐标按 /1000 兜底，坏值给 None。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        numbers = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return None
+    if any(not math.isfinite(number) for number in numbers):
+        return None
+    if max(numbers) > 1.0:
+        if max(numbers) > 1000.0:
+            return None
+        numbers = [number / 1000.0 for number in numbers]
+    x0, y0, x1, y1 = numbers
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    x0, x1 = max(0.0, min(1.0, x0)), max(0.0, min(1.0, x1))
+    y0, y1 = max(0.0, min(1.0, y0)), max(0.0, min(1.0, y1))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return [x0, y0, x1, y1]
+
+
+def _collect_layout(data: Any) -> list[dict[str, Any]]:
+    """从 content_list / middle.json 里只抽图片版面：路径、0 基页、归一 bbox。"""
+    records: list[dict[str, Any]] = []
+    seen: set[tuple[str, int | None, tuple[float, ...] | None]] = set()
+    stack: list[tuple[Any, int | None]] = [(data, None)]
+    while stack and len(records) < MAX_LAYOUT_ITEMS:
+        node, inherited_page = stack.pop()
+        if isinstance(node, dict):
+            page = _layout_page_index(node)
+            if page is None:
+                page = inherited_page
+            path = _layout_image_path(node)
+            bbox = _normalized_bbox(node.get("bbox"))
+            if path and bbox:
+                key = (path, page, tuple(bbox))
+                if key not in seen:
+                    seen.add(key)
+                    records.append({"path": path, "page_idx": page, "bbox": bbox})
+            for key, value in node.items():
+                if key in ("bbox", "page_idx", "page_index", "page_no", "page"):
+                    continue
+                if isinstance(value, (dict, list)):
+                    stack.append((value, page))
+        elif isinstance(node, list):
+            for value in node:
+                if isinstance(value, (dict, list)):
+                    stack.append((value, inherited_page))
+    return records
+
+
+def _layout_from_archive(archive: zipfile.ZipFile) -> list[dict[str, Any]]:
+    """结果包 → 结构化图片版面清单；没有、太大、坏 JSON 都给空表，绝不打断识别。"""
+    candidates = [info for info in archive.infolist()
+                  if _is_layout_file(info.filename)
+                  and 0 < info.file_size <= MAX_LAYOUT_BYTES]
+    candidates.sort(key=lambda info: (
+        0 if info.filename.rsplit("/", 1)[-1].lower() == "content_list.json" else
+        1 if info.filename.rsplit("/", 1)[-1].lower().startswith("content_list") else
+        2 if info.filename.rsplit("/", 1)[-1].lower() == "middle.json" else 3,
+        info.filename))
+    for info in candidates:
+        try:
+            raw = archive.read(info)
+            data = json.loads(raw.decode("utf-8", errors="replace"))
+        except (KeyError, RuntimeError, zipfile.BadZipFile, OSError, ValueError):
+            continue
+        records = _collect_layout(data)
+        if records:
+            return records
+    return []
+
+
+def pick_package_full(blob: bytes) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """结果包 → (整卷 Markdown, 配图字节, 结构化图片版面)。
+
+    Markdown 优先 ``full.md``，没有就取第一个 ``.md``；配图只取 ``images/`` 下的
+    PNG/JPEG/WebP，单张 8 MiB、总量 32 MiB、最多 64 张——超限的跳过，绝不把
+    结果包当解压炸弹。结构化版面清单只抽图片路径、页码与 bbox，用于把题干图
+    限定在原题区域、排除页边水印；清单缺失时返回空表，调用方走保守兜底。
+    """
     with zipfile.ZipFile(io.BytesIO(blob)) as archive:
         names = [name for name in archive.namelist() if name.lower().endswith(".md")]
         if not names:
-            return ""
+            return "", {}, []
         preferred = next(
             (name for name in names if name.rsplit("/", 1)[-1].lower() == "full.md"),
             names[0])
-        return archive.read(preferred).decode("utf-8", errors="replace")
+        markdown = archive.read(preferred).decode("utf-8", errors="replace")
+        images: dict[str, bytes] = {}
+        total = 0
+        for info in archive.infolist():
+            if len(images) >= MAX_IMAGES:
+                break
+            if not _is_package_image(info.filename, info.file_size):
+                continue
+            if total + info.file_size > MAX_IMAGES_TOTAL:
+                continue
+            try:
+                data = archive.read(info)
+            except (KeyError, RuntimeError, zipfile.BadZipFile, OSError):
+                continue
+            if not data or len(data) > MAX_IMAGE_BYTES:
+                continue
+            images[info.filename] = data
+            total += len(data)
+        return markdown, images, _layout_from_archive(archive)
+
+
+def pick_package(blob: bytes) -> tuple[str, dict[str, bytes]]:
+    """结果包 → (整卷 Markdown, 配图字节)；保留旧二元组口径给现有调用方。"""
+    markdown, images, _layout = pick_package_full(blob)
+    return markdown, images
+
+
+def pick_markdown(blob: bytes) -> str:
+    """结果包 → 整卷 Markdown：优先 ``full.md``，没有就取第一个 .md。"""
+    return pick_package(blob)[0]
 
 
 def _stage(callback: Callable[[dict[str, Any]], None] | None,
@@ -291,7 +462,7 @@ def download_markdown(url: str, *, sleep: Callable[[float], None] = time.sleep,
                       on_stage: Callable[[dict[str, Any]], None] | None = None,
                       fetch: Callable[[_Attempt, str, float], bytes] | None = None
                       ) -> dict[str, Any]:
-    """结果包 URL → Markdown；返回 ``{ok, markdown, detail}``，口径与旧版一致。
+    """结果包 URL → Markdown；返回 ``{ok, markdown, images, layout, detail}``。
 
     整个阶段共享 180 秒总预算：到点无论第几次都立刻失败收口；失败原因保留
     "结果包下载/解压失败：…" 口径并附本次现场，绝不吞原始异常。
@@ -311,7 +482,7 @@ def download_markdown(url: str, *, sleep: Callable[[float], None] = time.sleep,
         try:
             blob = (fetch or _fetch)(attempt, url, deadline)
             attempt.emit("unpack", "start")
-            markdown = pick_markdown(blob)
+            markdown, images, layout = pick_package_full(blob)
         except ResultPackTimeout as exc:
             attempt.last_error = type(exc).__name__
             detail = "MinerU 结果包下载超时：%s；%s" % (exc, attempt.diagnostics())
@@ -324,6 +495,7 @@ def download_markdown(url: str, *, sleep: Callable[[float], None] = time.sleep,
                 return {"ok": False, "detail": "MinerU 结果包里没有 Markdown"}
             attempt.emit("done", "")
             return {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
+                    "images": images, "layout": layout,
                     "detail": "MinerU 已识别"}
         if number >= RESULT_DOWNLOAD_ATTEMPTS:
             break

@@ -338,6 +338,18 @@
 
 
 
+  // 渲染栏配图工具条（可整块下架）：独立模块，只借三栏的刷新/脏标与宿主写通道。
+  // 循环引用：refreshRow / markDirty 归更下面的 uiColumns，调用时它早已就位。
+  var imageTools = window.JzoEditorImageTools ? window.JzoEditorImageTools.create({
+    el: el,
+    coreState: coreState,
+    hostCall: hostCall,
+    toast: toast,
+    renderBodyEl: dom.renderBodyEl,
+    refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
+    markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
+  }) : null;
+
   var uiColumns = window.JzoEditorColumns.create({
     dom: dom,
     // 循环引用：切图台归更下面的 uiCrop，本块排得靠前，只能等它就位后再取。
@@ -349,6 +361,7 @@
     clampValue: clampValue,
     coreRich: coreRich,
     el: el,
+    imageTools: imageTools,
     fieldLabel: fieldLabel,
     fieldRanges: fieldRanges,
     keyFromPatchId: keyFromPatchId,
@@ -396,6 +409,8 @@
     hostCall: hostCall,
     itemImage: itemImage,
     markDirty: uiColumns.markDirty,
+    mergeSolutionSource: coreExamSource.mergeSolutionSource,
+    mergeStemSource: coreExamSource.mergeStemSource,
     metaFor: metaFor,
     openModal: openModal,
     openView: uiModal.openView, closeView: uiModal.closeView,
@@ -406,16 +421,11 @@
     writeBackSourceText: uiColumns.writeBackSourceText,
   });
 
-  // 两栏分隔条（可整块下架：删 ui_batch_split.js 与本段、index.html 的脚本/分隔条、
-  // layout.css 的 .ed-batch-split 两段样式）。
-  var uiBatchSplit = window.JzoEditorBatchSplit.create({
-    dom: dom,
-    hostCall: hostCall,
-  });
+  // 收集筐宽度改为跟文件名自适应，两栏之间的手动分栏拖动已停用（ui_batch_split.js 不加载）。
 
   var uiIntake = window.JzoEditorIntake.create({
     dom: dom,
-    batchSplit: uiBatchSplit,
+    batchIcon: uiBatches.batchIcon,
     dock: dock,
     dockWarn: dockWarn,
     el: el,

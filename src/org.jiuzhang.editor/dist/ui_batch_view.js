@@ -10,6 +10,40 @@
 (function (global) {
   "use strict";
 
+  // ---------- 一批卡片共用的一行式图标（批次列表 / 收集筐的删除钮同一份画法） ----------
+  // 图标只留线条，文字进 title / aria-label；路径是手写的内联 SVG。
+  // W3C 的 SVG 命名空间标识符不是网络地址（浏览器不会去取），拼出来免得被当成外链。
+  var ICON_NS = "http" + "://www.w3.org/2000/svg";
+  var ICON_PATHS = {
+    // 删除重复：两份重叠方框＋斜杠；删除批次：垃圾桶；重新识别：循环箭头。
+    dedupe: "M8 8V5.5A1.5 1.5 0 0 1 9.5 4h9A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H16"
+      + "M4 9.5A1.5 1.5 0 0 1 5.5 8h9A1.5 1.5 0 0 1 16 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 18.5z"
+      + "M4 20 20 4",
+    trash: "M4 7h16M9.5 4.5h5V7h-5z"
+      + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
+    // 刷新：近乎整圈的圆环，缺口在右上；缺口下端接一只顺时针三角箭头（与浏览器刷新同形）。
+    return: "M19.73 9.93A8 8 0 1 1 12.7 4.03M15.69 4.29L12.53 5.92L12.87 2.14Z"
+  };
+
+  /** 内联 SVG 图标（24 网格，描边吃 currentColor；不引外部图标库、不出网）。 */
+  function batchIcon(kind) {
+    var svg = document.createElementNS(ICON_NS, "svg");
+    svg.setAttribute("class", "ed-batch-icon");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.8");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    var path = document.createElementNS(ICON_NS, "path");
+    path.setAttribute("d", ICON_PATHS[kind] || "");
+    svg.appendChild(path);
+    return svg;
+  }
+
   function create(deps) {
     var batchListEl = deps.batchListEl;
     var batchesEl = deps.batchesEl;
@@ -29,19 +63,7 @@
     var state = deps.state;
 
     // ---------- 批次卡片的一行式工具条（2026-12-07 用户拍板） ----------
-    // 三颗动作按钮只留图标，文字进 title / aria-label；图标是手写路径的内联 SVG。
-    // W3C 的 SVG 命名空间标识符不是网络地址（浏览器不会去取），拼出来免得被当成外链。
-    var ICON_NS = "http" + "://www.w3.org/2000/svg";
-    var ICON_PATHS = {
-      // 删除重复：两份重叠方框＋斜杠；删除批次：垃圾桶；重新识别：循环箭头。
-      dedupe: "M8 8V5.5A1.5 1.5 0 0 1 9.5 4h9A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H16"
-        + "M4 9.5A1.5 1.5 0 0 1 5.5 8h9A1.5 1.5 0 0 1 16 9.5v9a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 4 18.5z"
-        + "M4 20 20 4",
-      trash: "M4 7h16M9.5 4.5h5V7h-5z"
-        + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
-      // 刷新：近乎整圈的圆环，缺口在右上；缺口下端接一只顺时针三角箭头（与浏览器刷新同形）。
-      return: "M19.73 9.93A8 8 0 1 1 12.7 4.03M15.69 4.29L12.53 5.92L12.87 2.14Z"
-    };
+    // 三颗动作按钮只留图标，文字进 title / aria-label；图标由本文件顶部的 batchIcon 画。
     // 排序与「只看未完成」交宿主草稿代持（draft.save / draft.load）；插件不碰本地存储、不出网。
     var BATCH_VIEW_DRAFT_KEY = "editor:v2:batch_view";
     var SORT_DEFAULT_DIR = { time: "desc", name: "asc" };
@@ -175,25 +197,6 @@
   }
 
   // ---------- 一行式批次卡：内联图标、排序、只看未完成 ----------
-
-  /** 内联 SVG 图标（24 网格，描边吃 currentColor；不引外部图标库、不出网）。 */
-  function batchIcon(kind) {
-    var svg = document.createElementNS(ICON_NS, "svg");
-    svg.setAttribute("class", "ed-batch-icon");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "20");
-    svg.setAttribute("height", "20");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.8");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    var path = document.createElementNS(ICON_NS, "path");
-    path.setAttribute("d", ICON_PATHS[kind] || "");
-    svg.appendChild(path);
-    return svg;
-  }
 
   /** 删除 / 重新识别由兄弟模块渲染：文字换图标，文字搬进 title 与 aria-label；
    *  等待期它们会改 textContent，MutationObserver 把图标补回，等待文案留在 title。 */
@@ -487,10 +490,12 @@
       autofillPending: autofillPending,
       WEEKDAYS: WEEKDAYS,
       batchStamp: batchStamp,
+      // 同一份图标画法也给收集筐的删除钮用：一处改、两处跟着变。
+      batchIcon: batchIcon,
       boot: boot,
       renderBatchList: renderBatchList,
     };
   }
 
-  global.JzoEditorBatchView = { create: create };
+  global.JzoEditorBatchView = { create: create, icon: batchIcon };
 })(window);

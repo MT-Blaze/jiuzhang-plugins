@@ -36,6 +36,8 @@
     var markDirty = deps.markDirty;
     var refreshRow = deps.refreshRow;
     var writeBackSourceText = deps.writeBackSourceText;
+    var mergeStemSource = deps.mergeStemSource;
+    var mergeSolutionSource = deps.mergeSolutionSource;
 
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
@@ -87,10 +89,10 @@
     }
 
     /**
-     * 来源标记跟着题目一起走（2026-12-08 三档口径）：后端给 AI 产出的答案挂了
+     * 来源标记跟着答案走（2026-12-08 三档口径）：后端给 AI 产出的答案挂了
      * `answer_from = "ai_solved"`，这里把它并进当前题的 extensions——不并就会在
-     * 「存为待审」那一步丢掉。AI 这次没产出答案（`answer` 空）时把旧标记删掉：
-     * 题面整体换成新的了，旧答案的来源说法不能再挂着。
+     * 「存为待审」那一步丢掉。只在「AI 解析」换答案时调用；「AI 识题」不碰答案，
+     * 也就不碰来源标记。
      */
     function carryAnswerSource(item, result) {
       var incoming = result && result.question ? result.question.extensions : null;
@@ -111,19 +113,135 @@
       item.question = Object.assign({}, current, { extensions: extensions });
     }
 
-    /** 方案 A：底座把结构化正文套好 exam-zh 骨架再交回来，插件整题换上，不自己拼环境。 */
-    function applyResult(index, result) {
+    /**
+     * 两颗按钮各管各的块：识题只换题干/选项，解析只换答案/解析。
+     * 底座交回来的 source 是「自己那一半 + 旧内容的完整壳」——这里按块缝合，
+     * 另一半（含解析里的图片引用、环境外的老师改动）逐字保留，绝不整段覆盖。
+     */
+    /**
+     * 云端 OCR 的裁图元数据跟着识别结果进当前题：题图条目（img_fig_*）与
+     * 选项 image_ids 若只留在 source 里，老师一保存就会被源码重建抹掉。
+     * data URL 资产先挂在 item 上，落池时随 pending.save_draft 一起交给后端。
+     */
+    function carryFigureMeta(item, result) {
+      var incoming = result && result.question;
+      if (!incoming || typeof incoming !== "object") return;
+      var current = item.question && typeof item.question === "object" ? item.question : {};
+      var next = Object.assign({}, current);
+      var images = [];
+      var seen = Object.create(null);
+      [current.images, incoming.images].forEach(function (group) {
+        (Array.isArray(group) ? group : []).forEach(function (image) {
+          if (!image || typeof image !== "object") return;
+          var id = String(image.id || "").trim();
+          if (id && seen[id]) return;
+          if (id) seen[id] = true;
+          images.push(Object.assign({}, image));
+        });
+      });
+      if (images.length) next.images = images;
+      var incomingOptions = Array.isArray(incoming.options) ? incoming.options : [];
+      if (incomingOptions.length) {
+        var byKey = Object.create(null);
+        incomingOptions.forEach(function (option) {
+          var key = String((option && option.key) || "").toUpperCase();
+          if (key) byKey[key] = option;
+        });
+        if (Array.isArray(current.options) && current.options.length) {
+          next.options = current.options.map(function (option, position) {
+            var copy = Object.assign({}, option);
+            var source = byKey[String((option && option.key) || "").toUpperCase()]
+              || incomingOptions[position];
+            if (source && Array.isArray(source.image_ids) && source.image_ids.length) {
+              copy.image_ids = source.image_ids.slice(0, 4);
+            }
+            return copy;
+          });
+        } else {
+          next.options = incomingOptions.map(function (option) {
+            return Object.assign({}, option);
+          });
+        }
+      }
+      item.question = next;
+      // 有 assets 就带上；空数组也要覆盖，免得把上一轮没存成的旧资产又发一遍。
+      if (Array.isArray(result.figure_assets)) {
+        item.figureAssets = result.figure_assets;
+      }
+    }
+
+    /** 落池后把暂存的 asset:// id 换成底座回执里的真实地址。 */
+    function applySavedAssetUris(item, built, assets) {
+      var mapping = Object.create(null);
+      (Array.isArray(assets) ? assets : []).forEach(function (asset) {
+        var id = String((asset && asset.id) || "");
+        var uri = String((asset && asset.uri) || "");
+        if (id && uri) mapping[id] = uri;
+      });
+      var ids = Object.keys(mapping);
+      if (!ids.length) return;
+      function fill(text) {
+        var value = String(text == null ? "" : text);
+        ids.forEach(function (id) {
+          value = value.split("asset://" + id).join(mapping[id]);
+        });
+        return value;
+      }
+      item.source = fill(item.source);
+      item.aiSource = item.source;
+      // 换源必须让解析缓存失效：识题时 refreshRow 已按 asset:// 的临时源解过一遍并缓存，
+      // 不清就会一直复用旧缓存，渲染栏继续显示占位而不是刚落池的图。
+      item.parsed = null;
+      [item.question, built && built.doc].forEach(function (doc) {
+        if (!doc || typeof doc !== "object") return;
+        if (typeof doc.stem === "string") doc.stem = fill(doc.stem);
+        if (typeof doc.solution === "string") doc.solution = fill(doc.solution);
+        (Array.isArray(doc.images) ? doc.images : []).forEach(function (image) {
+          if (image && mapping[String(image.id || "")]) {
+            image.uri = mapping[String(image.id || "")];
+          }
+        });
+        (Array.isArray(doc.options) ? doc.options : []).forEach(function (option) {
+          if (option && typeof option.content === "string") {
+            option.content = fill(option.content);
+          }
+        });
+      });
+    }
+
+    function applyResult(index, result, task) {
       var item = state.items[index];
-      var source = String((result && result.source) || "");
-      if (!item || !source.trim()) return false;
-      carryAnswerSource(item, result);
-      item.source = source;
-      item.aiSource = source;
+      var incoming = String((result && result.source) || "");
+      if (!item || !incoming.trim()) return false;
+      var mode = task === "solve" ? "solve" : "ocr";
+      var merged = mode === "solve"
+        ? mergeSolutionSource(item.source, incoming)
+        : mergeStemSource(item.source, incoming);
+      if (!merged) return false;
+      // 解析换的是答案，来源标记跟着走；识题不碰答案，旧标记一个字节都不动。
+      if (mode === "solve") carryAnswerSource(item, result);
+      // 解析也走同一条配图链路：只把 solution 与解析图带回来。旧解析图属于被换掉的
+      // 那段解析，一并清掉；题干/选项及其图（含 OCR 裁出的 img_fig_*）原样保留。
+      if (mode === "solve") {
+        var nextQuestion = Object.assign({}, item.question);
+        if (result.question && typeof result.question.solution === "string") {
+          nextQuestion.solution = result.question.solution;
+        }
+        if (Array.isArray(nextQuestion.images)) {
+          nextQuestion.images = nextQuestion.images.filter(function (image) {
+            return !(image && image.role === "solution");
+          });
+        }
+        item.question = nextQuestion;
+      }
+      carryFigureMeta(item, result);
+      item.source = merged;
+      item.aiSource = merged;
       item.parsed = null;
       item.dirty = true;
       markDirty();
       // 换源要落进中栏 textarea：只重建渲染格，老师看到的源码还是旧的。
-      if (writeBackSourceText) writeBackSourceText(item, index, "stem");
+      if (writeBackSourceText) writeBackSourceText(item, index, mode === "solve" ? "solution" : "stem");
       refreshRow(index);
       return true;
     }
@@ -144,13 +262,27 @@
       var payload = {
         questions: [{ pending_id: item.pendingId || "", question: built.doc }]
       };
+      if (item.figureAssets && item.figureAssets.length) {
+        payload.questions[0].assets = item.figureAssets;
+      }
       if (item.batchId) payload.batch_id = item.batchId;
       return hostCall("pending.save_draft", payload).then(function (result) {
         var ids = (result && Array.isArray(result.saved_ids)) ? result.saved_ids : [];
+        var saved = result && Array.isArray(result.saved_assets)
+          ? result.saved_assets[0] : null;
         if (!item.pendingId && ids[0]) item.pendingId = ids[0];
+        // 后端把配图字节写进 pending_assets/ 并换了真实地址：正文与题图条目
+        // 一起换掉，老师保存后立刻能看见图，不必等重新拉池子。
+        applySavedAssetUris(item, built, saved && saved.assets);
+        item.figureAssets = [];
         item.dirty = false;
+        // 中栏源码里的 asset:// 也要跟着换掉，否则老师看到的是占位而不是刚落的图。
+        if (typeof writeBackSourceText === "function") {
+          writeBackSourceText(item, index, "stem");
+        }
         // AI 落地的这一份就是新基线：接下来老师再改答案，才比得出「改过」。
         global.JzoEditorDocMerge.rememberSaved(item, built.doc);
+        if (typeof refreshRow === "function") refreshRow(index);
         return result;
       });
     }
@@ -177,7 +309,8 @@
     function callRecognize(index, mode) {
       var item = state.items[index];
       var task = mode === "solve" ? "solve" : "ocr";
-      var images = task === "ocr" ? imagesOf(item) : [];
+      // 解析也带题图：有图才允许复用图里真实看得见的图；没图就纯文字解题。
+      var images = imagesOf(item);
       if (task === "ocr" && !images.length) {
         var missing = new Error("这一题没有题图可识别：先框选切题，或挂上原卷页图");
         missing.detail = "";
@@ -229,7 +362,9 @@
       var task = mode === "solve" ? "solve" : "ocr";
       var verb = task === "solve" ? "解析" : "识别";
       if (!force && hasHumanEdits(item)) {
-        askOverwrite("第 " + (index + 1) + " 题检测到人工修改。AI " + verb + "结果会整题替换当前正文。",
+        askOverwrite("第 " + (index + 1) + " 题检测到人工修改。" + (task === "solve"
+          ? "AI 解析会替换答案与解析，题干与选项原样保留。"
+          : "AI 识题会替换题干与选项，答案与解析原样保留。"),
           function (choice) {
             // 已经确认过就不再问一遍：force 跳开脏标记复检。
             if (choice === "overwrite") runSingle(index, button, true, task);
@@ -238,7 +373,7 @@
       }
       markBusy(button, true);
       callRecognize(index, task).then(function (result) {
-        if (!applyResult(index, result)) {
+        if (!applyResult(index, result, task)) {
           throw new Error("模型没有产出正文");
         }
         return stashQuietly(index).then(function () {
@@ -308,7 +443,7 @@
         }
         report({ phase: "progress", index: position, total: stats.total });
         callRecognize(index, task).then(function (result) {
-          if (!applyResult(index, result)) throw new Error("模型没有产出正文");
+          if (!applyResult(index, result, task)) throw new Error("模型没有产出正文");
           return stashQuietly(index);
         }).then(function () {
           stats.applied += 1;

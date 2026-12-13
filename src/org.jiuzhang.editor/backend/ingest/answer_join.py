@@ -1,9 +1,9 @@
 """答案页识别结果 → 题目文档：按题号 join、逐条校验、只补空的。
 
-答案页只交「题号 → 答案」；题目清单（已有 doc）是唯一锚点，这里不做 OCR、
-不联网、不猜顺序。对不上的答案丢弃并记日志；题目有、答案没有就留空并记体检
-问题。校验不过的单条不写，已有合法答案不覆盖。解析正文绝不写进选择题的
-answer.choice_keys。
+答案页同时交「题号 → 答案」与「题号 → 解析」；题目清单（已有 doc）是唯一锚点，
+这里不做 OCR、不联网、不猜顺序。对不上的答案丢弃并记日志；题目有、答案没有就
+留空并记体检问题。校验不过的单条不写，已有合法答案/解析不覆盖。解析正文绝不
+写进选择题的 answer.choice_keys；answer 与 solution 各自过门禁、各自补空。
 """
 
 from __future__ import annotations
@@ -11,7 +11,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from jzo_plugin_sdk.content import question_text
+
 from . import answer_extract
+from .intake import answer_quality
+from .intake import math_wrap
+from .intake import notation
 
 __all__ = [
     "LONG_ANSWER_CHARS",
@@ -68,7 +73,7 @@ def _valid_existing(document: dict[str, Any]) -> bool:
         options = set(_option_keys(document))
         if not keys or any(key not in options for key in keys):
             return False
-        return kind != "single_choice" or len(keys) == 1
+        return not answer_extract.choice_key_problem(kind, keys)
     text = _answer_text(document.get("answer"))
     if not text:
         return False
@@ -114,23 +119,31 @@ def _questions_of(items: list[dict[str, Any]]) -> tuple[
 
 
 def _unique_records(records: list[dict[str, Any]],
-                    warnings: list[str]) -> dict[int, str]:
-    """答案页记录去重：同题号保留第一次出现；重复且不一致记一条日志。"""
-    seen: dict[int, str] = {}
+                    warnings: list[str]) -> dict[int, dict[str, str]]:
+    """答案页记录去重：同题号每个字段保留第一次出现；有冲突记一条日志。"""
+    seen: dict[int, dict[str, str]] = {}
     for record in records or []:
         try:
             number = int(record.get("no"))
         except (TypeError, ValueError):
             continue
         answer = str(record.get("answer") or "").strip()
-        if not answer:
+        solution = str(record.get("solution") or "").strip()
+        if not answer and not solution:
             continue
-        if number in seen:
-            if seen[number] != answer:
-                warnings.append("第 %d 题答案在答案页重复且不一致，保留第一次出现的"
-                                % number)
+        if number not in seen:
+            seen[number] = {"answer": answer, "solution": solution}
             continue
-        seen[number] = answer
+        current = seen[number]
+        for field, label, value in (("answer", "答案", answer),
+                                    ("solution", "解析", solution)):
+            if not value:
+                continue
+            if not current[field]:
+                current[field] = value
+            elif current[field] != value:
+                warnings.append("第 %d 题%s在答案页重复且不一致，保留第一次出现的"
+                                % (number, label))
     return seen
 
 
@@ -138,7 +151,11 @@ _LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+")
 
 
 def _text_answer(text: str) -> str:
-    """填空/短答案里的纯 LaTeX 补上行内公式定界符，展示口径与题干一致。"""
+    """填空/短答案里的纯 LaTeX 补上行内公式定界符，展示口径与题干一致。
+
+    逐字口径（2026-12-11）：答案页写入不再调用本函数，原页文字原样落库；
+    保留函数本身，待主公确认清洗口径后再决定去留。
+    """
     value = str(text or "").strip()
     if value and "$" not in value and _LATEX_CMD_RE.search(value):
         return "$" + value + "$"
@@ -153,41 +170,98 @@ def _solution_like(text: str) -> bool:
                ("解：", "解:", "（1）", "(1)", "所以", "因此", "综上", "∵", "∴"))
 
 
-def _build(document: dict[str, Any], number: int, answer: str,
+def _existing_solution(document: dict[str, Any]) -> str:
+    return str(document.get("solution") or "").strip()
+
+
+def _build(document: dict[str, Any], number: int, record: dict[str, Any],
            rejected: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """一条答案 → 写入计划；校验不过就返回 None 并记拒绝原因。"""
+    """一条答案页记录 → 写入计划；答案与解析分别过门禁，各自只补空的。
+
+    逐字口径：answer/solution 原样写回，门禁只决定收不收、不替它改字；
+    选择题的 choice_keys 是从答案字母还原出的结构字段，不是改写答案正文。
+    """
     kind = str(document.get("type") or "")
-    if kind in _CHOICE_TYPES:
-        keys = normalize_choice(answer)
-        options = set(_option_keys(document))
-        if not keys:
-            rejected.append({"no": number, "answer": answer,
-                             "reason": "选择题答案不是单个选项字母（疑似解析正文）"})
-            return None
-        if kind == "single_choice" and len(keys) != 1:
-            rejected.append({"no": number, "answer": answer,
-                             "reason": "单选题答案必须是单个选项字母"})
-            return None
-        missing = [key for key in keys if key not in options]
-        if missing:
-            rejected.append({"no": number, "answer": answer,
-                             "reason": "答案字母 %s 不在选项里" % "".join(missing)})
-            return None
-        return {"no": number, "kind": "choice", "keys": keys, "answer": answer}
-    if kind == "fill_blank":
-        return {"no": number, "kind": "text", "answer": _text_answer(answer)}
-    if kind in _SOLUTION_TYPES:
-        if _solution_like(answer):
-            return {"no": number, "kind": "solution", "answer": answer}
-        return {"no": number, "kind": "text", "answer": _text_answer(answer)}
-    rejected.append({"no": number, "answer": answer,
-                     "reason": "题型「%s」不接受答案页回填" % (kind or "未知")})
-    return None
+    answer = str(record.get("answer") or "").strip()
+    solution = str(record.get("solution") or "").strip()
+    write: dict[str, Any] = {"no": number}
+    if answer and not _valid_existing(document):
+        if kind in _CHOICE_TYPES:
+            verdict = answer_quality.check_answer(answer, document, number)
+            if not verdict.ok:
+                keys = normalize_choice(verdict.text or answer)
+                options = set(_option_keys(document))
+                missing = [key for key in keys if key not in options]
+                if missing:
+                    rejected.append({"no": number, "part": "answer",
+                                     "answer": answer,
+                                     "reason": "答案字母 %s 不在选项里"
+                                               % "".join(missing)})
+                else:
+                    rejected.append({"no": number, "part": "answer",
+                                     "answer": answer,
+                                     "reason": "质量门禁：%s"
+                                               % "、".join(verdict.reasons)})
+            else:
+                # 只借门禁接受后的纯字母抽 keys；写回的答案仍是原页字母。
+                keys = normalize_choice(verdict.text or answer)
+                options = set(_option_keys(document))
+                if not keys:
+                    rejected.append({"no": number, "part": "answer", "answer": answer,
+                                     "reason": "选择题答案不是单个选项字母（疑似解析正文）"})
+                elif (problem := answer_extract.choice_key_problem(kind, keys)):
+                    rejected.append({"no": number, "part": "answer", "answer": answer,
+                                     "reason": problem})
+                else:
+                    missing = [key for key in keys if key not in options]
+                    if missing:
+                        rejected.append({"no": number, "part": "answer",
+                                         "answer": answer,
+                                         "reason": "答案字母 %s 不在选项里"
+                                                   % "".join(missing)})
+                    else:
+                        write.update({"kind": "choice", "keys": keys,
+                                      "answer": answer})
+        elif kind == "fill_blank":
+            verdict = answer_quality.check_answer(answer, document, number)
+            if not verdict.ok:
+                rejected.append({"no": number, "part": "answer", "answer": answer,
+                                 "reason": "质量门禁：%s" % "、".join(verdict.reasons)})
+            else:
+                write.update({"kind": "text", "answer": answer})
+        elif kind in _SOLUTION_TYPES:
+            verdict = answer_quality.check_answer(answer, document, number)
+            if not verdict.ok:
+                rejected.append({"no": number, "part": "answer", "answer": answer,
+                                 "reason": "质量门禁：%s" % "、".join(verdict.reasons)})
+            elif _solution_like(answer) and not solution:
+                # 旧模型把整段解析塞在 answer 时，仍按解析落；有独立 solution 就各归各位。
+                solution = answer
+            else:
+                write.update({"kind": "text", "answer": answer})
+        else:
+            rejected.append({"no": number, "part": "answer", "answer": answer,
+                             "reason": "题型「%s」不接受答案页回填" % (kind or "未知")})
+    if solution and not _existing_solution(document):
+        verdict = answer_quality.check_solution(solution, document, number)
+        if not verdict.ok:
+            rejected.append({"no": number, "part": "solution", "solution": solution,
+                             "reason": "解析质量门禁：%s" % "、".join(verdict.reasons)})
+        else:
+            write["solution"] = solution
+            write.setdefault("kind", "solution")
+    if not write.get("answer") and not write.get("solution"):
+        return None
+    return write
 
 
 def plan(items: list[dict[str, Any]], records: list[dict[str, Any]],
          warnings: list[str] | None = None) -> dict[str, Any]:
-    """题目清单 × 答案页记录 → 写入计划与体检账；纯函数，不改文档。"""
+    """题目清单 × 答案页记录 → 写入计划与体检账；纯函数，不改文档。
+
+    每条记录可同时带 answer 与 solution：答案只补空答案，解析只补空解析，
+    两者分别过门禁。已有合法答案不挡解析回填，已有解析也不挡答案回填。
+    """
     warnings = warnings if warnings is not None else []
     questions, duplicates = _questions_of(items)
     numbers = sorted(questions)
@@ -210,19 +284,23 @@ def plan(items: list[dict[str, Any]], records: list[dict[str, Any]],
     skipped: list[int] = []
     filled_numbers: set[int] = set()
     for number in sorted(answers):
-        answer = answers[number]
+        record = answers[number]
         if number not in questions:
-            dropped.append({"no": number, "answer": answer})
+            entry = {"no": number, "answer": record["answer"]}
+            if record["solution"]:
+                entry["solution"] = record["solution"]
+            dropped.append(entry)
             warnings.append("答案页第 %d 题在题目清单里没有对应题目，已丢弃" % number)
             continue
         _item, document = questions[number]
-        if _valid_existing(document):
-            skipped.append(number)
-            continue
-        built = _build(document, number, answer, rejected)
+        if record["solution"] and _existing_solution(document):
+            warnings.append("第 %d 题已有解析，答案页解析未覆盖" % number)
+        built = _build(document, number, record, rejected)
         if built is not None:
             writes.append(built)
             filled_numbers.add(number)
+        elif _valid_existing(document) or _existing_solution(document):
+            skipped.append(number)
     missing_answers = [number for number in numbers if number not in answers]
     if missing_answers:
         warnings.append("答案页没覆盖第 %s 题，保持留空（不猜、不复制别的题）"
@@ -241,7 +319,11 @@ def plan(items: list[dict[str, Any]], records: list[dict[str, Any]],
 
 def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
           warnings: list[str] | None = None) -> list[dict[str, Any]]:
-    """按计划原地补文档；只补空的，已有合法答案不覆盖。返回改动的 item 列表。"""
+    """按计划原地补文档；答案和解析各自只补空的，已有合法内容不覆盖。
+
+    一条写入可以同时带答案和解析：答案已合法时仍可继续补解析，反之亦然。
+    返回真正改动过的 item 列表（同一题只出现一次）。
+    """
     warnings = warnings if warnings is not None else []
     questions, _duplicates = _questions_of(items)
     changed: list[dict[str, Any]] = []
@@ -251,31 +333,37 @@ def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
         if entry is None:
             continue
         item, document = entry
-        if _valid_existing(document):
-            warnings.append("第 %d 题已有合法答案，保留不覆盖" % number)
-            continue
+        touched = False
         kind = str(write.get("kind") or "")
         answer = str(write.get("answer") or "").strip()
-        if kind == "choice":
-            keys = [str(key) for key in write.get("keys") or []]
-            document["answer"] = {"kind": "choice", "choice_keys": keys,
-                                  "final": "".join(keys)}
-            # 答案页是原卷印出来的答案：来源标记写 original（2026-12-08 三档口径），
-            # 老师据此知道这一颗不用怀疑。只在真写了 answer 的这一支落下，别处不动。
-            answer_extract.mark_answer_source(document, answer_extract.ANSWER_FROM_ORIGINAL)
-        elif kind == "text":
-            document["answer"] = {"kind": "text", "content": answer,
-                                  "final": answer}
-            answer_extract.mark_answer_source(document, answer_extract.ANSWER_FROM_ORIGINAL)
-        elif kind == "solution":
-            existing = str(document.get("solution") or "").strip()
+        if answer and not _valid_existing(document):
+            if kind == "choice":
+                keys = [str(key) for key in write.get("keys") or []]
+                document["answer"] = {"kind": "choice", "choice_keys": keys,
+                                      "final": "".join(keys)}
+                answer_extract.mark_answer_source(
+                    document, answer_extract.ANSWER_FROM_ORIGINAL)
+                touched = True
+            elif kind == "text":
+                document["answer"] = {"kind": "text", "content": answer,
+                                      "final": answer}
+                answer_extract.mark_answer_source(
+                    document, answer_extract.ANSWER_FROM_ORIGINAL)
+                touched = True
+        elif answer:
+            warnings.append("第 %d 题已有合法答案，保留不覆盖" % number)
+        solution = str(write.get("solution") or "").strip()
+        if solution:
+            existing = _existing_solution(document)
             if existing:
                 warnings.append("第 %d 题已有解析，答案页解析未覆盖" % number)
-                continue
-            document["solution"] = answer
-        else:
-            continue
-        changed.append(item)
+            else:
+                document["solution"] = question_text.break_solution_sentences(
+                    notation.clean(solution))["text"]
+                touched = True
+        if touched:
+            math_wrap.apply_document(document)
+            changed.append(item)
     return changed
 
 
@@ -313,5 +401,8 @@ def repair_misplaced_solutions(items: list[dict[str, Any]],
         number = document_no(document)
         warnings.append("第 %s 题 answer 里是解析正文（%d 字），已移入 solution，"
                         "answer 清空" % (number if number is not None else "?", len(text)))
+        document["solution"] = question_text.break_solution_sentences(
+            notation.clean(math_wrap.wrap_text(
+                str(document.get("solution") or ""))))["text"]
         changed.append(item)
     return changed

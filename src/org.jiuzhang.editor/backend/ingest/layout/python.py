@@ -10,16 +10,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..render import furniture as page_furniture
 from ..render import service as page_render
 from ..render.regions import (
     _HEAD_PAD_PT,
-    _PDF_FOOTER,
     _PDF_HEAD,
     _PDF_INSTRUCTION,
     _REGION_GAP_PT,
     _REGION_LABEL_LIMIT,
     _REGION_TEXT_LIMIT,
+    _is_furniture_line,
     _question_regions,
+    _split_mixed_lines,
 )
 
 _DEFAULT_DPI = 200.0
@@ -35,6 +37,7 @@ def detect(request: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 - 文本层坏掉只该降级，不该拖垮整批
         layout_pages = []
     by_page = {int(item["page"]): item for item in layout_pages}
+    lines_by_page = _cross_page_lines(layout_pages)
     pages: dict[int, list[dict[str, Any]]] = {}
     columns: dict[int, int] = {}
     for entry in entries:
@@ -53,15 +56,62 @@ def detect(request: dict[str, Any]) -> dict[str, Any]:
         if regions:
             pages[page_no] = regions
             columns[page_no] = count
+        if info:
+            lines_by_page[page_no] = _pixel_lines(
+                lines_by_page.get(page_no) or [], info, entry)
     ok = bool(pages)
     return {
         "ok": ok,
         "engine": "python",
         "pages": pages,
         "columns": columns,
+        "lines_by_page": lines_by_page,
         "detail": (f"本地文本层探出 {len(pages)} 页题块" if ok
                    else "本地文本层没有探出题块"),
     }
+
+
+def _cross_page_lines(layout_pages: list[dict[str, Any]]
+                      ) -> dict[int, list[dict[str, Any]]]:
+    """跨页续接用的行清单：剔重复页眉页脚、拆开同 block 的题号，仍留 PDF 点。"""
+    rows = [{"width": item.get("width_pt") or 0,
+             "height": item.get("height_pt") or 0,
+             "lines": item.get("lines") or []} for item in layout_pages]
+    try:
+        kept = page_furniture.filter_pages(rows)
+    except Exception:  # noqa: BLE001 - 页眉页脚判定坏了不该拖垮切题
+        kept = [row["lines"] for row in rows]
+    return {
+        int(item["page"]): [line for line in _split_mixed_lines(lines)
+                            if not _is_furniture_line(line,
+                                                      float(item["height_pt"]))]
+        for item, lines in zip(layout_pages, kept)
+    }
+
+
+def _pixel_lines(lines: list[dict[str, Any]], info: dict[str, Any],
+                 entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """PDF 点坐标 → 页图像素 y 向下；跨页/尾段判定和裁图用同一坐标系。"""
+    width = float(info.get("width_pt") or 0)
+    height = float(info.get("height_pt") or 0)
+    if width <= 0 or height <= 0:
+        return []
+    pixel_w, pixel_h = _pixels(entry, width, height)
+    scale_x, scale_y = pixel_w / width, pixel_h / height
+    out = []
+    for line in lines:
+        text = str(line.get("text") or "")
+        if not text:
+            continue
+        out.append({
+            "text": text,
+            "left": float(line["left"]) * scale_x,
+            "right": float(line["right"]) * scale_x,
+            "top": (height - float(line["top"])) * scale_y,
+            "bottom": (height - float(line["bottom"])) * scale_y,
+            "section": bool(line.get("section")),
+        })
+    return out
 
 
 def _arrange(info: dict[str, Any], entry: dict[str, Any],
@@ -78,8 +128,9 @@ def _arrange(info: dict[str, Any], entry: dict[str, Any],
 
 
 def _content_lines(info: dict[str, Any]) -> list[dict[str, Any]]:
+    height = float(info.get("height_pt") or 0)
     return [line for line in info.get("lines") or []
-            if not _PDF_FOOTER.search(str(line.get("text") or ""))]
+            if not _is_furniture_line(line, height)]
 
 
 def _column_split(info: dict[str, Any],

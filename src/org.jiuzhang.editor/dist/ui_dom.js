@@ -51,11 +51,10 @@
       var batchesEmptyEl = document.getElementById("edBatchesEmpty");
       var batchNoEl = document.getElementById("edBatchNo");
       var batchStatEl = document.getElementById("edBatchStat");
-      // 首屏两栏与它们之间的分隔条（分栏拖动改的是这两栏的宽度）。
+      // 首屏两栏（收集筐宽度跟文件名自适应，不再有两栏分隔条）。
       var batchesBodyEl = document.getElementById("edBatchesBody");
       var batchColEl = document.getElementById("edBatchCol");
       var basketColEl = document.getElementById("edBasketCol");
-      var batchSplitEl = document.getElementById("edBatchSplit");
       // 文件收集筐（军令 #27）：拖入、粘贴、点选都先落这里，【开始解析】才建批次。
       var basketEl = document.getElementById("edBasket");
       var basketFileEl = document.getElementById("edBasketFile");
@@ -268,7 +267,6 @@
       batchesBodyEl: batchesBodyEl,
       batchColEl: batchColEl,
       basketColEl: basketColEl,
-      batchSplitEl: batchSplitEl,
       basketEl: basketEl,
       basketFileEl: basketFileEl,
       basketEmptyEl: basketEmptyEl,

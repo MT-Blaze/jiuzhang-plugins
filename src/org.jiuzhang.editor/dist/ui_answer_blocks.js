@@ -2,8 +2,10 @@
  * ui_answer_blocks.js —— 画布每道题底部的「答案 / 解析」两块（2026-12-08）。
  *
  * 数据侧 answer 与 solution 是两个独立字段，渲染侧就各自成块：
- * 有值才画，两个都空就什么都不画。标题只是小灰字标签，不加框、不上底色。
- * 答案块标题右边带一枚来源角标（2026-12-08 三档口径）：
+ * 有值才画，两个都空就什么都不画。答案只高亮「答案：」+ 值这段文字，蓝底
+ * 宽度贴文字（不铺满整栏）；解析标题与答案标签同一套字形，青黛色、独占一行。
+ * 空答案/空解析仍整块不画。
+ * 答案块行尾带一枚来源角标（2026-12-08 三档口径）：
  * `original` 是原卷印的、最可信，不添噪；`solution` 细字「解析抽」；
  * `ai_solved` 细字「AI 推算」，暖琥珀、不用红；无标记（历史数据）不画。
  * AI 推算的那一枚，鼠标悬停（或键盘聚焦）显示解析里的结论句，没有就什么都不显示。
@@ -15,6 +17,35 @@
   function create(deps) {
     var el = deps.el;
     var appendBody = deps.appendBody;
+    // 答案解析都走富文本；答案要跟标签同一行，必须用 appendRich 往行内挂节点，
+    // 不能用 appendBody（它会另起 .ed-line 块，正好把「答案：」和值拆成两行）。
+    var appendRich = deps.appendRich || function (parent, text) {
+      parent.appendChild(document.createTextNode(String(text == null ? "" : text)));
+    };
+    // 显示层的小问切段（core_rich 单源）：内联（1）（2）各自另起一行，不动存储源码。
+    // 拿不到就退化为不切，保证旧环境照常显示。
+    var splitSubitems = deps.splitSubitems || function (text) { return [text]; };
+
+    /** 答案值按「小问标记」切成若干行：已有换行不丢，也不重复加空行。 */
+    function answerLines(text) {
+      var lines = [];
+      String(text == null ? "" : text).split(/\r?\n/).forEach(function (raw) {
+        var line = String(raw == null ? "" : raw).trim();
+        if (!line) return;
+        splitSubitems(line, true).forEach(function (segment) {
+          var clean = String(segment == null ? "" : segment).trim();
+          if (clean) lines.push(clean);
+        });
+      });
+      return lines;
+    }
+
+    /** 解析正文：把小问标记之前补成换行，交给 appendBody 现有的分行/悬挂缩进口径。 */
+    function analysisText(text) {
+      var source = String(text == null ? "" : text);
+      if (!source) return source;
+      return splitSubitems(source, false).join("\n");
+    }
 
     // 插件自己的反向域名扩展键：来源标记只认这一格（与后端 answer_extract 同源）。
     var EDITOR_NS = "org.jiuzhang.editor";
@@ -81,14 +112,45 @@
     }
 
     /** 一块 = 小灰标题 + 正文；正文空白就整块不出现（空标题比没有标题更糟）。 */
-    function appendBlock(parent, className, kind, label, text, tag) {
+    function appendBlock(parent, className, kind, label, text, tag, labelClass) {
       if (!parent || blank(text)) return null;
       var block = el("div", className);
       block.setAttribute("data-ed-block", kind);
-      var head = el("p", "ed-q-label", label);
+      var head = el("p", labelClass ? "ed-q-label " + labelClass : "ed-q-label", label);
       if (tag) head.appendChild(badge(tag));
       block.appendChild(head);
       appendBody(block, text);
+      parent.appendChild(block);
+      return block;
+    }
+
+    /**
+     * 答案行：外层只做块级定位；蓝底只挂在里层 .ed-q-answer-line 上，
+     * 它是 inline-block + fit-content，宽度从「答案：」到答案值为止，不铺满整栏。
+     * 值仍走富文本（公式/图片不丢），但不用 appendBody 起块；空答案整块不画。
+     * 来源角标放在蓝底外面，避免把高亮拉长到行尾。
+     */
+    function appendAnswer(parent, text, tag) {
+      if (!parent || blank(text)) return null;
+      var block = el("div", "ed-q-answer");
+      block.setAttribute("data-ed-block", "answer");
+      var line = el("span", "ed-q-answer-line");
+      line.appendChild(el("span", "ed-q-label", "答案："));
+      line.appendChild(document.createTextNode(" "));
+      var value = el("span", "ed-q-answer-value");
+      // 小问各自一行：行间用 <br>，标签只在第一行行首，天蓝底仍包住整段文字。
+      var lines = answerLines(text);
+      if (!lines.length) lines = [String(text == null ? "" : text).trim()];
+      lines.forEach(function (one, index) {
+        if (index) value.appendChild(document.createElement("br"));
+        appendRich(value, one);
+      });
+      line.appendChild(value);
+      block.appendChild(line);
+      if (tag) {
+        block.appendChild(document.createTextNode(" "));
+        block.appendChild(badge(tag));
+      }
       parent.appendChild(block);
       return block;
     }
@@ -104,8 +166,9 @@
         hint: from === "ai_solved" ? conclusionOf(source.analysis) : ""
       } : null;
       return {
-        answer: appendBlock(parent, "ed-q-answer", "answer", "答案", source.answer, tag),
-        analysis: appendBlock(parent, "ed-q-analysis", "analysis", "解析", source.analysis)
+        answer: appendAnswer(parent, source.answer, tag),
+        analysis: appendBlock(parent, "ed-q-analysis", "analysis", "解析",
+          analysisText(source.analysis), null, "ed-q-analysis-label")
       };
     }
 

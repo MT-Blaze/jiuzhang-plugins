@@ -69,7 +69,7 @@ def render_pages_raw(data: bytes, out_dir: Path,
                 try:
                     page_width, page_height = (float(value)
                                                for value in page.get_size())
-                    lines = _pdf_text_lines(page)
+                    lines = _pdf_text_lines(page, want_boxes=True)
                 finally:
                     page.close()
             except Exception:  # noqa: BLE001 - 单页文本层坏了照样出页图
@@ -192,7 +192,7 @@ def page_lines_raw(data: bytes) -> dict[str, Any]:
                 page = document[index]
                 try:
                     width, height = (float(value) for value in page.get_size())
-                    lines = _pdf_text_lines(page)
+                    lines = _pdf_text_lines(page, want_boxes=True)
                 finally:
                     page.close()
             except Exception:  # noqa: BLE001 - 单页读不出不影响别的页

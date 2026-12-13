@@ -11,6 +11,8 @@ from typing import Any
 
 from jzo_plugin_sdk.content import question_parser, question_text
 
+from . import answer_quality
+from . import math_wrap
 from . import solutions
 
 __all__ = ["apply_entry", "match_choice_keys"]
@@ -33,8 +35,11 @@ def match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[s
     letters = re.findall(r"[A-H]", upper)
     residue = re.sub(r"[A-H\s,，、;；]", "", upper)
     if letters and not residue:
-        keys = [item for item in letters if item in {option["key"] for option in options}]
-        return list(dict.fromkeys(keys))
+        known = {option["key"] for option in options}
+        # 答案里出现选项表没有的字母：整条拒收，绝不悄悄删掉缺的字母后落一个残答案。
+        if any(letter not in known for letter in letters):
+            return []
+        return list(dict.fromkeys(letters))
     for option in options:
         if option["content"].strip() == text:
             return [option["key"]]
@@ -64,34 +69,80 @@ def _existing_keys(answer: Any) -> list[str]:
     return []
 
 
+def _answer_from(document: dict[str, Any]) -> str:
+    own = (document.get("extensions") or {}).get("org.jiuzhang.editor")
+    return str(own.get("answer_from") or "") if isinstance(own, dict) else ""
+
+
+def _clear_answer_source(document: dict[str, Any]) -> None:
+    """答案清空后来源标记一并摘掉，避免「空答案」还挂着 original。"""
+    own = (document.get("extensions") or {}).get("org.jiuzhang.editor")
+    if isinstance(own, dict):
+        own.pop("answer_from", None)
+
+
+def _choice_problem(document: dict[str, Any], keys: list[str]) -> str:
+    """答案字母数硬校验（单选 1 / 多选 2–8），与落库收口同一口径。"""
+    from ..answer_extract import choice_key_problem
+
+    return choice_key_problem(str(document.get("type") or ""), keys)
+
+
 def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
-                warnings: list[str]) -> None:
+                warnings: list[str],
+                replace_suspicious: bool = False) -> dict[str, Any]:
     """把答案区的一条记录原地补进题目文档：**只填空**，已有内容一律不覆盖。
+
+    ``replace_suspicious=True`` 时例外：已有内容过不了质量门禁、而本次答案区
+    通过了门禁，就用这一份替换旧的可疑内容（批量重跑修坏数据的唯一入口）。
+    其余情况仍是「已有合法内容不覆盖」。
 
     有选项按选项字母回填，≥2 个字母判多选；缺选项时只有选择题记 choice 答案、
     不改题型也不造选项，解答/填空/证明题则答案留空只给警示（硬落 choice 会被
     契约整题拒收）；填空题写 text 答案；解答题不写答案。解析只在题目原本
     没有解析时补，清洗走与单题识别同一套 ``clean_recognized_text``。
+
+    返回 ``{"answer": Verdict, "solution": Verdict}`` 供批量回填统计
+    「通过 / 可疑」；没有对应部分时返回 ``None``。
     """
     label = "第 %d 题" % entry.no
-    incoming = str(entry.answer or "").strip()
+    gate: dict[str, Any] = {"answer": None, "solution": None}
+    raw_incoming = str(entry.answer or "").strip()
+    incoming_gate = (answer_quality.check_answer(raw_incoming, document, entry.no)
+                     if raw_incoming else None)
+    gate["answer"] = incoming_gate
+    if incoming_gate is not None and not incoming_gate.ok:
+        warnings.append("%s：答案可疑（%s），未回填"
+                        % (label, "、".join(incoming_gate.reasons)))
+    elif incoming_gate is not None and incoming_gate.fixed:
+        warnings.append("%s：答案已按题干规则修复（%s）"
+                        % (label, "、".join(incoming_gate.fixed[:4])))
+    incoming = incoming_gate.text if incoming_gate and incoming_gate.ok else ""
     options = document.get("options") or []
     existing = document.get("answer")
+    old_final = _existing_final(existing)
+    existing_gate = (answer_quality.check_answer(old_final, document, entry.no)
+                     if old_final else None)
+    replace_answer = bool(replace_suspicious and incoming and existing_gate
+                          and not existing_gate.ok)
     if incoming and options:
         keys = match_choice_keys(incoming, options)
         old_keys = _existing_keys(existing)
-        if keys:
+        problem = _choice_problem(document, keys) if keys else ""
+        if problem:
+            warnings.append("%s：%s，答案「%s」未写入" % (label, problem, incoming))
+        elif keys:
             if old_keys and sorted(old_keys) != sorted(keys):
-                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
-                                % (label, "".join(keys), "".join(old_keys)))
+                if replace_answer:
+                    _write_choice(document, keys)
+                    warnings.append("%s：旧答案可疑，已用答案区「%s」替换"
+                                    % (label, "".join(keys)))
+                else:
+                    warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                                    % (label, "".join(keys), "".join(old_keys)))
             elif not old_keys:
-                if len(keys) >= 2:
-                    document["type"] = "multiple_choice"
-                elif document.get("type") not in ("single_choice", "multiple_choice"):
-                    document["type"] = "single_choice"
-                document["answer"] = {"kind": "choice", "choice_keys": keys,
-                                      "final": "".join(keys)}
-        elif old_keys or _existing_final(existing):
+                _write_choice(document, keys)
+        elif old_keys or old_final:
             warnings.append("%s：答案区「%s」对不上选项，保留已有" % (label, incoming))
         else:
             warnings.append("%s：答案区「%s」对不上选项，留空" % (label, incoming))
@@ -104,7 +155,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
             # 缺选项的解答/填空/证明题落 choice 答案会被契约整题拒收
             # （解答/证明只收 text/expression/proof），题干也跟着丢。这里只警示、
             # 答案留空，题干原样保留，等选项补齐或人工改题型后再回填。
-            if old_keys or _existing_final(existing):
+            if old_keys or old_final:
                 warnings.append("%s：答案区「%s」是选项字母，但本题是%s且没有选项，"
                                 "保留已有答案，未按选项回填"
                                 % (label, "".join(keys), _type_label(document)))
@@ -112,19 +163,31 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
                 warnings.append("%s：答案区「%s」是选项字母，但本题是%s且没有选项，"
                                 "答案留空；补上选项后才会按选择答案回填"
                                 % (label, "".join(keys), _type_label(document)))
-        elif old_keys or _existing_final(existing):
-            warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
-                            % (label, "".join(keys), _existing_final(existing)))
-        else:
+        elif _choice_problem(document, keys):
+            warnings.append("%s：%s，答案「%s」未写入"
+                            % (label, _choice_problem(document, keys), incoming))
+        elif old_keys and sorted(old_keys) != sorted(keys):
+            if replace_answer:
+                final = "".join(keys)
+                document["answer"] = {"kind": "choice", "choice_keys": keys,
+                                      "final": final}
+                warnings.append("%s：旧答案可疑，已用答案区「%s」替换"
+                                % (label, final))
+            else:
+                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                                % (label, "".join(keys), "".join(old_keys)))
+        elif not old_keys:
             final = "".join(keys)
             document["answer"] = {"kind": "choice", "choice_keys": keys, "final": final}
             warnings.append("%s：题目缺选项，答案「%s」已按速查表记录，待选项修复后再校验"
                             % (label, final))
-    elif incoming and (entry.kind == "fill" or document.get("type") == "fill_blank"):
+    elif incoming and (document.get("type") == "fill_blank"
+                       or (entry.kind == "fill" and entry.from_section)):
+        # 本来就填空，或答案卷「三、填空题」分节明确判定为填空，才改判；
+        # 速查表里「4、x」这类没有分节信息的 fill 不能把解答题改判成填空题
+        # （B-001 契约回归）。
         if entry.kind == "fill" and not options:
             document["type"] = "fill_blank"
-        # 题型可能刚被答案区从 solution 改成 fill_blank：题干必须重洗作答位，
-        # 否则会出现「填空题却没有 \fillin」的文档。
         cleaned = question_text.clean_recognized_text(
             str(document.get("stem") or ""), "fill_blank", label)
         document["stem"] = cleaned["text"]
@@ -132,21 +195,106 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         if question_parser.count_blanks(document["stem"]) == 0:
             warnings.append("%s：已判为填空题，但题干里没有可识别的空位，请人工补答题位"
                             % label)
-        old_final = _existing_final(existing)
         if old_final and old_final != incoming:
-            warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
-                            % (label, incoming, old_final))
+            if replace_answer:
+                document["answer"] = {"kind": "text", "content": incoming,
+                                      "final": incoming}
+                warnings.append("%s：旧答案可疑，已用答案区「%s」替换"
+                                % (label, incoming))
+            else:
+                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                                % (label, incoming, old_final))
         elif not old_final:
             document["answer"] = {"kind": "text", "content": incoming,
                                   "final": incoming}
+    elif incoming and (entry.kind == "solution"
+                       and str(document.get("type") or "") in ("solution", "proof")):
+        # 详细解析卷的解答题：短答案记为 text 答案，整段过程并入解析；
+        # 速查表误判成 fill 的记录不走这里，宁可留空也不改题型。
+        old_solution = str(document.get("solution") or "").strip()
+        if old_final and old_final != incoming:
+            if replace_answer:
+                document["answer"] = {"kind": "text", "content": incoming,
+                                      "final": incoming}
+                warnings.append("%s：旧答案可疑，已用答案区「%s」替换"
+                                % (label, incoming))
+            else:
+                warnings.append("%s：答案「%s」与已有「%s」不一致，保留已有"
+                                % (label, incoming, old_final))
+        elif not old_final:
+            # 解析器已把【答案】与【解析】分开：长且没有解析正文的才是整段过程；
+            # 带「(1)(2)」的短答案按 text 答案落，别整段塞进解析。
+            if len(incoming) >= 150 and not entry.solution and not old_solution:
+                document["solution"] = incoming
+            else:
+                document["answer"] = {"kind": "text", "content": incoming,
+                                      "final": incoming}
+    elif incoming and entry.kind == "fill":
+        warnings.append("%s：答案区「%s」是填空答案，但本题是%s，未回填"
+                        % (label, incoming, _type_label(document)))
+    old_bad = bool(existing and existing_gate and not existing_gate.ok)
+    derived_bad = False
+    if existing and _answer_from(document) == "solution":
+        solution_text = str(document.get("solution") or "").strip()
+        derived_bad = bool(solution_text and not answer_quality.check_solution(
+            solution_text, document, entry.no).ok)
+    if (replace_suspicious and (old_bad or derived_bad)
+            and incoming_gate is not None and not incoming_gate.ok):
+        # 旧答案是上次回填留下的碎片、本次答案区也过不了门禁：两边都不可信，
+        # 宁可按「可疑」清空留待重识别，也不再让碎片挂在答案位上。
+        # 旧答案若是从「可疑解析」里抽出来的（answer_from=solution），同样不算数。
+        current = document.get("answer")
+        if current is existing or _existing_final(current) == old_final:
+            document.pop("answer", None)
+            _clear_answer_source(document)
+            reason = ("、".join(existing_gate.reasons) if old_bad
+                      else "原答案从可疑解析中抽取")
+            warnings.append("%s：旧答案可疑（%s），本次答案区也未通过门禁"
+                            "（%s），已清空留待重识别"
+                            % (label, reason, "、".join(incoming_gate.reasons)))
     if entry.solution:
         old_solution = str(document.get("solution") or "").strip()
         polished = question_text.clean_recognized_text(entry.solution, "", "解析")
         warnings.extend(polished["warnings"])
         new_solution = question_parser.normalize_latex(polished["text"]).strip()
+        solution_gate = (answer_quality.check_solution(new_solution, document, entry.no)
+                         if new_solution else None)
+        gate["solution"] = solution_gate
+        if solution_gate is not None and not solution_gate.ok:
+            warnings.append("%s：解析可疑（%s），未回填"
+                            % (label, "、".join(solution_gate.reasons)))
+            new_solution = ""
+        elif solution_gate is not None and solution_gate.fixed:
+            warnings.append("%s：解析已按题干规则修复（%s）"
+                            % (label, "、".join(solution_gate.fixed[:4])))
+        if solution_gate is not None and solution_gate.ok:
+            new_solution = solution_gate.text
         if not new_solution:
-            return
+            return gate
+        existing_solution_gate = (
+            answer_quality.check_solution(old_solution, document, entry.no)
+            if old_solution else None)
+        replace_solution = bool(replace_suspicious and old_solution
+                                and existing_solution_gate
+                                and not existing_solution_gate.ok)
         if old_solution and old_solution != new_solution:
-            warnings.append("%s：解析与已有内容不一致，保留已有" % label)
+            if replace_solution:
+                document["solution"] = new_solution
+                warnings.append("%s：旧解析可疑，已用答案卷解析替换" % label)
+            else:
+                warnings.append("%s：解析与已有内容不一致，保留已有" % label)
         elif not old_solution:
             document["solution"] = new_solution
+    # 解析回填与题干同一套包装口径：裸坐标、区间、集合关系式与 1～2 个大写变量
+    # 补 $...$；已有的公式段与 LaTeX 命令原样保留。
+    math_wrap.apply_document(document)
+    return gate
+
+
+def _write_choice(document: dict[str, Any], keys: list[str]) -> None:
+    if len(keys) >= 2:
+        document["type"] = "multiple_choice"
+    elif document.get("type") not in _CHOICE_TYPES:
+        document["type"] = "single_choice"
+    document["answer"] = {"kind": "choice", "choice_keys": keys,
+                          "final": "".join(keys)}

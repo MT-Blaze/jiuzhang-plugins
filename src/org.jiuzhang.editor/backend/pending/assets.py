@@ -239,15 +239,27 @@ def pool_asset_path(name: str) -> Path:
 
 
 def rewrite_asset_uris(document: dict[str, Any], mapping: dict[str, str]) -> None:
-    """把文档里的配图 uri 换一批：``mapping`` 是「旧 uri → 新 uri」。"""
+    """把文档里的配图 uri 换一批：``mapping`` 是「旧 uri → 新 uri」。
+
+    正文（题干 / 选项 / 解析）是 Markdown 文本，图引用直接写在里面；入库时
+    配图从 pending 搬进 uploads，正文里的旧地址必须一起换，否则主库里的图会 404。
+    """
     images = document.get("images")
-    if not isinstance(images, list):
-        return
-    for image in images:
-        if isinstance(image, dict):
-            new_uri = mapping.get(str(image.get("uri") or ""))
-            if new_uri:
-                image["uri"] = new_uri
+    if isinstance(images, list):
+        for image in images:
+            if isinstance(image, dict):
+                new_uri = mapping.get(str(image.get("uri") or ""))
+                if new_uri:
+                    image["uri"] = new_uri
+    for key in ("stem", "solution"):
+        value = document.get(key)
+        if isinstance(value, str) and value:
+            document[key] = rewrite_uri_text(value, mapping)
+    options = document.get("options")
+    if isinstance(options, list):
+        for option in options:
+            if isinstance(option, dict) and isinstance(option.get("content"), str):
+                option["content"] = rewrite_uri_text(option["content"], mapping)
 
 
 def _referenced_names(table: str, columns: tuple[str, ...], names: Iterable[str],
@@ -560,9 +572,9 @@ def remove_uploaded_copies(mapping: dict[str, str]) -> None:
 def rewrite_uri_text(text: str, mapping: dict[str, str]) -> str:
     """把正文（解析、题干）里出现的旧 uri 换成新 uri。
 
-    :func:`rewrite_asset_uris` 只改 ``images`` 数组；解析正文是 Markdown 文本，
-    图引用就写在里面，「新增解析」并进去的那段必须换一遍，不然主库解法里的图
-    指向的还是池子目录。
+    :func:`rewrite_asset_uris` 还改 ``images`` 数组与题干/选项正文；解析正文也是
+    Markdown 文本，图引用就写在里面，「新增解析」并进去的那段必须换一遍，
+    不然主库解法里的图指向的还是池子目录。
     """
     body = str(text or "")
     for old_uri, new_uri in (mapping or {}).items():

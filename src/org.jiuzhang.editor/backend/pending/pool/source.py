@@ -146,6 +146,13 @@ def update_document(pool_id: str, patch: Any) -> dict[str, Any]:
             document["solution"] = solution
         else:
             document.pop("solution", None)
+    # 手工改源码也是答案写入口：单选恰好 1 个、多选 2–8 个、字母在选项里；
+    # 不合规就整次拒绝，绝不静默改题型或把残答案写回池子。
+    from ...ingest import answer_extract
+
+    problems = answer_extract.enforce_choice_answer(document)
+    if problems:
+        raise PendingError("答案不合规，未写回池：" + "；".join(problems))
     if document == before:
         return {"ok": True, "pool_id": str(row["pool_id"]), "changed": [],
                 "message": "源码没有变化，未写池。"}

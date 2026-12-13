@@ -63,6 +63,34 @@ def context_of(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _image_ids(value: Any) -> list[str]:
+    """选项图 id 清单：只留合法字符串，最多 4 张（契约上限）。"""
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item) for item in value if str(item or "").strip()][:4]
+
+
+def merge_images(local: Any, incoming: Any) -> list[dict[str, Any]]:
+    """本地图在前、新图在后，按 id 去重；本地整题截图一张都不丢。"""
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in (local, incoming):
+        for image in group if isinstance(group, list) else []:
+            if not isinstance(image, dict):
+                continue
+            image_id = str(image.get("id") or "").strip()
+            if image_id and image_id in seen:
+                continue
+            if image_id:
+                seen.add(image_id)
+            item = dict(image)
+            if not str(item.get("role") or "").strip():
+                # 老题的整题对照图没有 role；契约要求必填，按题干图收口。
+                item["role"] = "stem"
+            merged.append(item)
+    return merged
+
+
 def document_from_ai(question: dict[str, Any], base: dict[str, Any],
                      task: str = "") -> dict[str, Any]:
     """AI 识别结果 → 契约题目；题图与来源沿用本地切题那一条，绝不丢。
@@ -73,11 +101,19 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
     """
     from ..service import DEFAULT_DIFFICULTY, _document
 
-    options = [
-        {"key": str(option.get("key") or ""), "content": str(option.get("content") or "")}
-        for option in (question.get("options") or [])
-        if isinstance(option, dict) and str(option.get("content") or "").strip()
-    ]
+    options = []
+    for option in (question.get("options") or []):
+        if not isinstance(option, dict):
+            continue
+        item = {
+            "key": str(option.get("key") or ""),
+            "content": str(option.get("content") or ""),
+        }
+        image_ids = _image_ids(option.get("image_ids"))
+        if image_ids:
+            item["image_ids"] = image_ids
+        if item["content"].strip() or image_ids:
+            options.append(item)
     kind, reason = type_guard.resolve_type(
         question.get("type"), options=options, answer=question.get("answer"))
     if kind is None:
@@ -91,6 +127,13 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
         str(question.get("question_no")
             or (base.get("source") or {}).get("question_no") or ""),
     )
+    # _document 只认选项正文；纯图选项的 image_ids 在它之后按标号挂回去。
+    ai_options = {str(option.get("key") or "").upper(): option
+                  for option in options}
+    for option in document.get("options") or []:
+        source_option = ai_options.get(str(option.get("key") or "").upper())
+        if source_option and source_option.get("image_ids"):
+            option["image_ids"] = _image_ids(source_option["image_ids"])
     # _document 按选项/空位反推题型；AI 已给出合法五型时必须原样保留，
     # 否则 proof 会被降成 solution、multiple_choice 会被答案字母数改成单选。
     document["type"] = kind
@@ -102,8 +145,9 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
         source["question_no"] = str(question["question_no"])
     if source:
         document["source"] = source
-    if base.get("images"):
-        document["images"] = list(base["images"])
+    images = merge_images(base.get("images"), question.get("images"))
+    if images:
+        document["images"] = images
     # 单题识别、批量 AI 补与审核重认都从这里落地：按调用它的任务类型分流
     # （转写 = original，解题/认不出 = ai_solved），标记只在真有答案时写。
     if str(type_guard.answer_text(document.get("answer")) or "").strip():
@@ -118,8 +162,9 @@ def merge_local(incoming: dict[str, Any], local: dict[str, Any]) -> dict[str, An
     """云端正文字段替换，题图、来源与页面定位仍用本地那一条。"""
     if local.get("source"):
         incoming["source"] = dict(local["source"])
-    if local.get("images"):
-        incoming["images"] = list(local["images"])
+    images = merge_images(local.get("images"), incoming.get("images"))
+    if images:
+        incoming["images"] = images
     return incoming
 
 
@@ -140,18 +185,26 @@ def _failure_text(error: BaseException) -> str:
 
 
 def save_back(item: dict[str, Any], document: dict[str, Any], batch_id: str,
-              origin: str, failure: list[str] | None = None) -> bool:
+              origin: str, failure: list[str] | None = None,
+              assets: list[dict[str, Any]] | None = None) -> bool:
     """单题回填；失败只丢这一道，不拖垮整批。
 
     failure 传一个空列表时，失败会把成因（契约字段错误前几条）追加进去，
     调用方据此写进 route 失败清单的 detail；不传就仍是纯布尔判断。
+    assets 是本次新增配图的 data URL 清单（如整卷选项图），由 ``save_draft``
+    落进 ``pending_assets/`` 并把文档里的空 uri 改写成池内地址。
     """
     from ...pending import service
 
+    payload: dict[str, Any] = {
+        "question": document, "pending_id": item.get("id"),
+        "page_no": item.get("page_no", 1),
+    }
+    if assets:
+        payload["assets"] = assets
     try:
         service.save_draft(
-            [{"question": document, "pending_id": item.get("id"),
-              "page_no": item.get("page_no", 1)}],
+            [payload],
             batch_id=batch_id,
             origin=origin,
         )

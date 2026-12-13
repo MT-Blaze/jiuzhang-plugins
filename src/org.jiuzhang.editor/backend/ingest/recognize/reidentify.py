@@ -91,7 +91,8 @@ async def _whole_question(entry: dict[str, Any], png: bytes,
             return {"ok": False, "detail": "云端 AI OCR 识别失败：%s" % str(exc)[:200]}
         if not outcome.get("ok") or not outcome.get("question"):
             return {"ok": False, "detail": str(outcome.get("detail") or "云端 AI OCR 没认出这道题")}
-        return {"ok": True, "question": outcome["question"]}
+        return {"ok": True, "question": outcome["question"],
+                "figure_assets": list(outcome.get("figure_assets") or [])}
     if step == "vlm_local":
         ready = await asyncio.to_thread(
             vlm_service.ensure_ready, str(entry.get("id") or "").removeprefix("vlm_"))
@@ -220,7 +221,14 @@ async def reidentify(pending_id: str, seat_id: str, target: str = "question",
         extensions[recognize_formula.EDITOR_NS] = editor
     if extensions:
         document["extensions"] = extensions
-    if not recognize_shared.save_back(item, document, batch_id, "review.reidentify"):
+    figure_assets = outcome.get("figure_assets") or []
+    # 无配图时保持旧的四参调用（测试与历史调用方按这一条字面量收口）。
+    if figure_assets:
+        saved = recognize_shared.save_back(
+            item, document, batch_id, "review.reidentify", assets=figure_assets)
+    else:
+        saved = recognize_shared.save_back(item, document, batch_id, "review.reidentify")
+    if not saved:
         reason = "重认结果回填失败（池子写入被拒），原样保留。"
         _attach_failure(batch_id, pending_id, reason, "")
         return {"ok": False, "code": "SAVE_FAILED", "detail": reason}

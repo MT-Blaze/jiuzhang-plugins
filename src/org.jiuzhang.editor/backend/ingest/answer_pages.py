@@ -28,7 +28,9 @@ __all__ = ["backfill", "detect_answer_pages", "recognize_page_batch"]
 MAX_PAGES_PER_CALL = 4
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 REQUEST_TIMEOUT = 180
-MAX_TOKENS = 4000
+# 答案页现在同时返回 answer + solution，单页长解析比旧版更容易撞到上限；
+# 调高的是输出上限，模型按原页内容实际输出，不会平白多烧 token。
+MAX_TOKENS = 8000
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
          ".webp": "image/webp"}
 
@@ -41,16 +43,20 @@ _SINGLE_LETTER_RE = re.compile(r"[A-H]")
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 
 ANSWER_PROMPT = r"""你是试卷答案页转录助手。下面给你同一份试卷的答案页图片，按原卷页序排列。
+只做逐字转录：原页印了什么就照抄什么，不改写、不修正、不补全、不润色、不自己解题。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。格式：
-{"answers":[{"no":1,"answer":"A"},{"no":6,"answer":"解：..."}]}
+{"answers":[{"no":1,"answer":"A","solution":""},{"no":6,"answer":"(1) 2","solution":"解：..."}]}
 规则：
-- no 是原卷题号（整数）；answer 只照抄答案页上该题印出的答案或结论。
-- 选择题只写选项字母（如 "A" 或 "AB"），不要写选项内容；填空题写答案文本；
-  解答题写该题的解答正文（保留数学公式）。
+- no 是原卷题号（整数），必须与答案页上印的题号一致。
+- answer 只照抄答案页上该题印出的答案或结论；解析里没有单列答案就留空字符串 ""。
+- solution 只照抄答案页上该题印出的解析/解答正文；原页没有解析就留空字符串 ""。
+- 选择题的 answer 只写选项字母（如 "A" 或 "AB"），不要写选项内容；不要用选项内容反推字母。
+- 填空题的 answer 写原页印出的答案文本；解答题把原页的解答正文放进 solution。
+- answer 和 solution 都必须是原页文字，保持公式、符号、顺序原样；看不清就不输出那一条。
 - 答案页可能是「题号 1 2 3…」加「答案 A B C…」的速查表，也可能是逐题「17. 解：…」，
-  两种都要读。
-- 图里没有的题不要输出；看不清就不输出那一条；绝不编造、绝不自己解题、绝不按顺序补题号。
-- 同一题在多张图重复出现时，保留第一次出现的完整答案。
+  两种都要读；速查表通常只有 answer，solution 留空。
+- 图里没有的题不要输出；绝不编造、绝不自己解题、绝不按顺序补题号、绝不补写原页没有的解析。
+- 同一题在多张图重复出现时，保留第一次出现的完整内容；两段内容不同就保留第一次。
 - 如果某张图不是答案页（只有题干和选项、没有印答案），不要为它返回任何条目。
 - 只输出纯 JSON，不要任何别的内容。"""
 
@@ -297,7 +303,11 @@ def _unwrap(content: str) -> str:
 
 
 def _parse_answers(content: str) -> list[dict[str, Any]]:
-    """模型输出 → [{no, answer}]；解析不出就空，绝不猜。"""
+    """模型输出 → [{no, answer, solution}]；解析不出就空，绝不猜。
+
+    answer 与 solution 都按原页逐字接收，只去掉模型包在外面的空白；两个字段
+    都为空才丢弃。解析字段允许为空（速查表通常只有答案），不拿答案去补解析。
+    """
     text = _unwrap(content)
     if not text:
         return []
@@ -317,9 +327,10 @@ def _parse_answers(content: str) -> list[dict[str, Any]]:
         except (TypeError, ValueError):
             continue
         answer = str(entry.get("answer") or "").strip()
-        if number <= 0 or not answer:
+        solution = str(entry.get("solution") or "").strip()
+        if number <= 0 or (not answer and not solution):
             continue
-        answers.append({"no": number, "answer": answer})
+        answers.append({"no": number, "answer": answer, "solution": solution})
     return answers
 
 
@@ -347,7 +358,7 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     try:
         result = await client.chat_completion(
             system_prompt=ANSWER_PROMPT,
-            user_message="共 %d 张答案页图片，请按要求只输出答案 JSON。" % len(images),
+            user_message="共 %d 张答案页图片，请逐字转录每题的答案与解析，只输出 JSON。" % len(images),
             # 答案页整页识别是独立角色：task 与逐题识别分开，定位写页号。
             temperature=0.0, max_tokens=MAX_TOKENS, images=images,
             task="answer_page", spot="第 %s 页" % _page_label(used))
@@ -422,8 +433,8 @@ async def backfill(batch_id: str, layout: dict[str, Any] | None,
     """整页识别答案页并按题号回填；任何异常都不许拖垮本批识别。"""
     try:
         return await _run_backfill(batch_id, layout, route)
-    except Exception as exc:  # noqa: BLE001 - 答案页只是增强，失败退回本地速查表
-        _warn(route, "答案页识别异常（%s），已退回本地速查表" % str(exc)[:200])
+    except Exception as exc:  # noqa: BLE001 - 答案页只是增强，失败留空
+        _warn(route, "答案页识别异常（%s），未回填" % str(exc)[:200])
         return {"handled": False}
 
 
@@ -432,7 +443,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
     """backfill 的实体：读页图 → 判页 → 云端整页识别 → join 回填。"""
     try:
         snapshot = service.list_batch_questions(batch_id)
-    except Exception:  # noqa: BLE001 - 读不到就退回本地回填，不让整批失败
+    except Exception:  # noqa: BLE001 - 读不到就当没有答案页，不让整批失败
         return {"handled": False}
     items = snapshot.get("items") or []
     page_images = snapshot.get("page_images") or []
@@ -445,7 +456,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
         return {"handled": False}
     binding = ai_center.resolve_task("ocr")
     if not binding.is_configured:
-        _warn(route, "答案页 %d 页，但【视觉识别(OCR)】未指派可用模型，未整页识别"
+        _warn(route, "答案页 %d 页未识别：未指派【视觉识别(OCR)】可用模型，未回填"
               % len(pages))
         return {"handled": False, "pages": pages}
     outcome = await recognize_page_batch(pages, binding=binding)
