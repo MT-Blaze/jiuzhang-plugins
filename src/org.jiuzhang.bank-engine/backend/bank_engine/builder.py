@@ -32,6 +32,7 @@ from . import (
     migrate_v23,
     migrate_v24,
     migrate_v25,
+    migrate_v26,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -57,8 +58,6 @@ BASE_TABLES: tuple[str, ...] = (
     "exams",
     "exam_school_map",
     "dim_knowledge_points",
-    "dim_exam_points",
-    "knowledge_exam_map",
     "chapter_knowledge_map",
     "knowledge_module_map",
     "ingest_batches",
@@ -75,7 +74,6 @@ BASE_TABLES: tuple[str, ...] = (
     "question_supplements",
     "question_usage",
     "question_tag_states",
-    "question_exam_map",
     "question_knowledge_map",
     "dict_subject_thoughts",
     "dict_solution_methods",
@@ -86,7 +84,6 @@ BASE_TABLES: tuple[str, ...] = (
     "question_extensions",
     "legacy_textbook_map",
     "bank_meta",
-    "exam_focus_nodes",
 )
 CREATE_TABLE_RE = re.compile(
     r"CREATE\s+(?:VIRTUAL\s+)?TABLE\s+([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE
@@ -169,7 +166,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
     if version == paths.SCHEMA_VERSION:
         return False
     if version not in (
-        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
+        24, 25,
     ):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
@@ -214,6 +212,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v24.upgrade(conn)
     if version < 25:
         migrate_v25.upgrade(conn)
+    if version < 26:
+        migrate_v26.upgrade(conn)
     return True
 
 

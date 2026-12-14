@@ -28,6 +28,23 @@ _PLACEHOLDER_HEADS = ("（自动切题", "（待识别", "（自动 OCR", "（�
 MAX_STEM_CHARS_WITHOUT_SYMBOL = 120
 
 
+def is_placeholder(document: Any) -> bool:
+    """题目文档是否只是「待录入」占位壳（自动切题/待识别/正在解析）。
+
+    占位题还没有真实题干与答案锚点，答案页记录默认不得按题号硬匹配进来；
+    ``meta.placeholder`` / 顶层 ``placeholder`` 也认，便于未来显式标记。
+    """
+    if not isinstance(document, dict):
+        return False
+    if document.get("placeholder"):
+        return True
+    meta = document.get("meta")
+    if isinstance(meta, dict) and meta.get("placeholder"):
+        return True
+    stem = str(document.get("stem") or "").strip()
+    return ("自动切题" in stem) or stem.startswith(_PLACEHOLDER_HEADS)
+
+
 def _options(document: dict[str, Any]) -> list[dict[str, Any]]:
     raw = document.get("options")
     return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []

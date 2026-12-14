@@ -37,7 +37,6 @@ _ENTITY = [
 
 _TEACHING = [
     {"table": "dim_knowledge_points", "name": "知识点", "desc": "模块下挂知识点（v20）：双击改名、拖拽排序；教材章节是对照标签页。", "sub": "knowledge-modules"},
-    {"table": "dim_exam_points", "name": "考点", "desc": "知识点下挂考点：新增 / 改名 / 辅助知识点标签。", "sub": "knowledge-modules"},
     {"table": "dict_subject_thoughts", "name": "学科思想", "desc": "数形结合、分类讨论等思想标签。"},
     {"table": "dict_solution_methods", "name": "解题方法", "desc": "配方法、换元法等 method 标签。"},
     {"table": "dict_core_competencies", "name": "核心素养", "desc": "三会导向的核心素养表现。"},

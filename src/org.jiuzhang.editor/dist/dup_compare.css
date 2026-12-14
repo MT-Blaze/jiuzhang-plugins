@@ -1,28 +1,14 @@
 /* dup_compare.css —— 查重三栏变身与裁判台（军令·查重三栏）。
    整块独立：删掉这三条 <link>/<script> 与按钮，原审核界面不受影响。 */
 
-/* ---------- 画布：原图栏左移淡出，工作台吃满整行 ---------- */
+/* ---------- 画布：工作台吃满整行（原图栏已下架） ---------- */
 
 .ed-cols {
   transition: grid-template-columns 280ms ease;
 }
 
 .ed-cols[data-compare="true"] {
-  grid-template-columns: 0 0 minmax(0, 1fr);
-}
-
-.ed-col-image {
-  transition: opacity 220ms ease, transform 260ms ease;
-}
-
-.ed-cols[data-compare="true"] .ed-col-image {
-  opacity: 0;
-  transform: translateX(-28px);
-  pointer-events: none;
-}
-
-.ed-cols[data-compare="true"] > #edSplitImage {
-  opacity: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* ---------- 第三栏：原题渲染从右侧滑出 ---------- */
@@ -288,7 +274,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .ed-cols,
-  .ed-col-image,
   .ed-workbench-panes > .ed-col-original {
     transition: none !important;
   }

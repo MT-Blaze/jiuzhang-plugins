@@ -102,7 +102,7 @@
   /** 二级标签的内容：联动 / 章节树 / 单表（单表一律可增删改）。 */
   function renderSub(host, sub, ctx, category) {
     if (sub.mode === "module-linkage") {
-      // v20 主线：模块 → 知识点 → 考点；章节只在「教材对照」里看。
+      // v20 主线：模块 → 知识点；章节只在「教材对照」里看。
       if (window.DcModuleTree) window.DcModuleTree.mount(host, ctx);
       return;
     }

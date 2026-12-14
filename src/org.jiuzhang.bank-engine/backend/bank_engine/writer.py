@@ -201,7 +201,7 @@ def _insert_maps(
     *,
     include_knowledge: bool = True,
 ) -> None:
-    """v18 停写 question_exam_map（考点降级只读）；知识点关系仍属问法层。"""
+    """v26 考点链路已删表，只写问法层的知识点关系。"""
     if include_knowledge:
         for point_id in dict.fromkeys(question.knowledge_point_ids):
             conn.execute(
@@ -309,13 +309,12 @@ def replace_question(
     schema_version: str | None,
     manage_transaction: bool = True,
     allow_missing_answer: bool = False,
-    replace_exam_points: bool = True,
     replace_knowledge_points: bool = True,
 ) -> None:
-    """整题覆盖：题干层 upsert + 问法层先清后插；关系表按调用方显式授权才重建。
+    """整题覆盖：题干层 upsert + 问法层先清后插；知识点关系按调用方显式授权才重建。
 
-    调用方没在文档里提考点/知识点时必须传 ``False``，否则编辑一次题干就会
-    把老师挂好的关系全部删空。导入与整档替换仍默认全量重建。
+    调用方没在文档里提知识点时必须传 ``False``，否则编辑一次题干就会
+    把老师挂好的知识点删空。导入与整档替换仍默认全量重建。
     """
     validate_question(conn, question, allow_missing_answer=allow_missing_answer)
     row = conn.execute(

@@ -42,7 +42,7 @@
   }
 
   function bind() {
-    bindSplit(document.getElementById("edSplitImage"), "image");
+    // 原图栏已下架：画布只剩源码 / 渲染两栏，只保留两栏之间的分隔条。
     bindSplit(document.getElementById("edSplitSource"), "source");
     document.addEventListener("focusin", function (event) {
       var node = event.target;

@@ -1,8 +1,8 @@
 /**
- * 知识点与考点树 · 六级行内新增（2026-11-13）：
- * 版本 → 册次 → 章 → 节 → 知识点 → 考点，点子节点列表末尾的幽灵行就地长出输入框，
+ * 知识点树 · 五级行内新增（2026-11-13）：
+ * 版本 → 册次 → 章 → 节 → 知识点，点子节点列表末尾的幽灵行就地长出输入框，
  * 不再弹 Modal；编码不上界面，版本 / 册次 / 章由前端签发 custom_*，
- * 知识点 / 考点由后端签发；排序一律取同级最大值 + 1，界面按 sort_order 渲染。
+ * 知识点由后端签发；排序一律取同级最大值 + 1，界面按 sort_order 渲染。
  * 整块下架：删本文件、linkage_tree.js 的 DcLinkageAdd 调用与幽灵行样式即可。
  */
 (function () {
@@ -156,27 +156,8 @@
     });
   }
 
-  /** 考点挂在知识点下：编码与排序同样由后端签发 / 续排。 */
-  function examPoint(spec) {
-    return T().inlineAdd({
-      host: spec.host,
-      before: spec.before,
-      anchor: spec.anchor,
-      lines: lines(spec.prefix),
-      guide: guide(spec.prefix),
-      rowClass: rowClass(),
-      placeholder: "新考点名，如 判断函数奇偶性",
-      defaultValue: "新考点",
-      label: "考点名称",
-      url: "/api/bank/engine/linkage/points/" + spec.point.id + "/exam-points",
-      payload: function (name) { return { name: name }; },
-      onSaved: spec.onDone,
-      failTitle: "新增考点失败"
-    });
-  }
-
   window.DcLinkageAdd = {
     version: version, book: book, chapter: chapter, point: point,
-    pointToModule: pointToModule, examPoint: examPoint
+    pointToModule: pointToModule
   };
 })();

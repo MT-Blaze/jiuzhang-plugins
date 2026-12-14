@@ -40,7 +40,7 @@
       return lines;
     }
 
-    /** 解析正文：把小问标记之前补成换行，交给 appendBody 现有的分行/悬挂缩进口径。 */
+    /** 解析正文：把小问标记之前补成换行，交给 appendBody 现有的分行/小问首行缩进口径。 */
     function analysisText(text) {
       var source = String(text == null ? "" : text);
       if (!source) return source;

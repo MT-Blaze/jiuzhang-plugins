@@ -1,4 +1,7 @@
-"""可重复执行的 v16 结构与「考点」迁移脚本。
+"""可重复执行的 v16 结构与「考点」迁移脚本（仅用于 v15 老库）。
+
+v26 已整体删除考点字典，本脚本只作为历史 v15 → v16 样板保留；
+新版库（v16 及以上）直接跳过，不建表、不改版本号。
 
 用法（在插件仓根目录或任意目录均可）：
     python src/org.jiuzhang.bank-engine/dev/scripts/migrate_v16_exam_points.py
@@ -81,6 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     conn = sqlite3.connect(db_path, timeout=30.0)
     try:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version >= 26:
+            print(f"db       : {db_path}")
+            print(f"version  : {version}")
+            print("skip     : v26 已删除考点表，本脚本停用")
+            return 0
+        if version != 15:
+            print(f"db       : {db_path}")
+            print(f"version  : {version}")
+            print("skip     : 本脚本只处理 v15 老库；请用 builder 升级")
+            return 0
         before = _snapshot(conn)
         print(f"db       : {db_path}")
         print(f"version  : {version}")

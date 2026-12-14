@@ -1,9 +1,11 @@
 """拖入文件的分拣与解析：PDF / Word / TeX / MD / 图片 → 中转站里的一批待审题。
 
-分拣**只看后缀**，绝不信文件自报的 MIME：文本类（.tex/.md/.txt）轻量解析，
-认 exam-zh 源码与普通文本两种版式；.docx 解出纯文本走同一条路；
-.pdf 一律当原卷大图，渲染页图、探题块、按坐标裁图落池；图片走 OCR；
-.zip 静默忽略（插件安装包走另一条道）。
+分拣先看后缀，后缀认不出（比如打回回送时文件名丢了 .pdf）再按内容魔数
+认一次，绝不静默把 PDF 当未知文件落占位题；也不信文件自报的 MIME：
+文本类（.tex/.md/.txt）轻量解析，认 exam-zh 源码与普通文本两种版式；
+.docx 解出纯文本走同一条路；.pdf 一律当原卷大图，渲染页图、探题块、
+按坐标裁图落池；图片走 OCR；.zip 静默忽略（插件安装包走另一条道）。
+仍然认不出的文件**拒绝建批**，并在运行日志里写明文件名、原因与改法。
 
 **认不出就不编**：OCR 失败如实留「待识别」占位题，老师对着原卷补录。
 
@@ -23,6 +25,7 @@ from .render import service as page_render
 from ..ai.platform import usage as ai_usage
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import text_health
+from .intake import magic as file_magic
 from .intake.media import _items_from_file, _page_of, _placeholder
 from .route import (
     append_notes,
@@ -117,6 +120,7 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
     老师拖进 9 份卷子就立 9 个批次（B-002、B-003……），各认各的、各解析各的。
     Word / 文本类先放一条「正在解析」占位题；PDF 一律当原卷大图，连占位题都不放，
     后台渲染出页图后挂到批次上，并按题块坐标自动裁图、用题块文字填出待审题。
+    后缀认不出时先按内容魔数补名；仍认不出的文件整包拒收，一个批次都不建。
 
     返回聚合账：``{"batch_id", "batch_ids", "batches", "saved_ids", "warnings",
     "ignored", "kinds", "jobs"}``；``jobs`` 按批次分组，``batch_id`` 是第一份的批次号。
@@ -145,6 +149,14 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
             raise IngestError(f"{name}：文件太大（上限 32 MiB）")
         if not data:
             raise IngestError(f"{name}：文件是空的")
+        # 后缀认不出时按内容再判一次：打回回送 / 手工改名都可能把 .pdf 弄丢，
+        # 字节还在就不能当未知文件静默落占位题（2026-12-14 打回重录事故）。
+        if classify(name) == "unknown":
+            suffix, why = file_magic.sniff(data)
+            if suffix:
+                name = name + suffix
+            else:
+                raise IngestError(file_magic.unsupported_message(name, why))
         loaded.append((name, data, entry.get("meta"), _file_time_of(entry)))
 
     if not loaded:
@@ -629,6 +641,25 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             documents, kind, source_text = [], "pdf", ""
         else:
             kind = classify(name)
+            if kind == "unknown":
+                # 防御层：老作业 / 直接调后台的调用没经过入口补名，也不能静默落占位。
+                # 字节能认出类型就补上后缀继续走；认不出就报错收摊，绝不编题。
+                suffix, why = file_magic.sniff(data)
+                if suffix:
+                    name = name + suffix
+                    kind = classify(name)
+                    progress(f"{name}：文件名没有后缀，已按内容认成 {kind}", "warn")
+                else:
+                    message = file_magic.unsupported_message(name, why)
+                    ledger_failure(ledger, file=name, page_no=0, step="文件类型",
+                                   reason=message, detail=message, severity="error",
+                                   code="unknown_type")
+                    progress(message, "error")
+                    route = {"phase": "done", "done": True, "channel": "text",
+                             "note": message}
+                    commit(attach_surface(route, ledger))
+                    logger.warning("[INGEST] %s：%s", batch_id, message)
+                    continue
             if kind == "docx" and word_mineru.is_picked(recognize_engine):
                 if not guard():  # 号被复用/批次已删：这份作业到此为止
                     break

@@ -71,6 +71,72 @@ class PromoteFractionsTest(unittest.TestCase):
         self.assertEqual(notation.promote_fractions(once), once)
 
 
+class ExponentFractionTest(unittest.TestCase):
+    """指数位置（``^`` 的参数）里的分式一律小分式 ``\\frac``，独立分式仍 ``\\dfrac``。
+
+    2026-12-13 用户反馈 ``$3^{\\dfrac{1}{10}} - 1$`` 指数位置渲染成大分数：
+    ``\\dfrac`` 强制 display style，在上标里按正文大小排。契约改成「指数内
+    ``\\dfrac`` / ``\\tfrac`` 一律收敛成 ``\\frac``」，独立分式的大分式规则不动。
+    """
+
+    def test_user_sample_exponent_becomes_frac(self):
+        self.assertEqual(notation.promote_fractions("$3^{\\dfrac{1}{10}} - 1$"),
+                         "$3^{\\frac{1}{10}} - 1$")
+        self.assertEqual(notation.promote_fractions("$2^{\\dfrac{1}{10}}$"),
+                         "$2^{\\frac{1}{10}}$")
+        self.assertEqual(notation.promote_fractions("$x^{-\\dfrac{1}{2}}$"),
+                         "$x^{-\\frac{1}{2}}$")
+
+    def test_existing_small_fraction_in_exponent_stays_small(self):
+        # 指数里的 \frac 不许被升级成大分式（先升级再降级，最终必须还是 \frac）。
+        self.assertEqual(notation.promote_fractions("$x^{\\frac{1}{2}}$"),
+                         "$x^{\\frac{1}{2}}$")
+        self.assertEqual(notation.promote_fractions("$\\frac{1}{2}$"), "$\\dfrac{1}{2}$")
+
+    def test_exponent_without_braces(self):
+        self.assertEqual(notation.promote_fractions("$x^\\dfrac{1}{2}$"), "$x^\\frac{1}{2}$")
+        self.assertEqual(notation.promote_fractions("$x^\\frac{1}{2}$"), "$x^\\frac{1}{2}$")
+        # 无花括号指数只吃到那一个原子，后面的独立 \dfrac 不动。
+        self.assertEqual(notation.promote_fractions("$x^\\dfrac{1}{2} + \\dfrac{3}{4}$"),
+                         "$x^\\frac{1}{2} + \\dfrac{3}{4}$")
+        self.assertEqual(notation.promote_fractions("$x^2\\dfrac{3}{4}$"), "$x^2\\dfrac{3}{4}$")
+        self.assertEqual(notation.promote_fractions("$x^{2}\\dfrac{3}{4}$"),
+                         "$x^{2}\\dfrac{3}{4}$")
+        # 嵌套分数一并收敛。
+        self.assertEqual(notation.promote_fractions("$x^{\\dfrac{\\dfrac12}{3}}$"),
+                         "$x^{\\frac{\\frac12}{3}}$")
+        # 无花括号时 \left...\right 整段算一个原子。
+        self.assertEqual(notation.promote_fractions("$x^\\left(\\dfrac12\\right)$"),
+                         "$x^\\left(\\frac12\\right)$")
+
+    def test_standalone_and_sqrt_fractions_unchanged(self):
+        self.assertEqual(notation.promote_fractions("$\\dfrac{3}{4}$"), "$\\dfrac{3}{4}$")
+        # 根号内不是指数：既有「根号里也按大分式」的口径保持不变。
+        self.assertEqual(notation.promote_fractions("$\\sqrt{\\dfrac{3}{4}}$"),
+                         "$\\sqrt{\\dfrac{3}{4}}$")
+        self.assertEqual(notation.promote_fractions("$\\sqrt{\\frac{3}{4}}$"),
+                         "$\\sqrt{\\dfrac{3}{4}}$")
+        self.assertEqual(notation.promote_fractions("$x \\le 1$ 正文 $\\dfrac{3}{4}$"),
+                         "$x \\le 1$ 正文 $\\dfrac{3}{4}$")
+
+    def test_mixed_answer(self):
+        mixed = "$3^{\\dfrac{1}{10}} - 1$，另求 $\\dfrac{3}{4}$"
+        self.assertEqual(notation.promote_fractions(mixed),
+                         "$3^{\\frac{1}{10}} - 1$，另求 $\\dfrac{3}{4}$")
+
+    def test_text_group_in_exponent_untouched(self):
+        self.assertEqual(notation.promote_fractions("$x^{\\text{\\dfrac12}}$"),
+                         "$x^{\\text{\\dfrac12}}$")
+
+    def test_idempotent(self):
+        samples = ["$3^{\\dfrac{1}{10}} - 1$", "$x^\\dfrac{1}{2} + \\dfrac{3}{4}$",
+                   "$x^{\\dfrac{\\dfrac12}{3}}$", "$x^{\\frac{1}{2}}$",
+                   "$\\sqrt{\\frac{3}{4}}$"]
+        for sample in samples:
+            once = notation.promote_fractions(sample)
+            self.assertEqual(notation.promote_fractions(once), once, sample)
+
+
 class AnswerWritePathTest(unittest.TestCase):
     def test_answer_page_backfill_promotes_fractions(self):
         document = {"type": "fill_blank", "stem": "已知 $x>0$，求最小值\\fillin"}
@@ -92,6 +158,14 @@ class AnswerWritePathTest(unittest.TestCase):
         answer_join.apply([item], plan)
         self.assertEqual(document["answer"]["content"], MULTI_DFRAC,
                          "答案 join 写回的 text 答案必须是 \\dfrac")
+
+    def test_answer_page_backfill_keeps_exponent_small(self):
+        # 用户样例走答案页回填：指数里必须是 \frac，独立分式仍 \dfrac。
+        document = {"type": "fill_blank", "stem": "求值\\fillin"}
+        entry = solutions.AnswerEntry(no=1, answer="$3^{\\dfrac{1}{10}} - 1$", kind="fill")
+        warnings: list[str] = []
+        answer_apply.apply_entry(document, entry, warnings)
+        self.assertEqual(document["answer"]["content"], "$3^{\\frac{1}{10}} - 1$")
 
     def test_stem_and_solution_keep_their_own_rule(self):
         # 题干/解析仍走各自的清洗链（解析本来就会 normalize_latex），

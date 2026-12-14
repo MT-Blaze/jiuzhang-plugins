@@ -168,12 +168,52 @@
   var TAIL_HAND_SLOT = /(?:\\left[ \t]*\(|[（(])(?:[ \t\u3000]+|~|\\[,;:! ]|\\q?quad(?![A-Za-z])|\\hspace\*?[ \t\u3000]*\{[^{}]*\}|\\phantom[ \t\u3000]*\{[^{}]*\}|\\text[ \t\u3000]*\{[ \t\u3000~]*\})*(?:\\right[ \t]*\)|[）)])[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$/;
   // 紧挨着手绘空括号的那个 \paren（(\quad)\paren 里的后者）。
   var TAIL_PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?[$ \t\u3000。．.；;：:！!？?…，,、]*$/;
+  // 摘末尾手绘空括号时只吃括号本体，后面的公式定界符 $ 留给正文
+  // （同底座 blank_slots.strip_trailing_hand_slots：删空位，不删 $）。
+  var TAIL_HAND_BODY = /(?:\\left[ \t]*\(|[（(])(?:[ \t\u3000]+|~|\\[,;:! ]|\\q?quad(?![A-Za-z])|\\hspace\*?[ \t\u3000]*\{[^{}]*\}|\\phantom[ \t\u3000]*\{[^{}]*\}|\\text[ \t\u3000]*\{[ \t\u3000~]*\})*(?:\\right[ \t]*\)|[）)])/;
+  var TAIL_HAND_SLOT_STRIP = new RegExp(TAIL_HAND_BODY.source
+    + "(?=[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$)");
+  // 旧识别链把图片误包成 `$![](path)$`：公式定界符会抢在 Markdown 图片前匹配，
+  // 图片只能按源码原样露出。渲染/存盘前先剥掉这层定界符，源码一字不动。
+  var IMAGE_MATH_RE = /\$[ \t]*(!\[[^\]]*\]\([^)]*\))[ \t]*\$/g;
+  // 题干末尾的图片块：Markdown 图片 / HTML img / 识别占位。前面至少一个换行，
+  // 后面允许紧跟一个 \paren 与句读 —— 它们是「图块」，不是行内文字。
+  var TAIL_IMAGE = /(?:[ \t]*\n)*[ \t]*(?:\$[ \t]*(!\[[^\]]*\]\(\s*[^)\s][^)]*\))[ \t]*\$|(!\[[^\]]*\]\(\s*[^)\s][^)]*\)|<img\b[^>]*>|@@JZOIMG\d+@@))[ \t]*(?:\\paren\*?(?:\[[^\]]*\])?)?[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$/;
+
+  /** 把末尾图片块从题干正文里切出来：返回 `{ core, images }`，图片保持原顺序。 */
+  function splitTailImages(text) {
+    var core = String(text == null ? "" : text).replace(/\s+$/, "");
+    var images = [];
+    var match;
+    while ((match = TAIL_IMAGE.exec(core)) !== null) {
+      images.unshift(match[1] || match[2]);
+      core = core.slice(0, match.index).replace(/\s+$/, "");
+    }
+    return { core: core, images: images };
+  }
 
   function ensureChoiceBracket(stem, multi) {
     // 题干不再显示「（多选）」：题型标签已写明多选题，存量标记一并删掉。
     var text = String(stem == null ? "" : stem)
       .replace(/[（(]\s*多选\s*[）)]/g, "")
-      .replace(/\s+$/, "").replace(EMPTY_BRACKET, "");
+      .replace(/\s+$/, "")
+      .replace(IMAGE_MATH_RE, "$1");
+    // 末尾带图块：作答位统一收口到图块之前 —— 手绘空括号与多余 \paren 一律让位，
+    // 只保留一个 \paren；图片独占一行排在作答位之后（块级，不与文字挤一行）。
+    var tail = splitTailImages(text);
+    if (tail.images.length) {
+      var core = tail.core
+        .replace(PAREN_TOKEN, "")
+        .replace(EMPTY_BRACKET, "");
+      // 末尾可能叠了不止一个手绘空括号（(\quad)(\quad)），逐个摘到摘不动为止。
+      var previous;
+      do {
+        previous = core;
+        core = core.replace(TAIL_HAND_SLOT_STRIP, "").replace(/\s+$/, "");
+      } while (core !== previous);
+      return core + "\\paren" + "\n\n" + tail.images.join("\n\n");
+    }
+    text = text.replace(EMPTY_BRACKET, "");
     var kept = false;
     text = text.replace(PAREN_TOKEN, function (token) {
       if (kept) return "";
@@ -190,6 +230,30 @@
     var hand = TAIL_HAND_SLOT.test(text);
     if (!kept && !hand) text += "\\paren";
     return text;
+  }
+
+  /**
+   * 渲染栏专用：只把存量题干显示成「该有的样子」，不回写源码。
+   * ``(\quad)$\n\n$![](path)$\paren`` 这种旧拼法，显示时按落库口径收口成
+   * ``$\paren\n\n![](path)``；非选择题只保证图块独占一行，不补作答位。
+   */
+  function displayStem(stem, type) {
+    var text = String(stem == null ? "" : stem).replace(IMAGE_MATH_RE, "$1");
+    var tail = splitTailImages(text);
+    if (!tail.images.length) return text;
+    var core = tail.core;
+    if (type === "single_choice" || type === "multiple_choice") {
+      core = core.replace(PAREN_TOKEN, "").replace(EMPTY_BRACKET, "");
+      var previous;
+      do {
+        previous = core;
+        core = core.replace(TAIL_HAND_SLOT_STRIP, "").replace(/\s+$/, "");
+      } while (core !== previous);
+      core += "\\paren";
+    } else {
+      core = core.replace(/\s+$/, "");
+    }
+    return (core ? core + "\n\n" : "") + tail.images.join("\n\n");
   }
 
   function answerLetters(question) {
@@ -331,6 +395,7 @@
       answerLetters: answerLetters,
       buildExamSource: buildExamSource,
       detectType: detectType,
+      displayStem: displayStem,
       ensureChoiceBracket: ensureChoiceBracket,
       matchEnv: matchEnv,
       mergeSolutionSource: mergeSolutionSource,

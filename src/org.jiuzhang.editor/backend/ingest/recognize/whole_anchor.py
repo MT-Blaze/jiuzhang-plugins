@@ -13,8 +13,10 @@ import re
 import unicodedata
 from typing import Any
 
-# 题号行（与 mineru_whole 单源）：容忍行首 #/空格，写法「1.」「1、」「1．」「1：」「第1题」。
-HEAD_RE = re.compile(r"^\s*#{0,6}\s*(?:第\s*(\d{1,3})\s*题|(\d{1,3})\s*[.．、:：])")
+from ..intake.question_head import HEAD_RE
+
+# 题号行（与 mineru_whole / solutions 单源）：容忍行首 #/空格，写法「1.」「1、」
+# 「1．」「1：」「1。」「第1题」「20 已知函数…」（空格分隔带上下文守卫）。
 # 区域文字开头的题号：``第 N 题`` / ``N.`` / ``N、``，比对前先剥掉。
 _NUMBER_LEAD_RE = re.compile(r"^\s*(?:第\s*\d{1,3}\s*题|\d{1,3}\s*[.．、:：)）])\s*")
 # Markdown 图片引用（``![](images/a.jpg)``）与 HTML ``<img src=...>``。
@@ -29,6 +31,11 @@ _STEM_EDGE_MARGIN = 0.02
 _OPTION_LINE_RE = re.compile(r"^\s*([A-HＡ-Ｈ])\s*[.．、:：)）]\s*(.*)$")
 # 同一行里后续的选项标签：前面必须是空白，避免把公式里的 A/B/C 当选项。
 _INLINE_OPTION_RE = re.compile(r"(?<=[ \t\u3000\u00a0])([A-HＡ-Ｈ])\s*[.．、:：)）]\s*")
+# 内联选项候选（含小写 c. 与全角标签）；是否真是标签由「A→B→C… 连续链」与
+# 所在位置（行首/空白后/数学段开头）共同判定。
+_INLINE_CHAIN_LABEL_RE = re.compile(r"([A-Ha-hＡ-Ｈ])\s*[.．、:：)）]")
+# 只含选项字母的裸标签行（Q3 这类「图片在前、A/B/C/D 单独成行在后」）。
+_BARE_LABEL_RE = re.compile(r"^\s*([A-Ha-hＡ-Ｈ])\s*[.．、:：)）]?\s*$")
 # 行内选项缺分隔的窄修复：MinerU 偶尔把下一项标签紧贴在前一项末尾
 # （``最小值为1C. 函数…``）。只在整行凑齐 A→B→C→D 连续链时补一个空格；
 # 公式内部与 LaTeX 命令名里的字母/数字不碰。
@@ -74,6 +81,123 @@ def _split_option_line(line: str) -> list[str]:
     if tail:
         parts.append(tail)
     return [part for part in parts if part.strip()] if len(parts) >= 2 else [line]
+
+
+def _canonicalize_image_label_pairs(block: str) -> str:
+    """「整行图片 + 下一行裸标签」交替收尾 → ``A. ![](images/a.jpg)`` 一行一项。
+
+    Q3 这类原卷是四幅图配 A–D 字母、MinerU 却把图与字母拆成两行且字母在后。
+    只认从 A 起连续、图片与裸标签严格交替、且直到块尾没有别的正文的尾段；
+    至少两对才认，否则原样返回，绝不替老师猜图属于哪个选项。
+    """
+    lines = str(block or "").split("\n")
+    nonempty = [index for index, line in enumerate(lines) if line.strip()]
+    for start_pos, start_index in enumerate(nonempty):
+        if not _IMAGE_LINE_RE.match(lines[start_index]):
+            continue
+        tail = nonempty[start_pos:]
+        if len(tail) < 4 or len(tail) % 2:
+            continue
+        pairs: list[tuple[str, str]] = []
+        valid = True
+        for offset in range(0, len(tail), 2):
+            image_line = lines[tail[offset]]
+            label_line = lines[tail[offset + 1]]
+            if not _IMAGE_LINE_RE.match(image_line):
+                valid = False
+                break
+            label_match = _BARE_LABEL_RE.match(label_line)
+            if label_match is None:
+                valid = False
+                break
+            key = _option_key(label_match.group(1))
+            expected = chr(ord("A") + offset // 2)
+            if key != expected:
+                valid = False
+                break
+            pairs.append((key, image_line.strip()))
+        if not valid or len(pairs) < 2:
+            continue
+        head = "\n".join(lines[:start_index]).rstrip()
+        built = ["%s. %s" % (key, image) for key, image in pairs]
+        return "\n".join(([head] if head else []) + built)
+    return str(block or "")
+
+
+def _line_option_candidates(line: str, spans: list[tuple[int, int, bool]]
+                            ) -> list[dict[str, Any]]:
+    """单行里的选项标签候选（只认行首/空白后，或数学段开头的 ``$A.``）。"""
+    candidates: list[dict[str, Any]] = []
+    for match in _INLINE_CHAIN_LABEL_RE.finditer(line):
+        position = match.start(1)
+        key = _option_key(match.group(1))
+        span = next(((start, end) for start, end, _open in spans
+                     if start <= position < end), None)
+        delimiter = ""
+        token_start = position
+        if span is not None:
+            start, _end = span
+            prefix = line[start:position]
+            if not re.fullmatch(r"\$+\s*", prefix):
+                continue  # 数学段内部普通字母不是选项标签
+            delimiter = prefix.strip()
+            if delimiter not in ("$", "$$"):
+                continue
+            token_start = start
+        elif position > 0 and line[position - 1] not in _INLINE_LABEL_BOUNDARY:
+            continue
+        candidates.append({
+            "key": key, "token_start": token_start,
+            "label_end": match.end(), "delimiter": delimiter,
+        })
+    return candidates
+
+
+def _best_choice_chain(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    best: list[dict[str, Any]] = []
+    for start in range(len(candidates)):
+        if candidates[start]["key"] != "A":
+            continue
+        chain = [candidates[start]]
+        expected = "B"
+        for candidate in candidates[start + 1:]:
+            if candidate["key"] != expected:
+                break
+            chain.append(candidate)
+            expected = chr(ord(expected) + 1)
+            if expected > "H":
+                break
+        if len(chain) > len(best):
+            best = chain
+    return best if len(best) >= 3 else []
+
+
+def _flatten_inline_options(block: str) -> str:
+    """把与题干同行（或夹在 ``$B.`` 数学段里、小写 ``c.``）的 A–D 拆成独立行。
+
+    只认从 A 起连续至少三项的链；公式内部普通字母不动。数学段包裹的标签把
+    开头 ``$`` 移到标签后（``$B.\\frac…$`` → ``B. $\\frac…$``），保证公式仍配对。
+    """
+    from jzo_plugin_sdk.content import latex_style_dict
+
+    built: list[str] = []
+    for line in str(block or "").split("\n"):
+        spans = latex_style_dict.math_spans(line)
+        chain = _best_choice_chain(_line_option_candidates(line, spans))
+        if not chain:
+            built.append(line)
+            continue
+        prefix = line[:chain[0]["token_start"]].strip()
+        if prefix:
+            built.append(prefix)
+        for position, candidate in enumerate(chain):
+            end = (chain[position + 1]["token_start"]
+                   if position + 1 < len(chain) else len(line))
+            content = line[candidate["label_end"]:end].strip()
+            if candidate["delimiter"]:
+                content = candidate["delimiter"] + content
+            built.append("%s. %s" % (candidate["key"], content))
+    return "\n".join(built)
 
 
 def _split_inline_options(block: str) -> str:
@@ -257,6 +381,7 @@ def _canonicalize_option_images(block: str) -> str:
       整行图片 → 按顺序补成 A–D（多幅选项图的兜底）；
     - 标签后的连续图片挂到该标签；图片数量与缺失标签对不上就放弃，绝不硬塞。
     """
+    block = _flatten_inline_options(_canonicalize_image_label_pairs(block))
     split_block = _split_inline_options(block)
     lines = split_block.split("\n")
     labels: dict[int, tuple[str, str]] = {}

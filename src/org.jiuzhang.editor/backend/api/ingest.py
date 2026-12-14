@@ -141,8 +141,10 @@ async def ingest_files(background: BackgroundTasks,
     各认各的、各解析各的；``batch_id`` 回第一份的批次号，``batch_ids`` / ``batches``
     回完整清单，单文件时与旧口径完全一致。
 
-    认不出的文件不会凭空生成题目：留一条明写「待识别」的占位题，
-    图也挂在那儿，等老师自己补。返回体里的 ``warnings`` 是这些如实说明。
+    文件**类型**认不出（后缀丢了、内容也不是 PDF/Word/图片）时整包拒收，
+    在建批前抛 ``IngestError``（400），绝不静默落占位题；类型认得但 OCR /
+    切题失败时仍留一条明写「待识别」的占位题，图也挂在那儿，等老师自己补。
+    返回体里的 ``warnings`` 是这些如实说明。
     """
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")

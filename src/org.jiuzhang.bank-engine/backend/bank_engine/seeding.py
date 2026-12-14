@@ -27,17 +27,8 @@ from .seeds.exam_seed import (
     EXAM_SCHOOL_ROWS,
     EXAM_TYPE_ROWS,
 )
-from .seeds.exam_point_seed import EXAM_POINT_ROWS
-from .seeds.math import (
-    MATH_EXAM_POINT_ROWS,
-    MATH_KNOWLEDGE_EXAM_ROWS,
-)
 from .seeds.migrated_textbook_seed import MIGRATED_CHAPTER_ROWS
 from .seeds.module_seed import MODULE_ROWS
-from .seeds.physics import (
-    PHYSICS_EXAM_POINT_ROWS,
-    PHYSICS_KNOWLEDGE_EXAM_ROWS,
-)
 from .seeds.region_seed import REGION_ROWS
 from .seeds.school_seed import SCHOOL_ROWS
 from .seeds.textbook_snapshot import (
@@ -94,11 +85,7 @@ EXPECTED_COUNTS: dict[str, int] = {
     # 2026-12-05 v21：教材抓来的知识点种子整体作废，出厂库与重建库的
     # 知识点字典及其桥表恒为 0 行；表结构保留，知识点改由老师在库里自建。
     "dim_knowledge_points": 0,
-    # 2026-12-04 干净发版：考点数据整体下线（导出到本地 data/exports/），
-    # 出厂库与重建库这三张表恒为 0 行；表结构与运行时 API 保留。
-    "dim_exam_points": 0,
-    "knowledge_exam_map": 0,
-    "exam_focus_nodes": 0,
+    # 2026-12-09 v26：考点/考向字典整体删表，不再纳入种子计数。
     "chapter_knowledge_map": 0,
     "dim_regions": len(REGION_ROWS),
     "dim_schools": len(SCHOOL_ROWS) + len(_TOP100_ROWS),
@@ -120,11 +107,6 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
     textbooks = ALL_BOOK_ROWS
     chapters = tuple(CHAPTER_ROWS) + tuple(MIGRATED_CHAPTER_ROWS)
     schools = tuple((*row, regions.match_region_id(row[4])) for row in SCHOOL_ROWS) + _TOP100_ROWS
-    exam_points = (
-        tuple(EXAM_POINT_ROWS)
-        + tuple(MATH_EXAM_POINT_ROWS)
-        + tuple(PHYSICS_EXAM_POINT_ROWS)
-    )
     statements: list[tuple[str, tuple[tuple[Any, ...], ...]]] = [
         (
             "INSERT INTO dict_subjects (id, code, name, sort_order) "
@@ -207,18 +189,6 @@ def _statements() -> tuple[tuple[str, tuple[tuple[Any, ...], ...]], ...]:
                 "(id, name, code, sort_order, textbook_id, parent_id) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 chapters,
-            ),
-            (
-                "INSERT INTO dim_exam_points "
-                "(id, name, code, sort_order, subject_id, chapter_id, description) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                exam_points,
-            ),
-            (
-                "INSERT INTO knowledge_exam_map "
-                "(knowledge_point_id, exam_point_id, sort_order) "
-                "VALUES (?, ?, ?)",
-                tuple(MATH_KNOWLEDGE_EXAM_ROWS) + tuple(PHYSICS_KNOWLEDGE_EXAM_ROWS),
             ),
             (
                 "INSERT INTO dim_schools "

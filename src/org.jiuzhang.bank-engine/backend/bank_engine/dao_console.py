@@ -18,7 +18,7 @@ from typing import Any
 from . import pinyin_store
 from .dict_stage import STAGE_ALL, STAGE_VALUES, clean_stage
 from .models import (
-    Chapter, CoreCompetency, Difficulty, ExamPoint, ExamLevel, ExamOrg,
+    Chapter, CoreCompetency, Difficulty, ExamLevel, ExamOrg,
     ExamType, Grade, ImportReport, KnowledgePoint, Module, Quality, QuestionType,
     ReferenceHit, Region, School, SolutionMethod, Subject, SubjectThought,
     Textbook, TextbookVersion,
@@ -145,15 +145,6 @@ SPECS: dict[str, TableSpec] = {
         int_columns=("sort_order", "subject_id", "parent_id"), nullable=("parent_id",),
         global_filters=(("subject_id", "subject_id"),),
     ),
-    "dim_exam_points": TableSpec(
-        table="dim_exam_points", label="考点", model=ExamPoint,
-        columns=("id", "name", "code", "sort_order", "subject_id", "chapter_id", "description"),
-        editable=("name", "code", "sort_order", "description"), required=("name", "code"),
-        search=("name", "code"), order="sort_order, id",
-        int_columns=("sort_order", "subject_id", "chapter_id"),
-        nullable=("chapter_id", "description"),
-        global_filters=(("subject_id", "subject_id"),),
-    ),
     # 二级标签里的字典：与基础表同一套规格驱动，全部开放新增 / 改名 / 删除。
     "dict_question_types": _flat_spec("dict_question_types", "题型", QuestionType),
     "dict_difficulties": TableSpec(
@@ -218,10 +209,9 @@ TABLE_LABELS: dict[str, str] = {
     "dict_question_qualities": "题目质量", "dim_textbook_versions": "教材版本",
     "dim_regions": "行政区划", "dim_schools": "学校", "dim_textbooks": "教材版本",
     "dim_textbook_chapters": "教材章节", "dim_knowledge_points": "知识点",
-    "dim_exam_points": "考点", "exams": "试卷", "questions": "题目",
+    "exams": "试卷", "questions": "题目",
     "exam_school_map": "试卷—学校关联", "chapter_knowledge_map": "章节—知识点关联",
     "knowledge_module_map": "知识点—模块关联",
-    "knowledge_exam_map": "知识点—考点关联", "question_exam_map": "题目—考点关联",
     "question_knowledge_map": "题目—知识点关联", "dim_modules": "模块",
     "stems": "题干", "stem_options": "题干选项", "stem_exams": "题干—试卷关联",
     "dict_subject_thoughts": "学科思想", "dict_solution_methods": "解题方法",

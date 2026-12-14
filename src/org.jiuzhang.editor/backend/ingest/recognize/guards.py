@@ -15,12 +15,14 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 # 块/页。2026-11-18 实测：好卷 3.4–10.0（哈九中扣答案页后 3.4、师大附中 6.67、
 # 一中 6.33、庆中 10.0）；台账:141 坏卷 0.1/0.4/0.6。1.0 居中且容得下一页一题。
 # 2026-12-08 分母改「参与切题的页数」后阈值不变（禁止为了放卷过闸把门槛改小）。
 MIN_QUESTION_DENSITY = 1.0
+_DOUBLE_HEAD_RE = re.compile(r"^\s*\d{1,2}\s*[.．、]\s*\d{1,2}\s*[.．、]")
 
 
 def _page_no(entry: dict[str, Any]) -> int:
@@ -45,6 +47,60 @@ def _lines_of(lines_by_page: dict[Any, Any] | None, page_no: int) -> list[dict[s
     if not lines_by_page:
         return []
     return (lines_by_page.get(page_no) or lines_by_page.get(str(page_no)) or [])
+
+
+def _line_evidence(lines_by_page: dict[Any, Any] | None,
+                   page_no: int) -> tuple[list[int], list[int], set[int]]:
+    """本页文本层题号证据：(行首题号, 可信题头, 解析碎片题头)。
+
+    只认行/行首题头，拆出的尾巴（``split`` 且非 ``head``）不算；含
+    【答案】/【解析】/故答案为 等解析碎片的行首题号记入坏题头，既不能当
+    真题头，也不能拿来给题块背书。
+    """
+    from ..render import regions as region_rules
+
+    starts: list[int] = []
+    heads: list[int] = []
+    bad: set[int] = set()
+    for line in _lines_of(lines_by_page, page_no):
+        if not isinstance(line, dict):
+            continue
+        text = str(line.get("text") or "")
+        if not text or (line.get("split") and not line.get("head")):
+            continue
+        spans = region_rules._head_spans(text)
+        if not spans:
+            continue
+        if region_rules._ANSWER_FRAGMENT.search(text):
+            bad.update(span[4] for span in spans if span[0] == 0)
+            spans = [span for span in spans if span[0] != 0]
+        heads.extend(span[4] for span in spans)
+        if not line.get("split"):
+            starts.extend(span[4] for span in spans if span[0] == 0)
+    return starts, heads, bad
+
+
+def _region_fake(region: dict[str, Any], heads: list[int], bad: set[int]) -> bool:
+    """题块是否是假题头：解析碎片/双题头文本，或无行首题头支撑的孤立号。"""
+    from ..render import regions as region_rules
+
+    label = str(region.get("label") or "")
+    body = str(region.get("text") or "")
+    if (_DOUBLE_HEAD_RE.match(label.lstrip())
+            or _DOUBLE_HEAD_RE.match(body.lstrip())):
+        return True
+    if region_rules._ANSWER_FRAGMENT.search(label + "\n" + body):
+        return True
+    try:
+        number = int(region.get("no"))
+    except (TypeError, ValueError):
+        return True
+    if number in bad and number not in heads:
+        return True
+    if not heads or number in heads:
+        return False
+    # 现有真实卷里文本层偶尔漏一行；紧邻可信题头的号保守保留，孤立的远号才剔。
+    return not any(abs(number - head) <= 1 for head in heads)
 
 
 def _furniture_skipped(page_images: list[dict[str, Any]],
@@ -111,10 +167,33 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
     previous_max = 0
     past_skip = False
     skipped_pages: set[int] = set()
+    evidence = {_page_no(entry): _line_evidence(lines_by_page, _page_no(entry))
+                for entry in page_images or []}
+    accepted: list[tuple[int, list[int]]] = []
+    by_page = {_page_no(entry): entry for entry in page_images or []}
     for entry in sorted(page_images or [], key=_page_no):
         page_no = _page_no(entry)
         if page_no <= 0:
             continue
+        starts, heads, bad = evidence.get(page_no, ([], [], set()))
+        regions = entry.get("regions") or []
+        if regions:
+            fake_ids = {id(region) for region in regions
+                        if _region_fake(region, heads, bad)}
+            if fake_ids:
+                kept = [region for region in regions if id(region) not in fake_ids]
+                if not kept:
+                    entry["regions"] = []
+                    reason = ("本页题块题号 %s 与行首题头/题干文本冲突，疑似解析页或"
+                              "粘连假题号，已跳过自动切题" % _numbers(regions))
+                    past_skip = True
+                    skipped_pages.add(page_no)
+                    if ledger is not None:
+                        ledger_failure(ledger, file=file, page_no=page_no,
+                                       step=f"自动切题·P{page_no}", reason=reason,
+                                       detail=reason, severity="info")
+                    continue
+                entry["regions"] = kept
         numbers = _numbers(entry.get("regions") or [])
         if not numbers:
             lines = _lines_of(lines_by_page, page_no)
@@ -129,6 +208,40 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
                                step=f"自动切题·P{page_no}", reason=reason, detail=reason,
                                severity="info" if past_skip else "error")
             continue
+        if previous_max and min(numbers) <= previous_max:
+            # 回跳时先复核此前已接受的页：若某页只是粘连假题头把 previous_max
+            # 带高了，剔掉它重算链，避免后续真题被连续回跳误杀。
+            changed = False
+            for prior_page, _advance in reversed(list(accepted)):
+                prior = by_page.get(prior_page) or {}
+                prior_regions = prior.get("regions") or []
+                pstarts, pheads, pbad = evidence.get(prior_page, ([], [], set()))
+                pfake = {id(region) for region in prior_regions
+                         if _region_fake(region, pheads, pbad)}
+                if not pfake:
+                    continue
+                kept = [region for region in prior_regions
+                        if id(region) not in pfake]
+                prior["regions"] = kept
+                changed = True
+                if not kept:
+                    accepted[:] = [item for item in accepted
+                                   if item[0] != prior_page]
+                    skipped_pages.add(prior_page)
+                    reason = ("复核发现本页题号无行首题头支撑（疑似解析页或粘连假题号），"
+                              "已剔除并重算题号链")
+                    if ledger is not None:
+                        ledger_failure(ledger, file=file, page_no=prior_page,
+                                       step=f"自动切题·P{prior_page}", reason=reason,
+                                       detail=reason, severity="info")
+                else:
+                    accepted[:] = [(page, (_line_evidence(lines_by_page, page)[0]
+                                           or advance))
+                                   if page == prior_page else (page, advance)
+                                   for page, advance in accepted]
+            if changed:
+                previous_max = max((max(advance) for _, advance in accepted
+                                    if advance), default=0)
         if previous_max and min(numbers) <= previous_max:
             reason = ("本页题号从 %d 回跳（上一页已切到 %d），疑似答案/解析页，"
                       "已跳过自动切题" % (min(numbers), previous_max))
@@ -156,7 +269,15 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
                                step=f"自动切题·P{page_no}", reason=reason, detail=reason,
                                severity="info")
             continue
-        previous_max = max(previous_max, max(numbers))
+        # 只有行首题号能推进 previous_max：拆出的/嵌入的假题头（粘连碎片、
+        # 答案值）不得把链顶带高。没有行证据时退回题块题号，保持老口径。
+        if heads or bad:
+            advance = list(starts)
+        else:
+            advance = list(numbers)
+        accepted.append((page_no, advance))
+        if advance:
+            previous_max = max(previous_max, max(advance))
     total = sum(len(entry.get("regions") or []) for entry in page_images or [])
     pages = splitting_pages(page_images, lines_by_page, skipped_pages)
     if stats is not None:

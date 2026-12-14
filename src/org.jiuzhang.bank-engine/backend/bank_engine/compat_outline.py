@@ -1,7 +1,7 @@
-"""v2 教材/章节/考点 → 旧大纲树 ID 的兼容层。
+"""v2 教材/章节 → 旧大纲树 ID 的兼容层。
 
 旧树节点 ID 固定 13 位：``tp_bo``/``tp_ch``/``tp_se`` + 8 位整数；
-考点直接用 v2 的 ``dim_exam_points.code``（本来就是 ``tp_kx`` + 8 位）。
+考点节点已随 v26 删除考向字典整体下线，兼容层只保留教材与章节映射。
 教材版本用 ``legacy_textbook_map`` 的 ``tb_`` 前缀 ID，与工作区偏好同源。
 """
 
@@ -57,20 +57,10 @@ class _Tree:
                 " FROM dim_textbook_chapters"
             )
         }
-        self.exam_points = [
-            row for row in conn.execute(
-                "SELECT id, code, name, chapter_id FROM dim_exam_points"
-            )
-        ]
+        # v26 考点表已删除：大纲仍保留册/章/节，考点叶子恒为空。
+        self.exam_points: list[Any] = []
         self.mounted: dict[int, set[str]] = {}
-        for row in conn.execute(
-            "SELECT exam_point_id, question_id FROM question_exam_map"
-        ):
-            self.mounted.setdefault(int(row[0]), set()).add(str(row[1]))
-        self.by_chapter: dict[int, list[sqlite3.Row]] = {}
-        for row in self.exam_points:
-            if row["chapter_id"] is not None:
-                self.by_chapter.setdefault(int(row["chapter_id"]), []).append(row)
+        self.by_chapter: dict[int, list[Any]] = {}
 
     def book_node_id(self, book_id: int) -> str:
         return _node_id("bo", book_id)
@@ -104,36 +94,14 @@ class _Tree:
         ]
 
     def subtree(self, chapter_id: int) -> set[int]:
-        """章节子树内所有考点 id。"""
-        row = self.chapters.get(chapter_id)
-        if row is None:
-            return set()
-        book_id = int(row["textbook_id"])
-        ids: set[int] = set()
-        stack = [chapter_id]
-        while stack:
-            current = stack.pop()
-            ids.update(int(item["id"]) for item in self.by_chapter.get(current, []))
-            stack.extend(int(child) for child, item in self.chapters.items()
-                         if item["parent_id"] is not None
-                         and int(item["parent_id"]) == current)
-        # 只看同书子树，避免跨书串挂
-        if book_id not in self.books:
-            return set()
-        return ids
+        """章节子树内所有考点 id；v26 考点表删除后恒为空。"""
+        return set()
 
     def count(self, exam_point_ids: set[int]) -> int:
-        mounted: set[str] = set()
-        for item in exam_point_ids:
-            mounted |= self.mounted.get(item, set())
-        return len(mounted)
+        return 0
 
     def book_count(self, book_id: int) -> int:
-        return self.count({
-            int(row["id"]) for row in self.exam_points
-            if row["chapter_id"] is not None
-            and int(self.chapters[int(row["chapter_id"])]["textbook_id"]) == book_id
-        })
+        return 0
 
 
 def _row(node_id: str, parent_id: str | None, textbook_id: str | None, name: str,
@@ -174,12 +142,6 @@ def _chapter(tree: _Tree, chapter_id: int) -> dict[str, Any]:
                 int(row["sort_order"]), children, tree.count(tree.subtree(chapter_id)))
 
 
-def _exam_point(tree: _Tree, row: sqlite3.Row, parent_id: str) -> dict[str, Any]:
-    return _row(str(row["code"]), parent_id, None, str(row["name"]), "topic",
-                tree.exam_point_path(row), 0, False,
-                len(tree.mounted.get(int(row["id"]), set())))
-
-
 def _children(tree: _Tree, parent_id: str) -> list[dict[str, Any]]:
     parsed = _parse(parent_id)
     if parsed is None:
@@ -199,8 +161,7 @@ def _children(tree: _Tree, parent_id: str) -> list[dict[str, Any]]:
         rows = sorted(tree.child_chapters(value),
                       key=lambda item: (item["sort_order"], item["name"]))
         return [_chapter(tree, int(row["id"])) for row in rows]
-    rows = sorted(tree.by_chapter.get(value, []), key=lambda item: str(item["name"]))
-    return [_exam_point(tree, row, parent_id) for row in rows]
+    return []
 
 
 def _search(tree: _Tree, term: str, book_filter: int | None) -> list[dict[str, Any]]:
@@ -212,17 +173,6 @@ def _search(tree: _Tree, term: str, book_filter: int | None) -> list[dict[str, A
         if book_filter is not None and int(row["textbook_id"]) != book_filter:
             continue
         result.append(_chapter(tree, int(row["id"])))
-    for row in tree.exam_points:
-        if term not in str(row["name"]):
-            continue
-        book_id = None
-        if row["chapter_id"] is not None:
-            book_id = int(tree.chapters[int(row["chapter_id"])]["textbook_id"])
-        if book_filter is not None and book_id not in (None, book_filter):
-            continue
-        parent = (tree.chapter_node_id(int(row["chapter_id"]))
-                  if row["chapter_id"] is not None else "")
-        result.append(_exam_point(tree, row, parent))
     return result[:MAX_SEARCH_NODES]
 
 
@@ -291,14 +241,7 @@ def topic_notes(topic_id: str) -> dict[str, Any]:
     if parsed is None:
         raise BankNotFound(f"大纲里没有节点 {topic_id}")
     with _session() as conn:
-        if parsed[0] == "kx":
-            row = conn.execute(
-                "SELECT code, name FROM dim_exam_points WHERE code = ?", (topic_id,)
-            ).fetchone()
-            if row is not None:
-                return {"topic": {"id": str(row["code"]), "name": str(row["name"]),
-                                  "path": str(row["code"]), "status": "active"}, "notes": []}
-        elif parsed[0] in ("ch", "se"):
+        if parsed[0] in ("ch", "se"):
             row = conn.execute(
                 "SELECT id, name FROM dim_textbook_chapters WHERE id = ?", (parsed[1],)
             ).fetchone()
@@ -309,30 +252,21 @@ def topic_notes(topic_id: str) -> dict[str, Any]:
 
 
 def exam_point_ids_under(conn: sqlite3.Connection, node_id: str) -> list[int]:
-    """把册/章/节/考点节点展开成考点 id 列表；未知节点抛 BankNotFound。"""
+    """把册/章/节/考点节点展开成考点 id 列表；v26 删表后恒为空。"""
     parsed = _parse(node_id)
     if parsed is None:
         raise BankNotFound(f"大纲里没有节点 {node_id}")
     prefix, value = parsed
     if prefix == "kx":
-        row = conn.execute(
-            "SELECT id FROM dim_exam_points WHERE code = ?", (node_id,)
-        ).fetchone()
-        if row is None:
-            raise BankNotFound(f"大纲里没有节点 {node_id}")
-        return [int(row[0])]
+        return []
     tree = _Tree(conn)
     if prefix == "bo":
         if value not in tree.books:
             raise BankNotFound(f"大纲里没有节点 {node_id}")
-        return [
-            int(row["id"]) for row in tree.exam_points
-            if row["chapter_id"] is not None
-            and int(tree.chapters[int(row["chapter_id"])]["textbook_id"]) == value
-        ]
+        return []
     if value not in tree.chapters:
         raise BankNotFound(f"大纲里没有节点 {node_id}")
-    return sorted(tree.subtree(value))
+    return []
 
 
 def group_counts() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:

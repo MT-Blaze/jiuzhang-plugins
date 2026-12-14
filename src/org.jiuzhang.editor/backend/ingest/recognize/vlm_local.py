@@ -21,6 +21,7 @@ from typing import Any, Callable
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import vlm_notation
 from ...ai.recognition import type_guard
+from ..intake import tables
 from . import shared as recognize_shared
 from .. import local_guard
 
@@ -42,6 +43,11 @@ QUESTION_PROMPT = (
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
 - "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（拿不准就 "L2"）
+表格写法（必须严格照做）：
+- 题干、选项、解析里出现表格时，一律输出 HTML 表格：<table><tr><td>…</td><td>…</td></tr>…</table>；
+- 不要用 Markdown 竖线表（| a | b |），也不要写 \begin{tabular} 等环境；
+- 单元格里的公式仍用 $...$；
+- 每行单元格个数保持一致；原图是合并单元格时，内容写在那一行最左的格里，其余格留空。
 """
     + type_guard.PROMPT_RULES
     + r"""
@@ -195,6 +201,60 @@ def _typed_question(question: dict[str, Any]) -> tuple[dict[str, Any] | None, st
     return typed, ""
 
 
+def _protect_tables(question: dict[str, Any]) -> tuple[dict[str, Any], dict[Any, list[str]]]:
+    """题干/选项/解析里的表格先换成占位符，避开 ``vlm_notation`` 的 ``$…$`` 包裹。
+
+    ``vlm_notation.normalize_question`` 会把 HTML 表格整段包成 ``$<table>…$``，
+    把 tabular 的 ``\\begin`` / ``\\end`` 各包一层——包裹前先换成占位符，
+    归一完再换回来。返回 ``(题目, {字段键: 表格块})``，无表时题目零改动。
+    """
+    saved: dict[Any, list[str]] = {}
+    result = dict(question)
+    for key in ("stem", "solution"):
+        value = result.get(key)
+        if isinstance(value, str):
+            text, blocks = tables.stash_tables(value)
+            if blocks:
+                result[key] = text
+                saved[(key, 0)] = blocks
+    options = result.get("options")
+    if isinstance(options, list):
+        replaced: list[Any] = []
+        for index, option in enumerate(options):
+            if isinstance(option, dict) and isinstance(option.get("content"), str):
+                text, blocks = tables.stash_tables(option["content"])
+                if blocks:
+                    option = dict(option)
+                    option["content"] = text
+                    saved[("options", index)] = blocks
+            replaced.append(option)
+        result["options"] = replaced
+    return result, saved
+
+
+def _restore_tables(question: dict[str, Any], saved: dict[Any, list[str]]) -> dict[str, Any]:
+    """把 :func:`_protect_tables` 的占位符换回 tabular；没表时原样返回。"""
+    if not saved or not isinstance(question, dict):
+        return question
+    result = dict(question)
+    for key in ("stem", "solution"):
+        blocks = saved.get((key, 0))
+        value = result.get(key)
+        if blocks and isinstance(value, str):
+            result[key] = tables.restore_tables(value, blocks)
+    options = result.get("options")
+    if isinstance(options, list):
+        rebuilt: list[Any] = []
+        for index, option in enumerate(options):
+            blocks = saved.get(("options", index))
+            if blocks and isinstance(option, dict) and isinstance(option.get("content"), str):
+                option = dict(option)
+                option["content"] = tables.restore_tables(option["content"], blocks)
+            rebuilt.append(option)
+        result["options"] = rebuilt
+    return result
+
+
 def recognize_image(png: bytes, endpoint: dict[str, str], *,
                     kind: str = "question",
                     wait: float = VLM_LOCAL_WAIT_SECONDS) -> dict[str, Any]:
@@ -241,7 +301,10 @@ def _recognize_image(png: bytes, endpoint: dict[str, str], *,
                 "needs_review": True,
                 "detail": "连续两次没把题型定到五种合法类型（%s）。本题保留在待审，请手动选择题型后再存。" % reason,
             }
-    question = vlm_notation.normalize_question(typed)
+    protected, saved_tables = _protect_tables(typed)
+    question = _restore_tables(vlm_notation.normalize_question(protected), saved_tables)
+    # 兜底：归一之后仍带 HTML/Markdown 表格的字段，一并换成 tabular（幂等）。
+    tables.convert_fields(question)
     return {"ok": True, "question": question,
             "detail": "本地 VLM 已识别"}
 

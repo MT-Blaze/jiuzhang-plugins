@@ -568,7 +568,19 @@ async function main() {
     assert.strictEqual(confirmParts(), null, "缩放按钮不许弹确认框");
   }
 
-  // 10. 三栏确实把工具条交给了渲染：index.html 先装模块、ui_columns 调 decorate。
+  // 10. 旧数据把题干图误包成 `$![](path)$`：渲染层必须认成图片，不许原样露文字。
+  {
+    const line = makeEl("p", "ed-line");
+    rich.appendRich(line, "则 $图$ 与 $![](" + STEM_URI + ")$");
+    const img = find(line, (node) => node.tagName === "IMG");
+    assert(img, "$![](path)$ 必须渲染成 <img>，不许按公式源码外露");
+    assert.strictEqual(img.attrs["data-img-uri"], STEM_URI);
+    const leaked = find(line, (node) =>
+      node.nodeType === 3 && node.nodeValue.indexOf("![](") >= 0);
+    assert.strictEqual(leaked, null, "图片 markdown 不许原样漏成文字");
+  }
+
+  // 11. 三栏确实把工具条交给了渲染：index.html 先装模块、ui_columns 调 decorate。
   const index = fs.readFileSync(path.join(ROOT, "src/org.jiuzhang.editor/dist/index.html"), "utf8");
   assert(index.indexOf("ui_image_tools.js") >= 0
     && index.indexOf("ui_image_tools.js") < index.indexOf("ui_columns.js"),

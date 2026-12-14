@@ -18,7 +18,7 @@ MODULES = (compulsory1, compulsory2, elective1, elective2, elective3)
 MATH_KNOWLEDGE_ROWS: tuple[tuple[object, ...], ...] = tuple(
     row for module in MODULES for row in module.KNOWLEDGE_ROWS
 )
-# 2026-12-04 干净发版：考点与知识点-考点映射整体下线，本出口恒返回空行。
+# 2026-12-04 干净发版下线考点与新-旧映射，v26 已删除相关表；本出口恒返回空行。
 # 各册 KNOWLEDGE_ROWS / CHAPTER_KNOWLEDGE_ROWS 仍照常产出，知识点树与桥表不受影响。
 MATH_EXAM_POINT_ROWS: tuple[tuple[object, ...], ...] = ()
 MATH_KNOWLEDGE_EXAM_ROWS: tuple[tuple[int, int, int], ...] = ()

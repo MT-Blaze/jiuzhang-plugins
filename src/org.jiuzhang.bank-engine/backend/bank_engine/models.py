@@ -176,7 +176,6 @@ class NewQuestion:
     remark: str = ""
     supplements: tuple[NewSupplement, ...] = ()
     images: tuple[NewImage, ...] = ()
-    exam_point_ids: tuple[int, ...] = ()
     knowledge_point_ids: tuple[int, ...] = ()
     exam: NewExam | None = None
 
@@ -185,18 +184,6 @@ class NewQuestion:
 class CreatedQuestion:
     id: str
     created: bool = True
-
-
-@dataclass(frozen=True)
-class ExamPoint:
-    id: int
-    name: str
-    code: str
-    sort_order: int
-    subject_id: int
-    chapter_id: int | None
-    description: str | None
-    question_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -471,7 +458,6 @@ class QuestionRecord:
     supplements: tuple[QuestionSupplement, ...] = ()
     images: tuple[QuestionImage, ...] = ()
     exams: tuple[QuestionExam, ...] = ()
-    exam_points: tuple[ExamPoint, ...] = ()
     knowledge_points: tuple[KnowledgePoint, ...] = ()
     stem_id: str = ""
     ordinal: int = 1

@@ -48,17 +48,14 @@ def _status(value: Any) -> str:
 
 
 def _subject_code(conn: sqlite3.Connection, document: dict[str, Any]) -> str:
+    """学科缺省推断：v26 考点表已删，改按知识点编码取学科。"""
     taxonomy = document.get("taxonomy")
     taxonomy = taxonomy or {}
-    raw = taxonomy.get("exam_point_ids")
-    if raw is None:
-        raw = taxonomy.get("topic_ids")
-    if raw is None:
-        raw = taxonomy.get("exam_direction_ids")
-    codes = [item for item in (raw or []) if isinstance(item, str)]
+    codes = [item for item in (taxonomy.get("knowledge_point_ids") or [])
+             if isinstance(item, str)]
     if codes:
         row = conn.execute(
-            "SELECT subject_id FROM dim_exam_points WHERE code = ? LIMIT 1", (codes[0],)
+            "SELECT subject_id FROM dim_knowledge_points WHERE code = ? LIMIT 1", (codes[0],)
         ).fetchone()
         if row is not None:
             subject = conn.execute(
@@ -210,9 +207,6 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
     # 编辑链路只重建文档里点名要改的桥表：键缺失 = 老师没碰，原关系原样保留；
     # 键在但为空数组 = 明确清空。绝不能拿回显文档的缺省值去覆盖整组关系。
     taxonomy_patch = patch.get("taxonomy") if isinstance(patch.get("taxonomy"), dict) else {}
-    replace_exam_points = any(
-        key in taxonomy_patch for key in ("exam_point_ids", "topic_ids", "exam_direction_ids")
-    )
     replace_knowledge_points = "knowledge_point_ids" in taxonomy_patch
     with _session() as conn:
         current = _document(conn, question_id)
@@ -279,7 +273,6 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 revision=int(document["meta"]["revision"]),
                 author=_clean(current["meta"].get("author"), 80) or None,
                 schema_version=_clean(document.get("schema_version"), 32) or None,
-                replace_exam_points=replace_exam_points,
                 replace_knowledge_points=replace_knowledge_points,
             )
         except EntryRejected as exc:

@@ -56,8 +56,13 @@ def backup_pre_v7(conn: sqlite3.Connection) -> Path | None:
 
 
 def backfill_sort_order(conn: sqlite3.Connection) -> None:
-    """按主键序给每个分组回填 0..n-1；新建库灌种后与迁移共用这一份口径。"""
+    """按主键序给每个分组回填 0..n-1；新建库灌种后与迁移共用这一份口径。
+
+    v26 起 ``knowledge_exam_map`` 已删表，新建库不再有它；缺表直接跳过。
+    """
     for table, group_col, member_col in ORDERED_MAPS:
+        if not _columns(conn, table):
+            continue
         group_col = _group_column(conn, table, group_col)
         rows = conn.execute(
             "SELECT " + group_col + ", " + member_col + " FROM " + table
@@ -82,6 +87,8 @@ def verify_sort_order(conn: sqlite3.Connection) -> None:
     from .builder import EngineBuildError
 
     for table, group_col, _ in ORDERED_MAPS:
+        if not _columns(conn, table):
+            continue
         group_col = _group_column(conn, table, group_col)
         rows = conn.execute(
             "SELECT " + group_col + ", COUNT(*), MIN(sort_order), MAX(sort_order), "
@@ -103,7 +110,8 @@ def upgrade(conn: sqlite3.Connection) -> None:
         conn.execute("BEGIN")
         try:
             for table, _, _ in ORDERED_MAPS:
-                if "sort_order" not in _columns(conn, table):
+                columns = _columns(conn, table)
+                if columns and "sort_order" not in columns:
                     conn.execute(
                         "ALTER TABLE " + table
                         + " ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0"

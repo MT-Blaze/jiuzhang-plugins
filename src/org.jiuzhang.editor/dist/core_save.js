@@ -180,6 +180,12 @@
   function questionFromParsed(item, parsed, meta) {
     var question = item.question || {};
     var type = TYPE_VALUES.indexOf(meta.type) >= 0 ? meta.type : parsed.type;
+    var parsedChoice = parsed.type === "single_choice" || parsed.type === "multiple_choice";
+    // 源码已经明确读出选择题（有 \begin{choices} 或题干作答位）时，占位题沿用的旧
+    // 元数据 solution/fill_blank 不许把它盖回解答题，否则选项会被整体丢掉。
+    if (parsedChoice && !(type === "single_choice" || type === "multiple_choice")) {
+      type = parsed.type;
+    }
     // 题型双重判定（标题优先、答案字母数兜底）：源码已判为多选时，旧的 single_choice
     // 元数据不许把两个以上答案字母截成一个——那正是多选被录成单选的病根。
     if (type === "single_choice" && parsed.type === "multiple_choice") type = "multiple_choice";
@@ -195,19 +201,27 @@
     var isChoice = type === "single_choice" || type === "multiple_choice";
     if (isChoice) {
       var baseOptions = Array.isArray(question.options) ? question.options : [];
-      doc.options = parsed.choices.map(function (content, position) {
-        var key = OPTION_KEYS[position] || "A";
-        var option = { key: key, content: String(content == null ? "" : content) };
-        // 纯图选项的正文可能为空，图挂在 image_ids 上；按标号（缺失时按位置）继承，
-        // 否则老师一保存，选项图关系就被源码重建抹掉。
-        var base = baseOptions.filter(function (candidate) {
-          return candidate && String(candidate.key || "").toUpperCase() === key;
-        })[0] || baseOptions[position];
-        if (base && Array.isArray(base.image_ids) && base.image_ids.length) {
-          option.image_ids = base.image_ids.slice(0, 4);
-        }
-        return option;
-      });
+      if (parsed.choices.length || !baseOptions.length) {
+        doc.options = parsed.choices.map(function (content, position) {
+          var key = OPTION_KEYS[position] || "A";
+          var option = { key: key, content: String(content == null ? "" : content) };
+          // 纯图选项的正文可能为空，图挂在 image_ids 上；按标号（缺失时按位置）继承，
+          // 否则老师一保存，选项图关系就被源码重建抹掉。
+          var base = baseOptions.filter(function (candidate) {
+            return candidate && String(candidate.key || "").toUpperCase() === key;
+          })[0] || baseOptions[position];
+          if (base && Array.isArray(base.image_ids) && base.image_ids.length) {
+            option.image_ids = base.image_ids.slice(0, 4);
+          }
+          return option;
+        });
+      } else {
+        // 识别结果带了选项配图但源码还没拆出 choices 时，保留已同步的选项而不是让
+        // 受管键 options 被空重建覆盖删掉。
+        doc.options = baseOptions.map(function (option) {
+          return Object.assign({}, option);
+        });
+      }
     }
     var letters = lettersFrom(parsed.answer, type);
     if (isChoice) {

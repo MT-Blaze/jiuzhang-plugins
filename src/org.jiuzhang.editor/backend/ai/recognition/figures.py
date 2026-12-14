@@ -84,16 +84,76 @@ def _load_image(data_url: str):
     return image
 
 
+def _gray_of(image):
+    """转灰度并把透明底合成到白底，避免透明区被当成墨迹。"""
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA") or (
+            image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        canvas = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        canvas.alpha_composite(rgba)
+        return canvas.convert("L")
+    return image.convert("L")
+
+
+def _ink_threshold(gray) -> int:
+    """按纸面主色自适应定墨迹阈值，扫描件底色偏灰也不会整页都算墨。"""
+    histogram = gray.histogram()
+    background = max(range(256), key=lambda value: histogram[value])
+    return min(220, max(40, int(background * 0.82)))
+
+
+def _strip_has_ink(gray, box: tuple[int, int, int, int], threshold: int) -> bool:
+    if box[2] <= box[0] or box[3] <= box[1]:
+        return False
+    low, _high = gray.crop(box).getextrema()
+    return low < threshold
+
+
 def _crop_png(image, bbox: tuple[int, int, int, int]) -> tuple[bytes, int, int]:
-    """千分比 bbox → 原图裁片 PNG 字节；裁完至少 1×1 像素。"""
+    """千分比 bbox → 原图裁片 PNG 字节；裁完至少 1×1 像素。
+
+    模型给的框常贴着坐标轴字母/坐标轴标签/选项字母，直接裁会切字。先在像素框
+    四周向外留白（横向约 0.8%、纵向约 7.5%，最少 12/32px）并 clamp 到图内；
+    若留白后的边仍触墨，就沿该方向一像素一像素外扩到空白行为止，绝不硬切字。
+    遇到邻图之间的空白带会立刻停住，不会串进隔壁选项图。
+    """
     width, height = image.size
     if width <= 0 or height <= 0:
         raise ValueError("基准图没有有效像素")
     x0, y0, x1, y1 = bbox
-    left = min(width - 1, max(0, int(round(x0 * width / 1000.0))))
-    right = min(width, max(left + 1, int(round(x1 * width / 1000.0))))
-    top = min(height - 1, max(0, int(round(y0 * height / 1000.0))))
-    bottom = min(height, max(top + 1, int(round(y1 * height / 1000.0))))
+    base_left = min(width - 1, max(0, int(round(x0 * width / 1000.0))))
+    base_right = min(width, max(base_left + 1, int(round(x1 * width / 1000.0))))
+    base_top = min(height - 1, max(0, int(round(y0 * height / 1000.0))))
+    base_bottom = min(height, max(base_top + 1, int(round(y1 * height / 1000.0))))
+    pad_x = max(12, int(round(width * 0.008)))
+    pad_y = max(32, int(round(height * 0.075)))
+    left = max(0, base_left - pad_x)
+    right = min(width, base_right + pad_x)
+    top = max(0, base_top - pad_y)
+    bottom = min(height, base_bottom + pad_y)
+    gray = _gray_of(image)
+    threshold = _ink_threshold(gray)
+    changed = True
+    while changed:
+        changed = False
+        while top > 0 and _strip_has_ink(
+                gray, (left, top, right, top + 1), threshold):
+            top -= 1
+            changed = True
+        while bottom < height and _strip_has_ink(
+                gray, (left, bottom - 1, right, bottom), threshold):
+            bottom += 1
+            changed = True
+        while left > 0 and _strip_has_ink(
+                gray, (left, top, left + 1, bottom), threshold):
+            left -= 1
+            changed = True
+        while right < width and _strip_has_ink(
+                gray, (right - 1, top, right, bottom), threshold):
+            right += 1
+            changed = True
     crop = image.crop((left, top, right, bottom))
     if crop.mode not in ("RGB", "RGBA", "L", "LA", "P"):
         crop = crop.convert("RGB")

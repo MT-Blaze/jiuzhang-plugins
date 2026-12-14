@@ -1,4 +1,10 @@
-"""考点树（同步 / 一轮 / 二轮）：结构、DAO、xlsx 解析与前端接线。
+"""考点树 v26 下线契约：表已删、DAO 只留空壳、旧路径不 404。
+
+考点/考向字典在 v26 整体下线（``exam_focus_nodes`` 已删除），本文件钉住：
+1. 新建库不再有考点树表与索引，``BASE_TABLES`` 也不再声明；
+2. ``dao_focus`` 只保留常量与异常，读恒为空、写抛 RuntimeError；
+3. xlsx 解析逻辑保留，离线核对仍可用；
+4. 前端入口与资产早已下架，路由旧路径保留但写接口 410。
 
 运行：``python -m unittest tests.test_dict_console_focus``
 """
@@ -15,7 +21,7 @@ from pathlib import Path
 
 from tests._bootstrap import PLUGIN_ROOT, SCHEMA  # noqa: E402
 from backend.bank_engine import (  # noqa: E402
-    builder, console_catalog, dao_base, dao_focus, focus_xlsx, migrate_v17, paths,
+    builder, console_catalog, dao_focus, focus_xlsx, paths,
 )
 
 CONSOLE_DIR = PLUGIN_ROOT / "dist" / "dict"
@@ -52,167 +58,45 @@ class FocusSchemaTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def test_fresh_build_carries_focus_table(self) -> None:
+    def test_fresh_build_has_no_focus_table(self) -> None:
         conn = sqlite3.connect(self.db_path)
         try:
-            # 结构版单单源在 paths.SCHEMA_VERSION，不在测试里写死
+            # 结构版本单源在 paths.SCHEMA_VERSION，不在测试里写死
             self.assertEqual(
                 int(conn.execute("PRAGMA user_version").fetchone()[0]),
                 paths.SCHEMA_VERSION)
             names = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'table'")}
-            self.assertIn("exam_focus_nodes", names)
+            self.assertNotIn("exam_focus_nodes", names)
             indexes = {row[0] for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'index'")}
-            self.assertIn("ix_exam_focus_nodes_tree_parent", indexes)
-            self.assertIn("ux_exam_focus_nodes_tree_sibling_name", indexes)
-            self.assertIn("exam_focus_nodes", builder.BASE_TABLES)
+            self.assertNotIn("ix_exam_focus_nodes_tree_parent", indexes)
+            self.assertNotIn("ux_exam_focus_nodes_tree_sibling_name", indexes)
+            self.assertNotIn("exam_focus_nodes", builder.BASE_TABLES)
         finally:
             conn.close()
 
-    def test_migrate_v17_is_idempotent(self) -> None:
-        conn = sqlite3.connect(self.db_path)
+
+class FocusDaoShellTest(unittest.TestCase):
+    def test_reads_are_empty_and_writes_are_gone(self) -> None:
+        conn = sqlite3.connect(":memory:")
         try:
-            self.assertFalse(migrate_v17.upgrade(conn))
-            self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]),
-                paths.SCHEMA_VERSION)
+            self.assertEqual(dao_focus.list_tree(conn, "sync"), [])
+            self.assertEqual(dao_focus.ensure_tree("round1"), "round1")
+            with self.assertRaises(ValueError):
+                dao_focus.ensure_tree("ghost")
+            for call in (
+                lambda: dao_focus.get_node(conn, "sync", 1),
+                lambda: dao_focus.create_node(conn, "sync", "根节点"),
+                lambda: dao_focus.rename_node(conn, "sync", 1, "改名"),
+                lambda: dao_focus.move_node(conn, "sync", 1, 0),
+                lambda: dao_focus.delete_node(conn, "sync", 1),
+                lambda: dao_focus.import_tree(conn, "sync", []),
+            ):
+                with self.assertRaises(RuntimeError):
+                    call()
         finally:
             conn.close()
-
-
-class FocusDaoTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls) -> None:
-        cls.tmp = Path(tempfile.mkdtemp(prefix="focus-dao-"))
-        cls.conn = dao_base.connect(cls.tmp / "engine.v2.db")
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.conn.close()
-        shutil.rmtree(cls.tmp, True)
-
-    def test_trees_are_isolated_and_crud_round_trips(self) -> None:
-        root = dao_focus.create_node(self.conn, "sync", "  根节点 ")
-        child = dao_focus.create_node(self.conn, "sync", "子节点", root.id)
-        self.assertEqual(root.name, "根节点")
-        self.assertEqual(child.parent_id, root.id)
-        default = [node for node in dao_focus.list_tree(self.conn, "sync")
-                   if node.parent_id == child.id]
-        self.assertEqual([node.name for node in default], ["考点一"])
-        self.assertEqual(dao_focus.list_tree(self.conn, "round1"), [])
-        renamed = dao_focus.rename_node(self.conn, "sync", child.id, "子节点改名")
-        self.assertEqual(renamed.name, "子节点改名")
-        with self.assertRaises(dao_focus.FocusConflictError):
-            dao_focus.create_node(self.conn, "sync", "子节点改名", root.id)
-        removed = dao_focus.delete_node(self.conn, "sync", root.id)
-        self.assertEqual(removed, 3)
-        self.assertEqual(dao_focus.list_tree(self.conn, "sync"), [])
-
-    def test_unknown_tree_and_cross_tree_parent_are_rejected(self) -> None:
-        with self.assertRaises(ValueError):
-            dao_focus.list_tree(self.conn, "ghost")
-        root = dao_focus.create_node(self.conn, "round2", "二轮根")
-        with self.assertRaises(ValueError):
-            dao_focus.create_node(self.conn, "round1", "越树子节点", root.id)
-        dao_focus.delete_node(self.conn, "round2", root.id)
-
-    def test_move_node_reorders_only_siblings_and_clamps_position(self) -> None:
-        chapter = dao_focus.create_node(self.conn, "sync", "排序章")
-        talk = dao_focus.create_node(self.conn, "sync", "排序讲", chapter.id)
-        default = [node for node in dao_focus.list_tree(self.conn, "sync")
-                   if node.parent_id == talk.id]
-        self.assertEqual([node.name for node in default], ["考点一"])
-        dao_focus.delete_node(self.conn, "sync", default[0].id)
-        first = dao_focus.create_node(self.conn, "sync", "考点A", talk.id)
-        second = dao_focus.create_node(self.conn, "sync", "考点B", talk.id)
-        third = dao_focus.create_node(self.conn, "sync", "考点C", talk.id)
-
-        def siblings() -> list[str]:
-            nodes = dao_focus.list_tree(self.conn, "sync")
-            return [node.name for node in nodes
-                    if node.parent_id == talk.id and node.tree == "sync"]
-
-        dao_focus.move_node(self.conn, "sync", third.id, 1)
-        self.assertEqual(siblings(), ["考点C", "考点A", "考点B"])
-        dao_focus.move_node(self.conn, "sync", third.id, 99)
-        self.assertEqual(siblings(), ["考点A", "考点B", "考点C"])
-        dao_focus.move_node(self.conn, "sync", first.id, -5)
-        self.assertEqual(siblings(), ["考点A", "考点B", "考点C"])
-        orders = [node.sort_order for node in dao_focus.list_tree(self.conn, "sync")
-                  if node.parent_id == talk.id]
-        self.assertEqual(orders, [0, 1, 2])
-        with self.assertRaises(ValueError):
-            dao_focus.move_node(self.conn, "sync", second.id, "二号")
-        dao_focus.delete_node(self.conn, "sync", chapter.id)
-
-    def test_create_node_inserts_at_position_and_clamps(self) -> None:
-        root = dao_focus.create_node(self.conn, "sync", "插入章")
-        dao_focus.create_node(self.conn, "sync", "讲A", root.id)
-        dao_focus.create_node(self.conn, "sync", "讲C", root.id)
-        dao_focus.create_node(self.conn, "sync", "讲B", root.id, 2)
-        dao_focus.create_node(self.conn, "sync", "讲D", root.id, 99)
-        dao_focus.create_node(self.conn, "sync", "讲0", root.id, -3)
-
-        def siblings() -> list:
-            return [node for node in dao_focus.list_tree(self.conn, "sync")
-                    if node.parent_id == root.id]
-
-        self.assertEqual([node.name for node in siblings()],
-                         ["讲0", "讲A", "讲B", "讲C", "讲D"])
-        self.assertEqual([node.sort_order for node in siblings()], [0, 1, 2, 3, 4])
-        with self.assertRaises(ValueError):
-            dao_focus.create_node(self.conn, "sync", "讲X", root.id, "二号")
-        dao_focus.delete_node(self.conn, "sync", root.id)
-
-    def test_root_chapter_insert_keeps_requested_middle_position(self) -> None:
-        roots = [dao_focus.create_node(self.conn, "round2", "根章" + str(i))
-                 for i in range(1, 11)]
-        inserted = dao_focus.create_node(self.conn, "round2", "插队章", None, 6)
-        nodes = [node for node in dao_focus.list_tree(self.conn, "round2")
-                 if node.parent_id is None]
-        self.assertEqual([node.name for node in nodes][:7],
-                         ["根章1", "根章2", "根章3", "根章4", "根章5", "插队章", "根章6"])
-        self.assertEqual([node.sort_order for node in nodes], list(range(11)))
-        self.assertEqual(nodes[5].id, inserted.id)
-        for node in roots + [inserted]:
-            dao_focus.delete_node(self.conn, "round2", node.id)
-
-    def test_new_talk_gets_default_point_but_chapter_and_point_do_not(self) -> None:
-        chapter = dao_focus.create_node(self.conn, "round2", "默认考点章")
-        talk = dao_focus.create_node(self.conn, "round2", "默认考点讲", chapter.id)
-        talk_kids = [node for node in dao_focus.list_tree(self.conn, "round2")
-                     if node.parent_id == talk.id]
-        self.assertEqual([node.name for node in talk_kids],
-                         [dao_focus.DEFAULT_POINT_NAME])
-        self.assertEqual(talk_kids[0].sort_order, 0)
-        point = dao_focus.create_node(self.conn, "round2", "自有考点", talk.id)
-        point_kids = [node for node in dao_focus.list_tree(self.conn, "round2")
-                      if node.parent_id == point.id]
-        self.assertEqual(point_kids, [])
-        chapter_kids = [node.name for node in dao_focus.list_tree(self.conn, "round2")
-                        if node.parent_id == chapter.id]
-        self.assertEqual(chapter_kids, ["默认考点讲"])
-        dao_focus.delete_node(self.conn, "round2", chapter.id)
-
-    def test_import_is_idempotent_and_counts_three_levels(self) -> None:
-        triples = [
-            ("第1章", "第1讲", "考点A"),
-            ("第1章", "第1讲", "考点B"),
-            ("第1章", "第2讲", "考点A"),
-            ("第2章", "第1讲", "考点A"),
-        ]
-        first = dao_focus.import_tree(self.conn, "round1", triples)
-        second = dao_focus.import_tree(self.conn, "round1", triples)
-        self.assertEqual((first.chapters, first.talks, first.points), (2, 3, 4))
-        self.assertEqual(first.created, 9)
-        self.assertEqual(first.existing, 0)
-        self.assertEqual(second.created, 0)
-        self.assertEqual(second.existing, 9)
-        self.assertEqual(len(dao_focus.list_tree(self.conn, "round1")), 9)
-        for node in dao_focus.list_tree(self.conn, "round1"):
-            if node.parent_id is None:
-                dao_focus.delete_node(self.conn, "round1", node.id)
 
 
 class FocusXlsxTest(unittest.TestCase):
@@ -262,6 +146,28 @@ class FocusConsoleWiringTest(unittest.TestCase):
         catalog_text = (PLUGIN_ROOT / "backend" / "bank_engine"
                         / "console_catalog.py").read_text(encoding="utf-8")
         self.assertEqual(catalog_text.count('"mode": "focus-tree"'), 0)
+
+    def test_read_routes_are_empty_and_writes_are_410(self) -> None:
+        from fastapi import HTTPException
+
+        from backend import focus_routes
+
+        for tree in focus_routes.TREES:
+            body = focus_routes.focus_tree_list(tree)
+            self.assertEqual(body["tree"], tree)
+            self.assertEqual(body["nodes"], [])
+        with self.assertRaises(HTTPException) as ctx:
+            focus_routes.focus_tree_list("ghost")
+        self.assertEqual(ctx.exception.status_code, 400)
+        for call in (
+            lambda: focus_routes.focus_node_create("sync", {"name": "x"}),
+            lambda: focus_routes.focus_node_rename("sync", 1, {"name": "x"}),
+            lambda: focus_routes.focus_node_order("sync", 1, {"sort_order": 0}),
+            lambda: focus_routes.focus_node_delete("sync", 1),
+        ):
+            with self.assertRaises(HTTPException) as ctx2:
+                call()
+            self.assertEqual(ctx2.exception.status_code, 410)
 
     def test_routes_guard_writes_with_token(self) -> None:
         text = (PLUGIN_ROOT / "backend" / "focus_routes.py").read_text(encoding="utf-8")

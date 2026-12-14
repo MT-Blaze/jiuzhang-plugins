@@ -1,8 +1,8 @@
-"""题库引擎 v18 契约测试：45 张业务表、全量种子、自动建库与无 JSON 的 DAO。
+"""题库引擎 v26 契约测试：42 张业务表、全量种子、自动建库与无 JSON 的 DAO。
 
 守的底线：
 1. 自动建库后计数与沙盒验收库一致，integrity / foreign_key 双绿；
-2. 按考点、按知识点查题只走「单驱动表 + 分片回表」，能完整装配整题；
+2. 按知识点查题只走「单驱动表 + 分片回表」，能完整装配整题；
 3. 新代码无 ``import json``，单文件 ≤550 行正常、551–1000 行只记一笔、>1000 行判红
    （2026-12-06 主公裁决，口径同根 AGENTS.md 铁律四）。
 
@@ -30,7 +30,6 @@ ENGINE_DIR = PLUGIN_ROOT / "backend" / "bank_engine"
 BUILD_SCRIPT = PLUGIN_ROOT / "dev" / "scripts" / "build_bank_engine.py"
 SAMPLE_QUESTION = "q_test0001"
 SAMPLE_STEM = "s_test0001"
-SAMPLE_EXAM_POINT = 1
 SAMPLE_POINT = 9001
 
 
@@ -98,16 +97,6 @@ def _insert_sample(conn: sqlite3.Connection) -> None:
         "INSERT INTO stem_exams (stem_id, exam_id, question_no) VALUES (?, 9001, '1')",
         (SAMPLE_STEM,),
     )
-    # 干净发版后考点种子为空：样例数据自带一条考点，覆盖按考点取题/回显的读路径。
-    conn.execute(
-        "INSERT INTO dim_exam_points (id, name, code, sort_order, subject_id) "
-        "VALUES (?, '样例题考点', 'tp_sample0001', 1, 2)",
-        (SAMPLE_EXAM_POINT,),
-    )
-    conn.execute(
-        "INSERT INTO question_exam_map (question_id, exam_point_id) VALUES (?, ?)",
-        (SAMPLE_QUESTION, SAMPLE_EXAM_POINT),
-    )
     _insert_knowledge_point(conn)
     conn.execute(
         "INSERT INTO question_knowledge_map (question_id, knowledge_point_id) VALUES (?, ?)",
@@ -137,10 +126,10 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(self.report.counts["dim_schools"], EXPECTED_COUNTS["dim_schools"])
         # v22：370 行省 / 地 / 宏观 + 2844 行县级行政区划。
         self.assertEqual(self.report.counts["dim_regions"], 3214)
-        # 2026-12-04 干净发版：考点数据下线，出厂库三张考点表恒为 0 行。
-        self.assertEqual(self.report.counts["dim_exam_points"], 0)
-        self.assertEqual(self.report.counts["knowledge_exam_map"], 0)
-        self.assertEqual(self.report.counts["exam_focus_nodes"], 0)
+        # v26：考点/考向字典四张表已删，不再有计数项。
+        self.assertNotIn("dim_exam_points", self.report.counts)
+        self.assertNotIn("knowledge_exam_map", self.report.counts)
+        self.assertNotIn("exam_focus_nodes", self.report.counts)
         self.assertEqual(self.report.counts["chapter_knowledge_map"], 0)
         self.assertEqual(self.report.counts["dict_exam_levels"], 7)
         self.assertEqual(self.report.counts["dict_exam_types"], 11)
@@ -227,8 +216,8 @@ class EngineBuildTest(unittest.TestCase):
         self.assertEqual(report.schema_version, engine_paths.SCHEMA_VERSION)
         self.assertEqual(report.integrity, "ok")
         self.assertEqual(report.foreign_key_violations, 0)
-        # 46 张业务表 + stems_fts 虚表与 4 张影子表。
-        self.assertEqual(report.table_count, 51)
+        # 42 张业务表 + stems_fts 虚表与 4 张影子表。
+        self.assertEqual(report.table_count, 47)
 
     def test_missing_database_is_built_on_demand(self) -> None:
         fresh = self.tmp / "on-demand.v2.db"
@@ -281,24 +270,6 @@ class EngineDaoTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
 
-    def test_exam_points_list_and_count(self) -> None:
-        items, total = service.exam_points(subject_id=2, limit=5, db_path=self.db_path)
-        # 种子考点已下线；本库只有样例夹具插入的 1 条。
-        self.assertEqual(total, 1)
-        self.assertEqual(len(items), 1)
-        self.assertTrue(all(item.subject_id == 2 for item in items))
-
-    def test_questions_by_exam_point(self) -> None:
-        page = service.questions_of_exam_point(
-            SAMPLE_EXAM_POINT, limit=10, db_path=self.db_path
-        )
-        self.assertEqual(page.total, 1)
-        summary = page.items[0]
-        self.assertEqual(summary.id, SAMPLE_QUESTION)
-        self.assertEqual(summary.question_type, "single_choice")
-        self.assertEqual(summary.difficulty, "L2")
-        self.assertEqual(summary.quality, "NORMAL")
-
     def test_questions_by_knowledge_point(self) -> None:
         page = service.questions_of_point(SAMPLE_POINT, db_path=self.db_path)
         self.assertEqual(page.total, 1)
@@ -329,15 +300,12 @@ class EngineDaoTest(unittest.TestCase):
         self.assertEqual(record.exams[0].school_names[0], "黑山县第二高级中学")
         self.assertEqual(record.exams[0].question_no, "1")
         self.assertNotIn("score", models.QuestionExam.__dataclass_fields__)
-        self.assertEqual(record.exam_points[0].id, SAMPLE_EXAM_POINT)
         self.assertEqual(record.knowledge_points[0].id, SAMPLE_POINT)
 
     def test_missing_question_returns_none(self) -> None:
         self.assertIsNone(service.question("q_missing", db_path=self.db_path))
 
     def test_pagination_bounds_are_validated(self) -> None:
-        with self.assertRaises(ValueError):
-            service.questions_of_exam_point(SAMPLE_EXAM_POINT, limit=0, db_path=self.db_path)
         with self.assertRaises(ValueError):
             service.questions_of_point(SAMPLE_POINT, offset=-1, db_path=self.db_path)
 
@@ -467,11 +435,11 @@ class EngineEntryWriteTest(unittest.TestCase):
             ).fetchone()
             self.assertIn("列举法", solution["content"])
 
-            # v18 停写考点关系（考点台账降级只读）：录入只落知识点。
+            # v26 考点关系表已删：整库不再有 question_exam_map。
             self.assertEqual(
                 conn.execute(
-                    "SELECT COUNT(*) FROM question_exam_map WHERE question_id = ?",
-                    (created.id,),
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
+                    "AND name = 'question_exam_map'"
                 ).fetchone()[0],
                 0,
             )
@@ -520,7 +488,7 @@ class EngineEntryWriteTest(unittest.TestCase):
 
     def test_unknown_dimension_code_is_rejected_before_any_write(self) -> None:
         document = self._document()
-        document["exam_point_ids"] = ["tp_kxffffffff"]
+        document["knowledge_point_ids"] = ["math_missing"]
         with sqlite3.connect(self.db_path) as conn:
             before = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
         with self.assertRaises(EntryRejected):
@@ -570,10 +538,10 @@ class EngineSourceHygieneTest(unittest.TestCase):
             assert block is not None
             return block.group(1)
 
-        # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v20：46 张）。
-        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 46)
-        self.assertEqual(len(builder.BASE_TABLES), 46)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 25)
+        # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v26：42 张）。
+        self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 42)
+        self.assertEqual(len(builder.BASE_TABLES), 42)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 26)
         for table in (
             "stems",
             "stem_options",
@@ -590,14 +558,17 @@ class EngineSourceHygieneTest(unittest.TestCase):
             "exam_region_map",
             "dim_sources",
             "question_source_map",
+            "dim_exam_points",
+            "exam_focus_nodes",
+            "knowledge_exam_map",
+            "question_exam_map",
         ):
-            self.assertNotIn(table, body)
+            self.assertNotRegex(body, r"CREATE TABLE\s+" + table + r"\b")
             self.assertNotIn(table, builder.BASE_TABLES)
         self.assertIn("CREATE VIRTUAL TABLE stems_fts", body)
         self.assertIn("question_extensions", body)
         self.assertIn("legacy_textbook_map", body)
         self.assertIn("bank_meta", body)
-        self.assertIn("exam_focus_nodes", body)
         self.assertIn("dim_textbook_versions", body)
         self.assertIn("tikz_code", body)
         self.assertIn("exam_school_map", builder.BASE_TABLES)
@@ -629,7 +600,6 @@ class EngineSourceHygieneTest(unittest.TestCase):
 
         for table in (
             "dim_knowledge_points",
-            "dim_exam_points",
             "dict_subject_thoughts",
             "dict_solution_methods",
             "dict_core_competencies",

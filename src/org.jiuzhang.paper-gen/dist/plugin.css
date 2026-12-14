@@ -382,6 +382,11 @@ body {
 }
 .pg-line { margin: 0 0 4px; }
 .pg-line-last { margin-bottom: 0; }
+/* 以小问标记 (1) （1） 一、 起头的一级小问：首行缩进半个汉字，续行不额外缩进
+   （与录题工作台 .ed-line.ed-subitem 同口径，2026-12-14）。 */
+.pg-subitem { text-indent: 0.5em; }
+/* 以圈数字（①-⑳ 等）起头的二级小问：在一级缩进基础上再多两个字符，续行不缩。 */
+.pg-subitem2 { text-indent: calc(0.5em + 2em); }
 
 .pg-option {
   display: flex;

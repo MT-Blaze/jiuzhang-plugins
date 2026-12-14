@@ -28,6 +28,8 @@ MINERU_WHOLE_WAIT_SECONDS = 900.0
 MAX_WHOLE_PAGES = 40
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
+MISSING_IMAGE_STEP = "整卷识别·缺图"
+MISSING_IMAGE_CODE = "whole_missing_local_crop"
 BACKFILL_STEP = "答案回填"
 PIPELINE_PDF = "PDF整卷→MinerU 云端"
 PIPELINE_WORD = "Word 整卷→MinerU 云端"
@@ -135,6 +137,34 @@ _VOLUME_HEAD_RE = re.compile(
 _ANSWER_KEY_RE = re.compile(
     r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
 _MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
+# 答案区前重复打印的卷头（B-003 第 17 题尾混入「2024-2025 学年 / 东北师大附中
+# 高一年级数学科试卷 / 上学期阶段性考试 / 考试时长：90 分钟 试卷总分：120 分」）。
+# 只在同名小节第二次出现（答案区截断点）前，从最后一题块尾部剥掉连续卷头行。
+_COVER_LINE_RE = re.compile(
+    r"^(?:#{1,6}\s*)?(?:.*(?:学年|学期|考试时长|试卷总分|阶段性考试|数学科试卷)"
+    r".*|.*试卷.*)$")
+
+
+def _trim_trailing_cover(lines: list[str]) -> None:
+    """删掉最后一题块尾部误粘的重复卷头行；至少命中两条或带标题才动手。"""
+    index = len(lines) - 1
+    cover = 0
+    saw_heading = False
+    while index >= 0:
+        stripped = lines[index].strip()
+        if not stripped:
+            index -= 1
+            continue
+        if not _COVER_LINE_RE.match(stripped):
+            break
+        cover += 1
+        if stripped.startswith("#"):
+            saw_heading = True
+        index -= 1
+    if cover >= 2 or (cover >= 1 and saw_heading):
+        del lines[index + 1:]
+        while lines and not lines[-1].strip():
+            lines.pop()
 
 
 def _section_of(line: str) -> tuple[str, str]:
@@ -194,6 +224,8 @@ def split_with_tail_kinds(
         kind, title = _section_of(line)
         if kind:
             if title in sections:  # 同名小节第二次出现＝答案区从头再来
+                if blocks:
+                    _trim_trailing_cover(blocks[-1][1])
                 cut = index
                 break
             sections.add(title)
@@ -201,7 +233,12 @@ def split_with_tail_kinds(
             continue
         match = HEAD_RE.match(line)
         if match:
-            number = int(match.group(1) or match.group(2))
+            raw_number = match.group(1) or match.group(2)
+            number = int(raw_number) if raw_number else 0
+            if number < 1:
+                if blocks:
+                    blocks[-1][1].append(line)
+                continue
             if number in seen:  # 同号重复（分节重启/答案区漏截）续进当前题
                 blocks[-1][1].append(line)
                 continue
@@ -468,7 +505,11 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     if tail:
         from ..intake import solutions as intake_solutions
 
-        entries = intake_solutions.parse(tail, detailed=True, conflicts=backfill_notes)
+        paper_max = max([number for number, _text, _kind in parsed]
+                        + list(queues)) if parsed or queues else 0
+        entries = intake_solutions.parse(
+            tail, detailed=True, conflicts=backfill_notes,
+            max_no=paper_max or 99)
     _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed),
          0, len(parsed), {"blocks": len(parsed), "local": int(total),
                           "answer": _answer_number_count(route)})
@@ -482,47 +523,58 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     counts = {"blocks": len(parsed), "local": int(total),
               "answer": _answer_number_count(route)}
     filled_indexes: list[int] = []
+    # X 驱动：云端认出的每个题号都要建题；本地缺图只是标记，不再整题丢弃。
+    missing_local: list[int] = []
     for position, (number, block, section) in enumerate(parsed, start=1):
         waiting = queues.get(number)
         index = waiting.pop(0) if waiting else None
-        if index is None:
-            _append_failure(route, MISSING_STEP, "整卷认出第 %d 题，本地漏切" % number,
-                            severity="warn")
-        else:
-            base = items[index].get("question") if isinstance(
-                items[index].get("question"), dict) else {}
-            document, option_refs, stem_refs = document_of_with_images(
-                block, number, section, include_stem=True)
-            # 先合并本地整题裁图，再补题干图/选项图：本地对照图永远排在最前，
-            # 云端题干图只作正文原位补充。图片字节随 save_back 落进
-            # pending_assets/，uri 由 save_draft 统一改写。
+        base = items[index].get("question") if index is not None and isinstance(
+            items[index].get("question"), dict) else {}
+        page_no = int(items[index].get("page_no") or 0) if index is not None else 0
+        document, option_refs, stem_refs = document_of_with_images(
+            block, number, section, include_stem=True)
+        # 先合并本地整题裁图，再补题干图/选项图：本地对照图永远排在最前，
+        # 云端题干图只作正文原位补充。图片字节随 save_back 落进
+        # pending_assets/，uri 由 save_draft 统一改写。
+        if base:
             document = recognize_shared.merge_local(document, base)
-            stem_assets = attach_stem_images(
-                document, stem_refs, package_images,
-                layout=package_layout,
-                page_no=int(items[index].get("page_no") or 0) or None)
-            option_assets = attach_option_images(document, option_refs, package_images)
-            entry = entries.get(number)
-            if entry is not None:
-                from ..intake import text as intake_text
+        stem_assets = attach_stem_images(
+            document, stem_refs, package_images,
+            layout=package_layout, page_no=page_no or None)
+        option_assets = attach_option_images(document, option_refs, package_images)
+        entry = entries.get(number)
+        if entry is not None:
+            from ..intake import text as intake_text
 
-                intake_text.apply_entry(document, entry, backfill_notes)
-            # 解析图要等答案区回填之后才出现在 solution 里，同一包字节一起落盘。
-            solution_assets = attach_solution_images(document, package_images)
-            failure: list[str] = []
-            if recognize_shared.save_back(items[index], document, batch_id,
-                                          "ingest.mineru", failure,
-                                          assets=stem_assets + option_assets + solution_assets):
-                filled_indexes.append(index)
-                whole_text.mark(route, number, "whole")
+            intake_text.apply_entry(document, entry, backfill_notes)
+        # 解析图要等答案区回填之后才出现在 solution 里，同一包字节一起落盘。
+        solution_assets = attach_solution_images(document, package_images)
+        item = items[index] if index is not None else {"page_no": page_no or 1}
+        if index is None:
+            # 本地没切出这一题：仍按云端题干/选项/答案建题，缺的只是本地对照图。
+            _mark_local_missing(document, number)
+        failure: list[str] = []
+        if recognize_shared.save_back(item, document, batch_id,
+                                      "ingest.mineru", failure,
+                                      assets=stem_assets + option_assets + solution_assets):
+            whole_text.mark(route, number, "whole")
+            if index is None:
+                missing_local.append(number)
+                _append_failure(
+                    route, MISSING_IMAGE_STEP,
+                    "整卷第 %d 题云端认出、本地未切出图：已按云端题干/答案建题，"
+                    "缺本地对照图，建议对照原卷核对" % number,
+                    severity="warn", code=MISSING_IMAGE_CODE, question_no=number)
             else:
-                # 契约拒收原文交给失败账：只写「池子写入被拒」等于把可修的原因吞掉。
-                # code 与「没认出」分开，诊断/坏题原因据此区分占位来源。
-                _append_failure(route, WHOLE_STEP,
-                                "第 %d 题回填失败（池子写入被拒，占位题干保留；"
-                                "MinerU 已认出这一题，是契约校验没过）" % number,
-                                detail=failure[0] if failure else "",
-                                code="whole_backfill_rejected", question_no=number)
+                filled_indexes.append(index)
+        else:
+            # 契约拒收原文交给失败账：只写「池子写入被拒」等于把可修的原因吞掉。
+            # code 与「没认出」分开，诊断/坏题原因据此区分占位来源。
+            _append_failure(route, WHOLE_STEP,
+                            "第 %d 题回填失败（池子写入被拒，占位题干保留；"
+                            "MinerU 已认出这一题，是契约校验没过）" % number,
+                            detail=failure[0] if failure else "",
+                            code="whole_backfill_rejected", question_no=number)
         _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
              % (position, len(parsed)), position, len(parsed), counts)
     for number, waiting in queues.items():
@@ -539,10 +591,30 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         if backfill_notes:
             reason += "；" + "；".join(str(note) for note in backfill_notes[:5])
         _append_failure(route, BACKFILL_STEP, reason, severity="warn")
-    filled = len(filled_indexes)
-    return {"ok": filled > 0, "attempted": total, "filled": filled,
+    # 分母改成云端题数：云端认出几题就按几题算（本地题数只作切图进度）。
+    total_cloud = len(parsed)
+    route["mineru_questions"] = total_cloud
+    route["missing_local"] = list(missing_local)
+    filled = len(filled_indexes) + len(missing_local)
+    return {"ok": filled > 0, "attempted": total_cloud, "filled": filled,
             "filled_indexes": filled_indexes, "whole": True,
-            "detail": "" if filled == total else "只有 %d/%d 道回来了" % (filled, total)}
+            "missing_local": missing_local,
+            "detail": "" if filled == total_cloud
+                      else "只有 %d/%d 道回来了" % (filled, total_cloud)}
+
+def _mark_local_missing(document: dict[str, Any], number: int) -> None:
+    """在题目的编辑器扩展里落下「本地未切图」标记（审核页据此亮提醒）。"""
+    extensions = document.setdefault("extensions", {})
+    if not isinstance(extensions, dict):
+        extensions = {}
+        document["extensions"] = extensions
+    editor = extensions.setdefault("org.jiuzhang.editor", {})
+    if not isinstance(editor, dict):
+        editor = {}
+        extensions["org.jiuzhang.editor"] = editor
+    editor["local_crop_missing"] = True
+    editor["local_crop_missing_question_no"] = int(number)
+
 
 def _record_pdf_crash(route: dict[str, Any], crash: Any) -> None:
     """PDFium 子进程崩了：落一条 pdf_crash 账，整卷退回单题批送，别的题照跑。"""

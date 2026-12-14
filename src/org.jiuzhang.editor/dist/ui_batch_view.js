@@ -111,6 +111,14 @@
       : hit[1] + "-" + hit[2] + "-" + hit[3];
   }
 
+  /** 识别/解析状态：只认后端 route.done（true=流程结束，false=还在跑）；排队中也是未完成。
+   *  老批次 route 为空不算识别中，不打标；失败由原有失败徽标表达，不影响 done 的对号。 */
+  function batchRecogState(card) {
+    var route = (card && card.route && typeof card.route === "object") ? card.route : null;
+    if (route && (route.done === true || route.done === false)) return route.done ? "done" : "running";
+    return (card && card.queued) ? "waiting" : "";
+  }
+
   /**
    * 3.1a 后台初查的显形：只在批次卡片上补一行**文字**，不加按钮、不弹窗、不加占位页。
    *
@@ -205,6 +213,31 @@
     note.title = "已建批，还在解析池里排队；轮到它时这一行会自动更新。";
     note.setAttribute("aria-label", note.title);
     row.appendChild(note);
+  }
+
+  /** 待审 N/M 右侧的识别状态标：进行中/排队＝沙漏，已完成＝绿对号；内联 SVG 无文字。 */
+  function renderBatchRecog(card, right) {
+    var kind = batchRecogState(card);
+    if (!kind) return;
+    var label = kind === "done" ? "识别/解析已完成"
+      : (kind === "running" ? "正在识别/解析…" : "已排队，等待识别/解析");
+    var tag = el("span", "ed-batch-recog");
+    tag.setAttribute("data-recog-state", kind);
+    tag.setAttribute("role", "img");
+    tag.title = label;
+    tag.setAttribute("aria-label", label);
+    var svg = document.createElementNS(ICON_NS, "svg");
+    var attrs = { "aria-hidden": "true", viewBox: "0 0 16 16", width: "14", height: "14",
+      fill: "none", stroke: "currentColor", "stroke-width": "1.5",
+      "stroke-linecap": "round", "stroke-linejoin": "round" };
+    Object.keys(attrs).forEach(function (key) { svg.setAttribute(key, attrs[key]); });
+    var path = document.createElementNS(ICON_NS, "path");
+    path.setAttribute("d", kind === "done" ? "M3 8.4l3.2 3.2L13 4.6"
+      : "M2.5 2.2h11M2.5 13.8h11M4.3 2.2c0 2.9 1.4 4.5 3.7 5.6 2.3-1.1 3.7-2.7 3.7-5.6"
+        + "M4.3 13.8c0-2.9 1.4-4.5 3.7-5.6 2.3 1.1 3.7 2.7 3.7 5.6");
+    svg.appendChild(path);
+    tag.appendChild(svg);
+    right.appendChild(tag);
   }
 
   // ---------- 一行式批次卡：内联图标、排序、只看未完成 ----------
@@ -453,6 +486,7 @@
         right.appendChild(el("span", "ed-batch-num ed-batch-total", String(total)));
         if (done && !ledger.pooled) right.appendChild(el("span", "ed-batch-check", "✅"));
       }
+      renderBatchRecog(card, right);
       row.appendChild(right);
       // 日期只画到「日」（跨年才带年份）；完整时刻留给 title 与读屏标签。
       var startedAt = String(card.parse_started_at || card.created_at || "");

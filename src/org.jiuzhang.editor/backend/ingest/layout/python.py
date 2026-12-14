@@ -110,6 +110,8 @@ def _pixel_lines(lines: list[dict[str, Any]], info: dict[str, Any],
             "top": (height - float(line["top"])) * scale_y,
             "bottom": (height - float(line["bottom"])) * scale_y,
             "section": bool(line.get("section")),
+            "split": bool(line.get("split")),
+            "head": bool(line.get("head")),
         })
     return out
 

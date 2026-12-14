@@ -273,6 +273,10 @@
     // 循环引用：openBatch 归更下面的 uiBatches、jumpTo 归更下面的 uiColumns。
     openBatch: function () { return uiBatches.openBatch.apply(uiBatches, arguments); },
     jumpTo: function () { return uiColumns.jumpTo.apply(uiColumns, arguments); },
+    // 原图栏下架后，「定位原卷页」交给浮纸切题画板（更下面的 uiSplitBoard）。
+    openSplitBoardAt: function (pageNo) {
+      return uiSplitBoard.openAt.apply(uiSplitBoard, arguments);
+    },
   });
 
   var uiBatches = window.JzoEditorBatches.create({
@@ -360,6 +364,8 @@
     buildExamSource: buildExamSource,
     clampValue: clampValue,
     coreRich: coreRich,
+    // 显示口径：只收口渲染，不改源码（存量卷题干图块/重复作答位）。
+    displayStem: coreExamSource.displayStem,
     el: el,
     imageTools: imageTools,
     fieldLabel: fieldLabel,

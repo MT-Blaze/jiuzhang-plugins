@@ -1,12 +1,12 @@
 /**
- * 教材对照 · 六级折叠树（2026-11-13，v20 起降级为「教材对照」标签页）：
- * 版本 → 册次 → 章 → 节 → 知识点 → 考点。
+ * 教材对照 · 五级折叠树（2026-11-13，v20 起降级为「教材对照」标签页）：
+ * 版本 → 册次 → 章 → 节 → 知识点。
+ * 版本行不给加；册次加章、章加节、节加知识点；知识点是最底层，没有下一级。
  * v20 起知识点的主线是模块（见 linkage_modules.js）；本页只做教材目录对照，
- * 所以六级默认全部折叠，点哪一级才展开哪一级。
+ * 所以五级默认全部折叠，点哪一级才展开哪一级。
  * 行尾不再挂「+」：子节点列表最下方统一一行低饱和幽灵行，点它就地长出输入框；
  * 空状态旁保留「＋ 添加」；右侧只留排序芯片与删除。
- * 版本加册次、册次加章、章加节、节加知识点、知识点加考点；考点是最底层，没有下一级。
- * 请求地址统一收在 DcLinkageAdd，考点清单在 DcLinkageExamPoints。
+ * 请求地址统一收在 DcLinkageAdd。
  * 整块下架：删本目录 linkage*.js / tree_add.js + linkage CSS + panels.js 的 mount 调用。
  */
 (function () {
@@ -81,7 +81,7 @@
       return { url: url, ctx: ctx, reload: reload, setStatus: setStatus };
     }
 
-    // ---------- 知识点 / 考点（第四、五级，考点最底层不给 +） ----------
+    // ---------- 知识点（第四级，最底层不给 +） ----------
     function pointNode(chapter, point, prefix, isLast, reloadPoints, reorderPoint) {
       var li = el("li", "dkl-node dkl-point");
       li.setAttribute("data-id", String(point.id));
@@ -90,15 +90,11 @@
       var row = el("div", "dkl-row dkl-row-point");
       row.appendChild(G.lines(prefix, isLast));
       row.appendChild(G.span(prefix, isLast));
-      var badge = el("span", "dkl-badge", "");
       var nameBtn = G.nameButton(point.name, "主知识点「" + point.name + "」", function (button) {
         window.DcRowOps.editCell(dictController(POINT_URL), button, point,
           { key: "name", label: "名称" });
-      }, function () {
-        if (fold.isClosed()) fold.open(); else fold.close();
       });
       row.appendChild(nameBtn);
-      row.appendChild(badge);
       row.appendChild(G.sort(point.sort_order, "知识点「" + point.name + "」的排序号",
         function (value) { return reorderPoint(point, value); }));
       var grip = el("span", "dkl-grip", "⠿");
@@ -113,17 +109,6 @@
       }));
       row.appendChild(ops);
       li.appendChild(row);
-      var dirs = window.DcLinkageExamPoints.mount({
-        point: point,
-        prefix: G.childPrefix(prefix, isLast),
-        status: setStatus,
-        onCount: function (count) { badge.textContent = count + " 个考点"; }
-      });
-      li.appendChild(dirs.el);
-      var fold = foldOf(dirs.el, expanded.p, point.id, nameBtn, function () {
-        return dirs.open();
-      });
-      if (expanded.p[point.id]) fold.open(); else fold.close();
       return li;
     }
 

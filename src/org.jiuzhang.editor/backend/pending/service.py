@@ -43,6 +43,7 @@ from typing import Any
 
 from jzo_plugin_sdk import wire
 from ..ingest import answer_extract
+from ..ingest.intake import math_wrap, notation
 from .dedupe import engine as dedupe
 from ..questions import store as questions
 from jzo_plugin_sdk import backends as backend_client
@@ -413,6 +414,10 @@ def _prepare_document(payload: Any, assets: Any,
     body = {key: value for key, value in payload.items() if key not in ("id", "meta", "pending_id")}
     body["id"] = pending_id or new_pending_id()
     document = questions.prepare_new_question(body)
+    # 公式包裹的最后一道闸（2026-12-14）：识别/直取/手工保存最后都汇合到这里。
+    # 题面与选项走保守口径；解析与答案允许把裸 LaTeX 命令包成公式，否则答案栏
+    # 与解析会把 ``\frac`` 原样露出来。已有公式段与作答位不动，重复执行不变。
+    math_wrap.apply_document(document)
     # 只有解析也能进池子（2026-12-08 主公裁）：能从解析里认出答案就补上去并挂
     # answer_from = "solution" 的来源标记；认不出就让它空着。解答/证明题的答案
     # 本来就是解析本身，一条都不抽。这一步必须在契约校验之前——抽出来的答案要过同一道校验。
@@ -420,6 +425,9 @@ def _prepare_document(payload: Any, assets: Any,
     # 答案写入的最后一关：单选恰好 1 个、多选 2–8 个、字母必须在选项里；
     # 不合规只摘答案并挂 answer_guard 警告，题型/题干原样留待重识别或人工确认。
     answer_extract.enforce_choice_answer(document)
+    # 答案/解析字段括号归一：小问标记与数学语境转半角，中文语境保持全角；
+    # 审核保存最后一道收口，答案选择字母不受影响。
+    notation.normalize_document_parens(document)
 
     stored_assets: list[dict[str, Any]] = []
     # 图片黑名单（sha256 精确 + pHash 相似）：已在池子里的图先按 uri 核一遍；

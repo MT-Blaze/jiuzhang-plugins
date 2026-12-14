@@ -11,10 +11,12 @@ from typing import Any
 
 from jzo_plugin_sdk.content import question_parser, question_text
 
+from ..quality import is_placeholder
 from . import answer_quality
 from . import math_wrap
 from . import notation
 from . import solutions
+from .ownership import merged_problem
 
 __all__ = ["apply_entry", "match_choice_keys"]
 
@@ -108,7 +110,17 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
     """
     label = "第 %d 题" % entry.no
     gate: dict[str, Any] = {"answer": None, "solution": None}
+    strict = bool(is_placeholder(document))
     raw_incoming = str(entry.answer or "").strip()
+    incoming_problem = merged_problem(raw_incoming, entry.no, strict=strict)
+    if incoming_problem:
+        warnings.append("%s：答案%s，已拒收" % (label, incoming_problem))
+        raw_incoming = ""
+    raw_solution = str(entry.solution or "").strip()
+    solution_problem = merged_problem(raw_solution, entry.no, strict=strict)
+    if solution_problem:
+        warnings.append("%s：解析%s，已拒收" % (label, solution_problem))
+        raw_solution = ""
     incoming_gate = (answer_quality.check_answer(raw_incoming, document, entry.no)
                      if raw_incoming else None)
     gate["answer"] = incoming_gate
@@ -119,10 +131,11 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         warnings.append("%s：答案已按题干规则修复（%s）"
                         % (label, "、".join(incoming_gate.fixed[:4])))
     incoming = incoming_gate.text if incoming_gate and incoming_gate.ok else ""
-    # 答案区的独立分数统一写大分式：只收敛数学段内的 \frac / \tfrac，
+    # 答案区先按同一份记号标准洗一遍（与题干/解析同源，补集等符号归一），
+    # 再把独立分数统一写大分式：只收敛数学段内的 \frac / \tfrac，
     # 其余字符与段外正文一个字不动。与 old_final 比较也用收敛后的写法，
     # 避免「已有 \dfrac、答案区写 \frac」被误判成答案不一致。
-    incoming = notation.promote_fractions(incoming)
+    incoming = notation.promote_fractions(notation.clean(incoming))
     options = document.get("options") or []
     existing = document.get("answer")
     old_final = _existing_final(existing)
@@ -229,7 +242,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         elif not old_final:
             # 解析器已把【答案】与【解析】分开：长且没有解析正文的才是整段过程；
             # 带「(1)(2)」的短答案按 text 答案落，别整段塞进解析。
-            if len(incoming) >= 150 and not entry.solution and not old_solution:
+            if len(incoming) >= 150 and not raw_solution and not old_solution:
                 document["solution"] = incoming
             else:
                 document["answer"] = {"kind": "text", "content": incoming,
@@ -257,9 +270,9 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
             warnings.append("%s：旧答案可疑（%s），本次答案区也未通过门禁"
                             "（%s），已清空留待重识别"
                             % (label, reason, "、".join(incoming_gate.reasons)))
-    if entry.solution:
+    if raw_solution:
         old_solution = str(document.get("solution") or "").strip()
-        polished = question_text.clean_recognized_text(entry.solution, "", "解析")
+        polished = question_text.clean_recognized_text(raw_solution, "", "解析")
         warnings.extend(polished["warnings"])
         new_solution = question_parser.normalize_latex(polished["text"]).strip()
         solution_gate = (answer_quality.check_solution(new_solution, document, entry.no)
@@ -275,6 +288,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         if solution_gate is not None and solution_gate.ok:
             new_solution = solution_gate.text
         if not new_solution:
+            notation.normalize_document_parens(document)
             return gate
         existing_solution_gate = (
             answer_quality.check_solution(old_solution, document, entry.no)
@@ -293,6 +307,8 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
     # 解析回填与题干同一套包装口径：裸坐标、区间、集合关系式与 1～2 个大写变量
     # 补 $...$；已有的公式段与 LaTeX 命令原样保留。
     math_wrap.apply_document(document)
+    # 写回答案/解析的最后一道收口：括号归一（小问标记与数学语境半角）。
+    notation.normalize_document_parens(document)
     return gate
 
 

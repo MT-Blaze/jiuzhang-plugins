@@ -18,7 +18,8 @@
     // 循环引用：openBatch 归 uiBatches、jumpTo 归 uiColumns，组合根用懒包装交进来。
     var openBatch = deps.openBatch;
     var jumpTo = deps.jumpTo;
-    var imageBodyEl = deps.dom.imageBodyEl;
+    // 原图栏下架后，「定位原卷页」改由浮纸切题画板承接。
+    var openSplitBoardAt = deps.openSplitBoardAt;
 
     // 防刷屏账：progress 认 seq、failures 认条数，5s 轮询只播增量。
     var seenSeq = {};
@@ -149,17 +150,15 @@
       if (route.done) flushHeartbeat(id, true);
     }
 
-    /** 定位原卷页：开批次 → 左栏滚到那一页并描边；非整卷批次退到对应题行。 */
+    /** 定位原卷页：开批次 → 浮纸切题画板滚到那一页；非整卷批次退到对应题行。 */
     function locatePage(card, pageNo) {
       var id = String((card && card.batch_id) || "");
       if (!id) return;
       Promise.resolve(openBatch(id)).then(function () {
-        var cell = state.scanBatch && imageBodyEl
-          ? imageBodyEl.querySelector('.ed-page-cell[data-page-index="' + (pageNo - 1) + '"]')
-          : null;
-        if (cell) {
-          cell.scrollIntoView({ block: "start" });
-          highlightCell(cell);
+        // 原图栏已下架：整卷批次把原卷页交给浮纸画板定位；
+        // 普通批次没有整卷纸带，退回对应题行。
+        if (state.scanBatch && typeof openSplitBoardAt === "function") {
+          openSplitBoardAt(pageNo);
           return;
         }
         if (!state.items.length) return;
@@ -170,16 +169,6 @@
         });
         jumpTo(index);
       });
-    }
-
-    function highlightCell(cell) {
-      if (imageBodyEl) {
-        Array.prototype.forEach.call(
-          imageBodyEl.querySelectorAll(".is-fail-located"), function (node) {
-            node.classList.remove("is-fail-located");
-          });
-      }
-      cell.classList.add("is-fail-located");
     }
 
     function failureRow(card, entry) {
@@ -216,23 +205,32 @@
     }
 
     /** 批次卡徽标：只数 error（file 为空不算份）；info/warn 不冒充失败，
-     * 但清单里照列并标「已跳过」「提醒」。点开内联清单，不弹窗。 */
+     * 但清单里照列并标「已跳过」「提醒」。点开内联清单，不弹窗。
+     * 整卷 X 驱动建题后「本地未切图」是独立提醒：没有 error 也单独亮一枚徽标。 */
     function renderBatchBadge(card, row) {
       var failures = failuresOf(card && card.route);
       var errors = failures.filter(isError);
-      if (!errors.length) return;
+      var missing = failures.filter(function (entry) {
+        return String((entry && entry.code) || "") === "whole_missing_local_crop";
+      });
+      if (!errors.length && !missing.length) return;
       var count = fileCount(errors);
-      var label = count > 0 ? (count + " 份未自动切出") : "识别未完成";
+      var label = errors.length
+        ? (count > 0 ? (count + " 份未自动切出") : "识别未完成")
+        : (missing.length + " 题缺本地图");
       var badge = el("button", "ed-batch-failbadge");
       badge.type = "button";
       badge.setAttribute("aria-expanded", "false");
       badge.setAttribute("aria-label",
-        "批次 " + card.batch_id + " " + label + "，点开失败清单");
+        "批次 " + card.batch_id + " " + label + "，点开清单");
       badge.appendChild(el("span", "ed-fail-icon", "⚠"));
       badge.appendChild(el("span", "ed-fail-text", label));
       var list = el("div", "ed-fail-list");
       list.hidden = true;
-      failures.forEach(function (entry) { list.appendChild(failureRow(card, entry)); });
+      // 只有缺图提醒时只列缺图条目；有 error 时整本失败账都列出来。
+      (errors.length ? failures : missing).forEach(function (entry) {
+        list.appendChild(failureRow(card, entry));
+      });
       badge.addEventListener("click", function (event) {
         event.stopPropagation();
         list.hidden = !list.hidden;
@@ -261,7 +259,6 @@
       badge.addEventListener("click", function (event) {
         event.stopPropagation();
         locateDiagnosis(failures[0]);
-        highlightCell(cell);
       });
       frame.appendChild(badge);
     }

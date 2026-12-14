@@ -1,4 +1,4 @@
-"""维度 DAO：考点、知识点树、教材与章节。每次只读一张表，树形结构在 Python 层组装。"""
+"""维度 DAO：知识点树、教材与章节。每次只读一张表，树形结构在 Python 层组装。"""
 
 from __future__ import annotations
 
@@ -7,10 +7,9 @@ import sqlite3
 from typing import Any
 
 from . import dao_base
-from .dao_questions import exam_point_question_counts, point_question_counts
+from .dao_questions import point_question_counts
 from .models import (
     Chapter,
-    ExamPoint,
     KnowledgeNode,
     KnowledgePoint,
     Module,
@@ -20,7 +19,6 @@ from .models import (
     TextbookVersion,
 )
 
-EXAM_POINT_COLUMNS = "id, name, code, sort_order, subject_id, chapter_id, description"
 # v24：拼音两列跟着行一起读出来，读侧不再现算。
 POINT_COLUMNS = "id, name, code, sort_order, subject_id, parent_id, initials, pinyin"
 # v23：拼音两列跟着行一起读出来，读侧不再现算。
@@ -40,20 +38,6 @@ def _where(clauses: list[str], params: list[Any]) -> str:
     return "" if not clauses else " WHERE " + " AND ".join(clauses)
 
 
-def _exam_point(row: sqlite3.Row, counts: dict[int, int]) -> ExamPoint:
-    exam_point_id = int(row["id"])
-    return ExamPoint(
-        id=exam_point_id,
-        name=str(row["name"]),
-        code=str(row["code"]),
-        sort_order=int(row["sort_order"]),
-        subject_id=int(row["subject_id"]),
-        chapter_id=None if row["chapter_id"] is None else int(row["chapter_id"]),
-        description=None if row["description"] is None else str(row["description"]),
-        question_count=counts.get(exam_point_id, 0),
-    )
-
-
 def _point(row: sqlite3.Row, counts: dict[int, int]) -> KnowledgePoint:
     point_id = int(row["id"])
     return KnowledgePoint(
@@ -67,71 +51,6 @@ def _point(row: sqlite3.Row, counts: dict[int, int]) -> KnowledgePoint:
         initials=None if row["initials"] is None else str(row["initials"]),
         pinyin=None if row["pinyin"] is None else str(row["pinyin"]),
     )
-
-
-def count_exam_points(
-    conn: sqlite3.Connection,
-    *,
-    subject_id: int | None = None,
-    chapter_id: int | None = None,
-    keyword: str | None = None,
-) -> int:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if subject_id is not None:
-        clauses.append("subject_id = ?")
-        params.append(subject_id)
-    if chapter_id is not None:
-        clauses.append("chapter_id = ?")
-        params.append(chapter_id)
-    if keyword:
-        clauses.append("name LIKE ?")
-        params.append("%" + keyword + "%")
-    sql = "SELECT COUNT(*) FROM dim_exam_points" + _where(clauses, params)
-    return int(conn.execute(sql, params).fetchone()[0])
-
-
-def list_exam_points(
-    conn: sqlite3.Connection,
-    *,
-    subject_id: int | None = None,
-    chapter_id: int | None = None,
-    keyword: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-) -> tuple[ExamPoint, ...]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if subject_id is not None:
-        clauses.append("subject_id = ?")
-        params.append(subject_id)
-    if chapter_id is not None:
-        clauses.append("chapter_id = ?")
-        params.append(chapter_id)
-    if keyword:
-        clauses.append("name LIKE ?")
-        params.append("%" + keyword + "%")
-    sql = (
-        "SELECT " + EXAM_POINT_COLUMNS + " FROM dim_exam_points"
-        + _where(clauses, params)
-        + " ORDER BY subject_id, sort_order, id LIMIT ? OFFSET ?"
-    )
-    rows = conn.execute(sql, params + [limit, offset]).fetchall()
-    counts = exam_point_question_counts(conn, [int(row["id"]) for row in rows])
-    return tuple(_exam_point(row, counts) for row in rows)
-
-
-def get_exam_point(
-    conn: sqlite3.Connection, exam_point_id: int
-) -> ExamPoint | None:
-    row = conn.execute(
-        "SELECT " + EXAM_POINT_COLUMNS + " FROM dim_exam_points WHERE id = ?",
-        (exam_point_id,),
-    ).fetchone()
-    if row is None:
-        return None
-    counts = exam_point_question_counts(conn, [exam_point_id])
-    return _exam_point(row, counts)
 
 
 def count_knowledge_points(
@@ -521,13 +440,10 @@ def list_chapters(
 
 
 __all__ = [
-    "count_exam_points",
     "count_knowledge_points",
-    "get_exam_point",
     "get_knowledge_point",
     "knowledge_tree",
     "list_chapters",
-    "list_exam_points",
     "list_knowledge_points",
     "list_modules",
     "list_regions",

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 from . import paths
-from .models import ExamPoint, KnowledgePoint
+from .models import KnowledgePoint
 
 ASSEMBLE_CHUNK = 300
 
@@ -103,29 +103,6 @@ def dictionary_names(conn: sqlite3.Connection) -> dict[str, dict[int, str]]:
         "question_types": load("dict_question_types"),
         "difficulties": load("dict_difficulties"),
         "qualities": load("dict_question_qualities"),
-    }
-
-
-def load_exam_points(
-    conn: sqlite3.Connection, ids: Iterable[int]
-) -> dict[int, ExamPoint]:
-    rows = load_rows_by_ids(
-        conn,
-        "SELECT id, name, code, sort_order, subject_id, chapter_id, description "
-        "FROM dim_exam_points",
-        ids,
-    )
-    return {
-        int(row["id"]): ExamPoint(
-            id=int(row["id"]),
-            name=str(row["name"]),
-            code=str(row["code"]),
-            sort_order=int(row["sort_order"]),
-            subject_id=int(row["subject_id"]),
-            chapter_id=None if row["chapter_id"] is None else int(row["chapter_id"]),
-            description=None if row["description"] is None else str(row["description"]),
-        )
-        for row in rows.values()
     }
 
 

@@ -389,6 +389,12 @@ def _page_images(row: sqlite3.Row) -> list[dict[str, Any]]:
 
 def row_to_item(row: sqlite3.Row) -> dict[str, Any]:
     document = wire.loads(row["doc_json"])
+    # 展示口径的最后一道兜底（2026-12-14）：旧批次里答案/解析可能是没有定界符的
+    # 裸 LaTeX（``\frac{1}{2}``），读出来时按同一口径补 ``$...$``，不写库。
+    # 新数据落库前已经过 ``apply_document``，这里再跑一次逐字不变。
+    from ...ingest.intake import math_wrap
+
+    math_wrap.apply_math_fields(document)
     document["id"] = row["id"]
     if isinstance(document.get("images"), list):
         from jzo_plugin_sdk.content.tikz_render import resolve_images

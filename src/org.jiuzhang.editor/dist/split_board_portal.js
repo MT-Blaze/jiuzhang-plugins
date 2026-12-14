@@ -1,0 +1,250 @@
+/**
+ * split_board_portal.js —— 切题画板向宿主借「顶层 portal」的小桥。
+ *
+ * 宿主把插件面板临时铺满浏览器视口、保持透明，并用轮廓裁切只露出原舞台与浮板；
+ * 本桥负责：申请 portal、上报浮板矩形（普通更新节流、拖动切换整屏捕获即时发送）、
+ * 把插件舞台 .ed-root 钉回原舞台矩形，关闭时原样收回。
+ *
+ * 开关无闪的关键：跨沙箱 iframe 改尺寸的同一帧里，用一条媒体查询把 .ed-root 从
+ * 普通流切到「钉在舞台矩形」，宿主缩回时媒体查询同步失效、根节点立刻回普通流；
+ * 宿主 postMessage 的往返只用来补类名/内联坐标和收尾，不再承担视觉切换。
+ */
+(function (global) {
+  "use strict";
+
+  function create(deps) {
+    var hostCall = deps.hostCall;
+    var root = deps.root || document.getElementById("edRoot");
+    var htmlEl = document.documentElement;
+    var UPDATE_DELAY_MS = 150;
+    var PIN_STYLE_ID = "edSbPortalPin";
+
+    var active = false;
+    var full = false;
+    var last = null;
+    var stageRect = null;
+    var viewport = { width: window.innerWidth, height: window.innerHeight };
+    var timer = 0;
+
+    function number(value, fallback) {
+      var n = Number(value);
+      return isFinite(n) ? n : fallback;
+    }
+
+    function sanitize(rect) {
+      if (!rect || typeof rect !== "object") return null;
+      return {
+        left: number(rect.left, 0),
+        top: number(rect.top, 0),
+        width: Math.max(0, number(rect.width, 0)),
+        height: Math.max(0, number(rect.height, 0))
+      };
+    }
+
+    function remember(result) {
+      if (result && result.stage) stageRect = sanitize(result.stage);
+      if (result && result.viewport) {
+        viewport = {
+          width: number(result.viewport.width, window.innerWidth),
+          height: number(result.viewport.height, window.innerHeight)
+        };
+      } else {
+        viewport = { width: window.innerWidth, height: window.innerHeight };
+      }
+    }
+
+    /** 旧接口保留：不再靠隐藏根节点等宿主来回（那会露出底色闪一帧）。 */
+    function prepare() {}
+
+    function removePin() {
+      var node = document.getElementById(PIN_STYLE_ID);
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    }
+
+    /**
+     * 找一条只在「iframe 被撑成全视口」时才成立的媒体条件：
+     * 舞台尺寸 < 全视口尺寸时取两者中点；这样宿主一改 iframe 尺寸，
+     * 媒体查询就在同一次样式计算里生效/失效，跟宿主 DOM 改动同一个绘制帧。
+     */
+    function pinCondition(stage, vp) {
+      if (!stage || !vp) return "";
+      if (vp.width > stage.width + 0.5) {
+        return "(min-width: " + ((stage.width + vp.width) / 2).toFixed(2) + "px)";
+      }
+      if (vp.height > stage.height + 0.5) {
+        return "(min-height: " + ((stage.height + vp.height) / 2).toFixed(2) + "px)";
+      }
+      return "";
+    }
+
+    /** 用媒体查询把根节点钉在舞台矩形，只在 iframe 处于全视口期间生效。 */
+    function installPin(stage, vp) {
+      removePin();
+      if (!stage) return false;
+      var cond = pinCondition(stage, vp);
+      if (!cond) return false;
+      var style = document.createElement("style");
+      style.id = PIN_STYLE_ID;
+      style.textContent = "@media " + cond + " {"
+        + " html, html body { background: transparent !important; overflow: hidden !important; }"
+        + " html .ed-root { position: fixed !important;"
+        + " left: " + Math.round(stage.left) + "px !important;"
+        + " top: " + Math.round(stage.top) + "px !important;"
+        + " width: " + Math.round(stage.width) + "px !important;"
+        + " height: " + Math.round(stage.height) + "px !important;"
+        + " z-index: 1 !important; background: #e9e2d6 !important; overflow: hidden !important; }"
+        + "}";
+      (document.head || document.documentElement).appendChild(style);
+      return true;
+    }
+
+    function applyRoot(stage) {
+      if (!stage) return;
+      htmlEl.classList.remove("ed-sb-portal-wait");
+      htmlEl.classList.add("ed-sb-portal");
+      if (!root) return;
+      root.style.position = "fixed";
+      root.style.left = Math.round(stage.left) + "px";
+      root.style.top = Math.round(stage.top) + "px";
+      root.style.width = Math.round(stage.width) + "px";
+      root.style.height = Math.round(stage.height) + "px";
+      root.style.zIndex = "1";
+    }
+
+    function clearInlineRoot() {
+      if (!root) return;
+      root.style.position = "";
+      root.style.left = "";
+      root.style.top = "";
+      root.style.width = "";
+      root.style.height = "";
+      root.style.zIndex = "";
+    }
+
+    function clearRoot() {
+      htmlEl.classList.remove("ed-sb-portal-wait");
+      htmlEl.classList.remove("ed-sb-portal");
+      clearInlineRoot();
+    }
+
+    function send() {
+      if (!active || !hostCall) return Promise.resolve(null);
+      var payload = { on: true, full: full };
+      if (last) payload.board = last;
+      return hostCall("stage.portal", payload).then(function (result) {
+        if (!result || result.on !== true) return null;
+        remember(result);
+        if (active) applyRoot(stageRect);
+        return result;
+      }, function () { return null; });
+    }
+
+    function activatePayload() {
+      var payload = { on: true, full: false };
+      if (last) payload.board = last;
+      return payload;
+    }
+
+    /** 申请进入宿主顶层 portal；成功返回原舞台与视口矩形。 */
+    function open(rect) {
+      prepare();
+      last = sanitize(rect);
+      full = false;
+      if (!hostCall) return Promise.reject(new Error("没有宿主通道"));
+      // 先问舞台矩形但不切面板：拿到坐标后先装好媒体查询，再让宿主撑开 iframe。
+      return hostCall("stage.portal", { on: true, full: false, preflight: true }).then(function (pre) {
+        if (pre && pre.preflight === true) {
+          if (!pre.stage) throw new Error("宿主未返回舞台矩形");
+          remember(pre);
+          installPin(stageRect, { width: viewport.width, height: viewport.height });
+          return hostCall("stage.portal", activatePayload()).then(function (result) {
+            if (!result || result.on !== true || !result.stage) {
+              removePin();
+              throw new Error("宿主未开通顶层浮层通道");
+            }
+            remember(result);
+            active = true;
+            applyRoot(stageRect);
+            removePin();
+            return { stage: stageRect, viewport: viewport };
+          });
+        }
+        // 兼容旧宿主：它在收到 preflight 时已经直接开了 portal。
+        if (!pre || pre.on !== true || !pre.stage) {
+          throw new Error("宿主未开通顶层浮层通道");
+        }
+        remember(pre);
+        active = true;
+        applyRoot(stageRect);
+        return { stage: stageRect, viewport: viewport };
+      });
+    }
+
+    /**
+     * 上报浮板矩形。immediate=true 用于开板/拖动开始与结束，立刻往返；
+     * 普通缩放更新按 150ms 合并，避开宿主 relay 频率闸。
+     */
+    function update(rect, wantFull, immediate) {
+      if (!active) return Promise.resolve(null);
+      var board = sanitize(rect);
+      if (board) last = board;
+      if (immediate) {
+        if (timer) { window.clearTimeout(timer); timer = 0; }
+        full = wantFull === true;
+        return send();
+      }
+      if (full) return Promise.resolve(null);
+      if (timer) return Promise.resolve(null);
+      timer = window.setTimeout(function () {
+        timer = 0;
+        if (active) send();
+      }, UPDATE_DELAY_MS);
+      return Promise.resolve(null);
+    }
+
+    function close() {
+      if (timer) { window.clearTimeout(timer); timer = 0; }
+      var wasActive = active;
+      active = false;
+      full = false;
+      last = null;
+      if (!wasActive || !hostCall) {
+        removePin();
+        clearRoot();
+        stageRect = null;
+        return Promise.resolve(null);
+      }
+      // 先把根节点交回媒体查询托管（当前仍是全视口，视觉不变），再摘类名/内联。
+      // 宿主一撤销 portal、iframe 缩回舞台，媒体条件同步失效，页面无感回普通流。
+      installPin(stageRect, { width: window.innerWidth, height: window.innerHeight });
+      clearRoot();
+      return hostCall("stage.portal", { on: false }).then(function (result) {
+        removePin();
+        if (result) remember(result);
+        stageRect = null;
+        return result;
+      }, function () {
+        removePin();
+        stageRect = null;
+        return null;
+      });
+    }
+
+    return {
+      open: open,
+      update: update,
+      close: close,
+      prepare: prepare,
+      cancelPrepare: function () {
+        if (!active) { removePin(); clearRoot(); }
+      },
+      applyRoot: applyRoot,
+      clearRoot: clearRoot,
+      isActive: function () { return active; },
+      stage: function () { return stageRect; },
+      viewport: function () { return viewport; }
+    };
+  }
+
+  global.JzoEditorSplitBoardPortal = { create: create };
+})(window);

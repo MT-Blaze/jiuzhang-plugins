@@ -1,0 +1,79 @@
+/* 源码卡片首行右端的【添加配图】【重新切题】小按钮（可整块下架：
+   删本文件、src_card_tools.js、index.html 两行引用与 ui_columns.js 的 cardTools 调用）。
+   按钮走正常文档流排在卡片顶部，不压代码、不抢卡片点击。 */
+
+.ed-src-card-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+  margin: -2px 0 4px;
+  pointer-events: none;
+}
+
+.ed-src-card-tools > * {
+  pointer-events: auto;
+}
+
+.ed-src-card-btn {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ed-src-card-btn[data-card-action="illustration"] {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+
+.ed-src-card-btn[data-card-action="illustration"]:hover {
+  background: #d5e8db;
+}
+
+.ed-src-card-btn[data-card-action="split"] {
+  color: #7a4a12;
+  background: #f6ead7;
+  border: 1px solid #c08a2e;
+}
+
+.ed-src-card-btn[data-card-action="split"]:hover {
+  background: #efdfc4;
+}
+
+.ed-src-card-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+/* 卡片视图：题号标签与按钮同一行，标签不再额外吃一行高度。 */
+.ed-boxed-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ed-boxed-head .ed-src-tag {
+  margin-bottom: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ed-boxed-head .ed-src-card-tools {
+  flex: none;
+  margin: 0;
+}
+
+@media (max-width: 560px) {
+  .ed-src-card-btn {
+    padding: 1px 5px;
+    font-size: 10px;
+  }
+}

@@ -23,6 +23,8 @@
     var keyFromPatchId = deps.keyFromPatchId;
     var openCrop = deps.openCrop;
     var parseExamSource = deps.parseExamSource;
+    // 渲染口径：存量题干只在显示时收口（图块独占一行、作答位只留一个），不回写源码。
+    var displayStem = deps.displayStem || function (text) { return text; };
     var publishSelection = deps.publishSelection || function () {};
     var publishSelectionSoon = deps.publishSelectionSoon;
     var queueWorklistSave = deps.queueWorklistSave;
@@ -34,6 +36,8 @@
     var metaFor = deps.metaFor;
     // 配图浮动工具条（可整块下架）：没交就不装饰，读图与渲染一切照旧。
     var imageTools = deps.imageTools || null;
+    // 每题源码卡片首行的【添加配图】【重新切题】（可整块下架）：没加载就不画按钮。
+    var cardTools = global.JzoCardTools ? global.JzoCardTools.create({ el: el }) : null;
     var state = coreState.state;
     var toast = deps.toast;
     var colsEl = deps.dom.colsEl;
@@ -79,8 +83,10 @@
     });
 
   var renderTimer = 0;
-  var scrollLock = false;
   var scrollRestore = false; var alignFrame = 0;
+  // 跨栏联动的回声守卫：程序写过去的那一栏会回弹一次 scroll 事件，
+  // 记下目标值原地吃掉，避免 A→B→A 的环。键只有源码 / 渲染两栏。
+  var scrollEcho = { source: null, render: null };
   // ---------- 三栏渲染 ----------
 
   /** 题图异步解码：落地后这一行会把下面整栏顶歪，错开一行；load 不冒泡，只能捕获，一帧合并一次。 */
@@ -181,6 +187,8 @@
     if (state.format === "boxed") return renderBoxedCell(item, index);
     var cell = el("div", "ed-src-cell");
     cell.setAttribute("data-index", String(index));
+    // 卡片首行右端的两枚小按钮：按钮自带题目索引，滚动时不脱离本卡。
+    if (cardTools) cell.appendChild(cardTools.render(index));
     var area = document.createElement("textarea");
     area.className = "ed-src-area";
     area.setAttribute("aria-label", "第 " + (index + 1) + " 题 LaTeX 源码");
@@ -232,7 +240,10 @@
     var cell = el("div", "ed-boxed");
     cell.setAttribute("data-index", String(index));
     var parsed = parsedOf(item);
-    cell.appendChild(el("span", "ed-src-tag", "第 " + (index + 1) + " 题 · 卡片（改完自动重组源码）"));
+    var head = el("div", "ed-boxed-head");
+    head.appendChild(el("span", "ed-src-tag", "第 " + (index + 1) + " 题 · 卡片（改完自动重组源码）"));
+    if (cardTools) head.appendChild(cardTools.render(index));
+    cell.appendChild(head);
     var reason = boxedBlockReason(parsed);
     if (reason) {
       cell.appendChild(el("p", "ed-boxed-blocked", "卡片暂不可用：" + reason));
@@ -361,6 +372,17 @@
         block.removeAttribute("data-amber-reasons");
       }
     }
+    // 缺本地对照图（X 驱动建题）：整卷云端认出了这题、本地没切出图，
+    // 题干/选项/答案照常按云端结果建好，但这一题没有本地裁图可对照。
+    var editorExt = (item.question && item.question.extensions
+        && item.question.extensions["org.jiuzhang.editor"]) || {};
+    if (editorExt.local_crop_missing) {
+      block.setAttribute("data-local-missing", "on");
+      block.appendChild(el("p", "ed-local-missing",
+        "本地未切出这道题的图（云端已按整卷结果建题）：题干、答案与解析可直接用，建议对照原卷核对。"));
+    } else {
+      block.removeAttribute("data-local-missing");
+    }
 
     if (parsed.errors.length) {
       block.appendChild(el("p", "ed-opt-img", "源码尚未认全：" + parsed.errors.join("；")));
@@ -386,7 +408,9 @@
     var stem = el("div", "ed-q-stem");
     // 题号完全以原卷为准（只读条里的「原卷第 X 题」）；渲染区不再按数组下标补 1.2.3.
     // 题干按换行切块、小问（行首 (1) （1） ⑴ 1.）单独起块：与查重对比共用 appendBody 一份口径。
-    appendBody(stem, parsed.stem || item.source);
+    appendBody(stem, displayStem(
+      parsed.stem || item.source,
+      parsed.type || (parsed.hasChoices ? "single_choice" : "")));
     block.appendChild(stem);
 
     if (parsed.hasChoices) {
@@ -674,10 +698,8 @@
       Array.prototype.forEach.call(
         sourceBodyEl.querySelectorAll(".ed-src-area, .ed-box-textarea"), growTextarea);
       max = 0;
-      // 纯图片卷的左栏是整卷页图，与右边的题行不对应，只对齐源码与渲染两栏。
-      var bodies = state.scanBatch
-        ? [sourceBodyEl, renderBodyEl]
-        : [imageBodyEl, sourceBodyEl, renderBodyEl];
+      // 原图栏已下架：只对齐源码与渲染两栏。
+      var bodies = [sourceBodyEl, renderBodyEl];
       for (var index = 0; index < state.items.length; index += 1) {
         var cells = bodies.map(function (body) { return body.children[index]; });
         // 先清掉上一轮的 minHeight：它只增不减，图片晚到或源码变短会把行一直垫在旧高度上。
@@ -782,22 +804,14 @@
     if (state.mode === "compare") return;
     if (!state.items.length && !state.scanBatch) return;
     var focus = captureFocus();
-    var scrolls = [imageBodyEl, sourceBodyEl, renderBodyEl].map(function (node) {
+    var scrolls = [sourceBodyEl, renderBodyEl].map(function (node) {
       return node ? node.scrollTop : 0;
     });
     var started = Date.now();
     coreRich.resetMathCount();
-    // 定位描边跨重渲染存活：选区回声的 debounce 会再全量重建左栏，高亮不能随旧节点丢。
-    var located = imageBodyEl.querySelector(".ed-page-cell.is-fail-located");
-    imageBodyEl.textContent = "";
     sourceBodyEl.textContent = "";
     renderBodyEl.textContent = "";
-    imageBodyEl.classList.toggle("is-scan-gallery", Boolean(state.scanBatch));
-    if (state.scanBatch) renderScanGallery();
-    if (located) located = imageBodyEl.querySelector('.ed-page-cell[data-page-index="' + located.getAttribute("data-page-index") + '"]');
-    if (located) located.classList.add("is-fail-located");
     state.items.forEach(function (item, index) {
-      if (!state.scanBatch) imageBodyEl.appendChild(renderImageCell(item, index));
       sourceBodyEl.appendChild(renderSourceCell(item, index));
       renderBodyEl.appendChild(renderQuestionBlock(item, index));
     });
@@ -817,7 +831,8 @@
     restoreFocus(focus);
     // 清空重建会把滚动线抹回顶部：批量界面里老师的阅读位置必须原地保住
     scrollRestore = true;
-    [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (node, position) {
+    scrollEcho.source = null; scrollEcho.render = null;
+    [sourceBodyEl, renderBodyEl].forEach(function (node, position) {
       if (node) node.scrollTop = scrolls[position] || 0;
     });
     window.requestAnimationFrame(function () { scrollRestore = false; });
@@ -842,17 +857,18 @@
       // 被钳到新的最大值。必须先把三栏的阅读位置记下来，做完再原地放回，
       // 期间关掉 syncScroll——否则瞬态 scrollTop 会顺着滚动联动传到另两栏，
       // 变成老师看到的「边打字边上下跳」。
-      var scrolls = [imageBodyEl, sourceBodyEl, renderBodyEl].map(function (node) {
+      var scrolls = [sourceBodyEl, renderBodyEl].map(function (node) {
         return node ? node.scrollTop : 0;
       });
       scrollRestore = true;
+      scrollEcho.source = null; scrollEcho.render = null;
       var block = renderQuestionBlock(item, index);
       renderBodyEl.replaceChild(block, holder);
       // 只重建了这道题，也要重判它的选项：内容一改自然宽度就变，列数跟着改。
-      // 同样先定列数再量行高，否则这道题的渲染栏会比另两栏高一截。
+      // 同样先定列数再量行高，否则这道题的渲染栏会比另一栏高一截。
       calibrateChoices();
       var rowH = alignRows();
-      [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (node, position) {
+      [sourceBodyEl, renderBodyEl].forEach(function (node, position) {
         if (node) node.scrollTop = scrolls[position] || 0;
       });
       window.requestAnimationFrame(function () { scrollRestore = false; });
@@ -958,45 +974,21 @@
     return clampValue(best, 0, Math.max(state.items.length - 1, 0));
   }
 
-  /** 三栏同时高亮当前题：状态不只靠颜色（AGENTS §6），顶部进度条与左栏按钮文案一起说明。 */
+  /** 两栏同时高亮当前题：状态不只靠颜色（AGENTS §6），顶部进度条与栏内高亮一起说明。 */
   function markActiveRow() {
-    // 左栏在纯图片卷里是整卷页图，与题行不是一一对应：只标源码与渲染两栏。
-    var bodies = state.scanBatch
-      ? [sourceBodyEl, renderBodyEl]
-      : [imageBodyEl, sourceBodyEl, renderBodyEl];
-    bodies.forEach(function (body) {
+    [sourceBodyEl, renderBodyEl].forEach(function (body) {
       if (!body) return;
       Array.prototype.forEach.call(body.children, function (cell, index) {
         if (!cell.classList) return;
         cell.classList.toggle("is-active", index === state.active);
       });
     });
-    Array.prototype.forEach.call(imageBodyEl ? imageBodyEl.querySelectorAll(".ed-img-jump") : [],
-      function (node) {
-        var index = Number(node.getAttribute("data-index"));
-        var on = index === state.active;
-        node.setAttribute("aria-current", on ? "true" : "false");
-      });
-    // 整卷纸带的绿框只读：当前题对应那一框加深，其余保持浅绿——不拦任何手势。
-    if (state.scanBatch) {
-      var activeItem = state.items[state.active];
-      var activePending = String((activeItem && activeItem.pendingId) || "");
-      Array.prototype.forEach.call(
-        imageBodyEl ? imageBodyEl.querySelectorAll(".ed-green-box") : [],
-        function (node) {
-          node.classList.toggle("is-active",
-            Boolean(activePending)
-              && node.getAttribute("data-pending-id") === activePending);
-        });
-    }
   }
 
   function jumpTo(index) {
     var target = clampValue(Number(index) || 0, 0, Math.max(state.items.length - 1, 0));
     state.active = target;
-    [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (body) {
-      // 纯图片卷的左栏不跟着跳题滚：老师正在浏览的那一页不能被抢走。
-      if (state.scanBatch && body === imageBodyEl) return;
+    [sourceBodyEl, renderBodyEl].forEach(function (body) {
       var cell = body && body.children[target];
       if (body && cell) body.scrollTop = Math.max(cell.offsetTop - 12, 0);
     });
@@ -1017,20 +1009,38 @@
     queueWorklistSave();
   }
 
+  function scrollRoom(node) {
+    return node ? Math.max(0, node.scrollHeight - node.clientHeight) : 0;
+  }
+
+  /**
+   * 源码栏与渲染栏双向联动：滚哪一栏，另一栏按滚动进度跟随。
+   *
+   * 行高由 alignRows 逐行拉平，多数时候两栏总高一致，比例就是 1:1；
+   * 图片晚到等导致总高仍有差值时，按 scrollTop / 可滚高度 换算，末行不会一边到底
+   * 一边还差一截。程序写入的目标值先记进 scrollEcho：对面回弹的 scroll 事件
+   * 认出自己人后直接吃掉，绝不反向再写回来，避免抖动与死循环。
+   */
   function syncScroll(from) {
     if (scrollRestore) return;
-    if (scrollLock) return;
-    // 纯图片卷：左栏是独立的整卷阅读器，滚它不影响右边的源码/渲染。
-    if (state.scanBatch && from === imageBodyEl) return;
-    scrollLock = true;
-    var bodies = state.scanBatch
-      ? [sourceBodyEl, renderBodyEl]
-      : [imageBodyEl, sourceBodyEl, renderBodyEl];
-    bodies.forEach(function (node) {
-      if (node && node !== from) node.scrollTop = from.scrollTop;
-    });
+    var key = from === sourceBodyEl ? "source" : (from === renderBodyEl ? "render" : "");
+    if (!key) return;
+    var expected = scrollEcho[key];
+    if (expected != null) {
+      scrollEcho[key] = null;
+      if (Math.abs(from.scrollTop - expected) <= 1) return;   // 自己刚写下的回声
+    }
     followActive(from);
-    window.requestAnimationFrame(function () { scrollLock = false; });
+    var other = key === "source" ? renderBodyEl : sourceBodyEl;
+    if (!other) return;
+    var fromRoom = scrollRoom(from);
+    var otherRoom = scrollRoom(other);
+    var target = fromRoom > 0
+      ? Math.round(from.scrollTop / fromRoom * otherRoom)
+      : 0;
+    if (Math.abs(other.scrollTop - target) <= 1) return;   // 已经对齐，不写空动作
+    scrollEcho[key === "source" ? "render" : "source"] = target;
+    other.scrollTop = target;
   }
 
     watchAsyncImages();

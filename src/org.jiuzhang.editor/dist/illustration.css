@@ -1,22 +1,4 @@
-/* 源码栏【添加配图】（终极军令 任务四）：独立一块，删掉本文件即恢复原头部。 */
-
-/* 入口悬浮在代码区右上角（2026-12-13 布局压缩）：紧贴【重新切题】左侧，尺寸收紧。 */
-.ed-pane-insert-illustration {
-  flex: none;
-  padding: 2px 8px;
-  font-size: 11px;
-  line-height: 1.35;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-pane-insert-illustration:hover {
-  background: #d5e8db;
-}
+/* 每题源码卡片【添加配图】（终极军令 任务四）：独立一块，删掉本文件即恢复原头部。 */
 
 /* 原图上的配图画板：十字准心，拖框后原地保留，双击才落刀。 */
 .ed-illustration-canvas {
@@ -34,3 +16,151 @@
   line-height: 1.5;
   color: var(--ink-soft);
 }
+
+/* ---------- 浮纸面板：遮罩上的 A4 纸，无边框、轻阴影、可横向拖动 ---------- */
+
+/* 遮罩只接手势、不铺底色：插件栏、辅助栏与运行日志保持可见，
+   与切题画板同一口径，打开即成品、不淡入。 */
+.ed-il-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  background: transparent;
+  animation: none;
+}
+
+.ed-il-paper {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 50%;
+  width: min(820px, calc(100vw - 32px));
+  transform: translateX(calc(-50% + var(--ed-il-dx, 0px)));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #fff;
+  border: 0;
+  border-radius: 2px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.42);
+}
+
+.ed-il-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.ed-il-paper.is-dragging .ed-il-head {
+  cursor: grabbing;
+}
+
+.ed-il-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ed-il-drag-note {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+}
+
+.ed-il-close {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 17px;
+  line-height: 28px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.ed-il-close:hover {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+.ed-il-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 16px;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  background: #fff;
+}
+
+.ed-il-frame {
+  width: 100%;
+}
+
+.ed-il-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.ed-il-foot .ed-illustration-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+}
+
+.ed-il-cancel,
+.ed-il-ok {
+  flex: none;
+  min-height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.ed-il-cancel {
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line-strong);
+}
+
+.ed-il-ok {
+  color: #fff;
+  background: var(--accent);
+  border: 1px solid #24543e;
+}
+
+.ed-il-ok:hover {
+  background: #276044;
+}
+
+.ed-il-cancel:focus-visible,
+.ed-il-ok:focus-visible,
+.ed-il-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+

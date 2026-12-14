@@ -89,7 +89,10 @@ def _rejoin_terminal_options(text: str) -> tuple[str, bool]:
             break
     if start < 0:
         return text, False
-    block = " ".join(paragraphs[start:])
+    # 按换行拼回：每个段落都是「选项段」（段内可能已有 A/B/C 多行）。用空格并
+    # 会把下一段的「D. …」粘到上一段末行 C 的后面，而行式拆分每行只认行首一个
+    # 标签，D 就被整段吞进 C（B-013 第 12 题即此形状）。
+    block = "\n".join(paragraphs[start:])
     split = question_parser.split_options(block)
     options = split.get("options") or []
     if not split.get("split") or len(options) < 2:

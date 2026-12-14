@@ -1,9 +1,9 @@
 /**
- * 知识点与考点 · 模块树（v20）：模块 → 知识点 → 考点，两段台阶。
+ * 知识点 · 模块树（v20）：模块 → 知识点，两段台阶。
  * 教材章节不再是知识点的必经入口：章节与模块的关系由知识点派生，
  * 原六级章节树整体降级为「教材对照」标签页（见 linkage_tree.js）。
  * 没有挂模块的知识点走顶部搜索（候选含全部知识点，标出各自所属模块）。
- * 模块行默认折叠，点名称展开并懒加载该模块下的知识点；知识点下仍挂考点子树。
+ * 模块行默认折叠，点名称展开并懒加载该模块下的知识点。
  * 整块下架：删本文件、dict.html 引用行与 panels.js 的 module-linkage 分支即可。
  */
 (function () {
@@ -73,7 +73,7 @@
       return { url: url, ctx: ctx, reload: reload, setStatus: setStatus };
     }
 
-    // ---------- 知识点（第二级）：主知识点 + 考点子树 ----------
+    // ---------- 知识点（第二级，最底层） ----------
     function pointNode(point, prefix, isLast, moduleId, reloadPoints) {
       var li = el("li", "dkl-node dkl-point");
       li.setAttribute("data-id", String(point.id));
@@ -85,12 +85,8 @@
       var nameBtn = G.nameButton(point.name, "主知识点「" + point.name + "」", function (button) {
         window.DcRowOps.editCell(dictController(POINT_URL), button, point,
           { key: "name", label: "名称" });
-      }, function () {
-        if (fold.isClosed()) fold.open(); else fold.close();
       });
       row.appendChild(nameBtn);
-      var badge = el("span", "dkl-badge dkm-badge", "");
-      row.appendChild(badge);
       row.appendChild(G.sort(point.sort_order, "知识点「" + point.name + "」的排序号",
         function (value) {
           return window.DcLinkageSort.reorderModulePoints(
@@ -109,17 +105,6 @@
       }));
       row.appendChild(ops);
       li.appendChild(row);
-      var examPoints = window.DcLinkageExamPoints.mount({
-        point: point,
-        prefix: G.childPrefix(prefix, isLast),
-        status: setStatus,
-        onCount: function (count) { badge.textContent = count + " 个考点"; }
-      });
-      li.appendChild(examPoints.el);
-      var fold = foldOf(examPoints.el, expanded, "p" + point.id, nameBtn, function () {
-        return examPoints.open();
-      });
-      if (expanded["p" + point.id]) fold.open(); else fold.close();
       return li;
     }
 
@@ -235,28 +220,12 @@
       var nameBtn = G.nameButton(point.name, "知识点「" + point.name + "」", function (button) {
         window.DcRowOps.editCell(dictController(POINT_URL), button, point,
           { key: "name", label: "名称" });
-      }, function () {
-        if (fold.isClosed()) fold.open(); else fold.close();
       });
       row.appendChild(nameBtn);
       var names = Array.isArray(point.module_names) ? point.module_names : [];
       row.appendChild(el("span", "dkl-sub dkm-modules-hint",
         names.length ? names.join(" / ") : "未挂模块"));
-      var badge = el("span", "dkl-badge", "");
-      row.appendChild(badge);
       li.appendChild(row);
-      var examPoints = window.DcLinkageExamPoints.mount({
-        point: { id: point.point_id, name: point.name, code: point.code,
-          subject_id: point.subject_id, parent_id: point.parent_id, sort_order: 0 },
-        prefix: [],
-        status: setStatus,
-        onCount: function (count) { badge.textContent = count + " 个考点"; }
-      });
-      li.appendChild(examPoints.el);
-      var fold = foldOf(examPoints.el, expanded, "s" + point.point_id, nameBtn, function () {
-        return examPoints.open();
-      });
-      fold.close();
       return li;
     }
 
@@ -280,7 +249,7 @@
           resultList.appendChild(searchHead("没有匹配的知识点。"));
           return;
         }
-        resultList.appendChild(searchHead("搜索结果（" + rows.length + " 条，点名称看考点）："));
+        resultList.appendChild(searchHead("搜索结果（" + rows.length + " 条）："));
         rows.forEach(function (point) { resultList.appendChild(searchPointRow(point)); });
       }).catch(function (error) {
         if (seq !== searchSeq || !wrap.isConnected) return;

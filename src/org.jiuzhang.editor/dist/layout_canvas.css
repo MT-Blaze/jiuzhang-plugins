@@ -1,4 +1,4 @@
-/* ---------- 三栏 ---------- */
+/* ---------- 两栏 ---------- */
 
 .ed-cols {
   flex: 1 1 auto;
@@ -10,9 +10,8 @@
   /* 不锁行高的话，这一条隐式行会被最高的那栏撑到几千像素，三栏全都变成"内容多高就多高"，
      pane-body 的 overflow-y:auto 永远不触发，滚动跟题与拖栏定位也就全成了死代码。 */
   grid-template-rows: minmax(0, 1fr);
-  /* 中、右两栏合并成一只整体容器（.ed-workbench），网格里只剩三条轨道。
-     原图栏按比例取宽，但不许窄过一条极窄缝。 */
-  grid-template-columns: max(var(--pane-min), var(--w-image)) var(--split-w) minmax(0, 1fr);
+  /* 2026-12-13 原图栏下架：画布只剩源码 / 渲染两栏，整体容器独吃一行。 */
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
 }
 
@@ -26,23 +25,9 @@
   background: var(--void);
 }
 
-.ed-col-image {
-  grid-column: 1;
-  grid-row: 1;
-  /* 顶框线只画一次：中右两栏的顶线由 .ed-workbench 画，画在这里会多出一条 1px 内线 */
-  border-top: 1px solid var(--line-strong);
-  border-bottom: 1px solid var(--line-strong);
-}
-
-.ed-cols > #edSplitImage {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-/* 中、右两栏的整体高度容器：下边框只画这一条，两栏底边永远平齐；
-   左栏原图不参与，它自己独立滚动。 */
+/* 源码 / 渲染两栏的整体高度容器：上下边框只画这一条，两栏底边永远平齐。 */
 .ed-workbench {
-  grid-column: 3;
+  grid-column: 1;
   grid-row: 1;
   min-width: 0;
   min-height: 0;
@@ -143,6 +128,10 @@
   overflow-x: hidden;
   /* 槽位永远预留：滚动条出现/消失只改内容宽度，不改容器高度，中右底边不会跟着跳 */
   scrollbar-gutter: stable;
+  /* 输入时 refreshRow 会把聚焦的 textarea 临时折成 auto 再撑开，Chrome 的滚动锚定
+     会趁这次重排把整栏 scrollTop 拽走（表现为打字页面上下跳）。这里关掉浏览器的
+     自动锚定，阅读位置由 refreshRow 自己保存/还原，跨栏跟随由 syncScroll 负责。 */
+  overflow-anchor: none;
   overscroll-behavior: contain;
 }
 
@@ -470,15 +459,20 @@
   font-size: 15px;
 }
 
-/* 题干（与查重对比共用 appendBody）按行切块：一行一块 .ed-line，
-   行首 (1) （1） ⑴ 1. 起头的小问再挂 .ed-subitem，续行悬挂缩进、首行顶格。 */
+/* 题干（与查重对比共用 appendBody）按行切块：一行一块 .ed-line。
+   行首 (1) （1） 一、 起头的一级小问挂 .ed-subitem：首行缩进半个汉字（0.5em）；
+   行首圈数字（①-⑳ 等）的二级小问挂 .ed-subitem2：首行再多两个字符（0.5em + 2em）。
+   两类续行都回到正文左缘、不额外缩进（2026-12-14 用户口径）。 */
 .ed-q-stem > .ed-line:last-child {
   margin-bottom: 0;
 }
 
 .ed-line.ed-subitem {
-  padding-left: 2em;
-  text-indent: -2em;
+  text-indent: 0.5em;
+}
+
+.ed-line.ed-subitem2 {
+  text-indent: calc(0.5em + 2em);
 }
 
 /* 自动切题的题图：右栏直接铺开，老师对着原卷图录题干。
@@ -742,6 +736,38 @@
 
 .ed-line {
   margin: 0 0 4px;
+}
+
+/* 表格（入库时 MinerU 的 <table> 已换成 tabular）：口径与 paper-gen 的
+   .pg-table 一致，边框、内边距与表头底色都在这里；删这一块即回滚。 */
+.ed-table {
+  border-collapse: collapse;
+  margin: 4px 0;
+  font-size: 0.94em;
+  max-width: 100%;
+}
+
+.ed-table th,
+.ed-table td {
+  border: 0.8px solid #b9ae9c;
+  padding: 2px 8px;
+  text-align: center;
+}
+
+.ed-table th {
+  background: #f5f0e7;
+  font-weight: 600;
+}
+
+/* 缺本地对照图的题：云端题干/答案照常建题，但这题没有本地切图可对，
+   卡片顶部给一条明确提醒，老师知道该回原卷核对（不是识别失败）。 */
+.ed-local-missing {
+  margin: 0 0 6px;
+  padding: 4px 8px;
+  border-left: 3px solid #c9992e;
+  background: #fff8e1;
+  color: #7a5a12;
+  font-size: 0.92em;
 }
 
 /* 选项图/解析图默认高度按同一把尺子：图内轴数字高 22px，正文数字高 11px，

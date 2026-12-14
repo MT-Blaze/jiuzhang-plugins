@@ -35,7 +35,6 @@ from .models import (
     CreatedQuestion,
     Dictionaries,
     EngineStatus,
-    ExamPoint,
     ImportReport,
     KnowledgeNode,
     KnowledgePoint,
@@ -92,53 +91,6 @@ def status(db_path: Path | None = None) -> EngineStatus:
             for table in seeding.EXPECTED_COUNTS
         }
         return _status(conn, counts)
-
-
-def exam_points(
-    *,
-    subject_id: int | None = None,
-    chapter_id: int | None = None,
-    keyword: str | None = None,
-    limit: int = 100,
-    offset: int = 0,
-    db_path: Path | None = None,
-) -> tuple[tuple[ExamPoint, ...], int]:
-    limit, offset = _bounds(limit, offset)
-    with session(db_path) as conn:
-        items = dao_dimensions.list_exam_points(
-            conn,
-            subject_id=subject_id,
-            chapter_id=chapter_id,
-            keyword=keyword,
-            limit=limit,
-            offset=offset,
-        )
-        total = dao_dimensions.count_exam_points(
-            conn,
-            subject_id=subject_id,
-            chapter_id=chapter_id,
-            keyword=keyword,
-        )
-        return items, total
-
-
-def exam_point(exam_point_id: int, *, db_path: Path | None = None) -> ExamPoint | None:
-    with session(db_path) as conn:
-        return dao_dimensions.get_exam_point(conn, exam_point_id)
-
-
-def questions_of_exam_point(
-    exam_point_id: int,
-    *,
-    limit: int = DEFAULT_LIMIT,
-    offset: int = 0,
-    db_path: Path | None = None,
-) -> QuestionPage:
-    limit, offset = _bounds(limit, offset)
-    with session(db_path) as conn:
-        return dao_questions.questions_by_exam_point(
-            conn, exam_point_id, limit=limit, offset=offset
-        )
 
 
 def knowledge_points(
@@ -404,37 +356,15 @@ def linkage_chapter_points(
         return dao_linkage.chapter_points(conn, chapter_id)
 
 
-def linkage_point_exam_points(
-    point_id: int, *, db_path: Path | None = None
-) -> tuple[ExamPoint, ...]:
-    with session(db_path) as conn:
-        return dao_linkage.point_exam_points(conn, point_id)
-
-
-def linkage_exam_point_tags(
-    exam_point_id: int,
-    *,
-    exclude_point_id: int | None = None,
-    db_path: Path | None = None,
-) -> tuple[LinkedKnowledgePoint, ...]:
-    with session(db_path) as conn:
-        return dao_linkage.exam_point_tags(
-            conn, exam_point_id, exclude_point_id=exclude_point_id
-        )
-
-
 def linkage_reorder(
     map_key: str,
     group_id: int,
     member_ids: list[int],
     *,
-    exclude_point_id: int | None = None,
     db_path: Path | None = None,
 ) -> None:
     with session(db_path) as conn:
-        dao_linkage.reorder(
-            conn, map_key, group_id, member_ids, exclude_point_id=exclude_point_id
-        )
+        dao_linkage.reorder(conn, map_key, group_id, member_ids)
 
 
 def linkage_add_point(
@@ -454,40 +384,6 @@ def linkage_add_point(
         )
 
 
-def linkage_add_exam_point(
-    point_id: int,
-    name: str,
-    sort_order: int | None = None,
-    *,
-    db_path: Path | None = None,
-) -> ExamPoint:
-    with session(db_path) as conn:
-        return dao_linkage.add_exam_point(
-            conn, point_id, name, sort_order=sort_order
-        )
-
-
-def linkage_delete_exam_point(
-    point_id: int, exam_point_id: int, *, db_path: Path | None = None
-) -> None:
-    with session(db_path) as conn:
-        dao_linkage.delete_exam_point(conn, point_id, exam_point_id)
-
-
-def linkage_add_tag(
-    exam_point_id: int, point_id: int, *, db_path: Path | None = None
-) -> LinkedKnowledgePoint:
-    with session(db_path) as conn:
-        return dao_linkage.add_tag(conn, exam_point_id, point_id)
-
-
-def linkage_remove_tag(
-    exam_point_id: int, point_id: int, *, db_path: Path | None = None
-) -> None:
-    with session(db_path) as conn:
-        dao_linkage.remove_tag(conn, exam_point_id, point_id)
-
-
 __all__ = [
     "DEFAULT_LIMIT",
     "MAX_LIMIT",
@@ -502,28 +398,19 @@ __all__ = [
     "create_question",
     "dictionaries",
     "ensure_ready",
-    "exam_point",
-    "exam_points",
     "knowledge_point",
     "knowledge_points",
     "knowledge_points_with_modules",
     "knowledge_tree",
-    "linkage_add_exam_point",
     "linkage_add_point_to_module",
-    "linkage_add_tag",
     "linkage_chapter_points",
     "linkage_chapter_tree",
-    "linkage_delete_exam_point",
-    "linkage_exam_point_tags",
     "linkage_module_points",
     "linkage_modules",
-    "linkage_point_exam_points",
-    "linkage_remove_tag",
     "linkage_reorder",
     "linkage_version_tree",
     "modules",
     "question",
-    "questions_of_exam_point",
     "questions_of_point",
     "regions",
     "session",

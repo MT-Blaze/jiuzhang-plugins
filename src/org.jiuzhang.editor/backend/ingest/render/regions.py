@@ -27,11 +27,18 @@ from .furniture import (_PDF_BARE_PAGE,
 # 会把这页读成 1,2,3，第 4 题整个消失——别为了躲分数碎片去收窄它。
 # 题号后不能紧跟数字：选择题选项里的「3.16×10140s」「10.5」不是题号，
 # 否则会在链中间插一个假号，最长连续链被截断（B-009 第 5/6/10/11 题丢失）。
-_PDF_HEAD = re.compile(r"^\s*(\d{1,2})\s*[.．、]\s*(?!\d)(?:\S|$)")
+# 判据必须紧贴点写：`6． 2 ( ) 2`（点后先空格再正文）也是题号（哈三中 Q6），
+# 写成 `\s*(?!\d)` 会先把空格吃掉、再看字符，把这种题头误杀。
+_PDF_HEAD = re.compile(r"^\s*(\d{1,2})\s*[.．、](?!\d)(?=\s*(?:\S|$))")
 # 文本层常把题号并进上一句或大节标题：「…要求的. 1．」「…答题卡… 12．」。
 # 只认句末标点后的 1-2 位数字，且数字后不能紧跟数字——「1.5」不是题号。
+# 尾部空白不吞进匹配（零宽前瞻）：同一行「18. 14.」才能继续找到后面的真题头。
 _PDF_EMBEDDED_HEAD = re.compile(
-    r"[。．.；;：:]\s*(\d{1,2})\s*[.．、]\s*(?:(?!\d)\S|$)")
+    r"[。．.；;：:]\s*(\d{1,2})\s*[.．、](?!\d)(?=\s*(?:\S|$))")
+# 答案数值常跟在「故答案为：18.」这类冒号语境后，冒号后的数字不是题号。
+# 句末标点后的题头仍正常认；只在冒号前是这些提示词时排除。
+_ANSWER_VALUE_HEAD = re.compile(
+    r"(?:故答案为|答案为|答案|故选|应选|故填)\s*[：:]\s*$")
 # 卷首说明与页眉页脚：这些行也常带「1. 2. 3.」，但都不是题。
 _PDF_INSTRUCTION = re.compile(
     r"答题卡|答题前|答卷前|考试结束|考生|考场|座位号|注意事项|绝密|启用前|"
@@ -68,7 +75,11 @@ _SPLIT_HEAD_TAIL = re.compile(r"^\s*[.．、]\s*\S")
 # 同一 block 里被并进来的题号：只认句末/分号/冒号/顿号后的 1-2 位数字，
 # 且数字后不能紧跟数字。用它把「上一题尾巴 + 下一题题号」拆成行级片段。
 _EMBEDDED_HEAD_ALL = re.compile(
-    r"(?<=[。．.；;：:])\s*(\d{1,2})\s*[.．、]\s*(?!\d)(?=\S|$)")
+    r"(?<=[。．.；;：:])\s*(\d{1,2})\s*[.．、](?!\d)(?=\s*(?:\S|$))")
+# 解析/答案碎片：不适用于「同 block 拆出的片段免缩进」这条捷径，
+# 否则答案页里混在行中的「18.」会绕过左沿校验冒出来。
+_ANSWER_FRAGMENT = re.compile(
+    r"【(?:答案|解析|分析|详解|解答|点评)】|故答案为|答案为|故选|应选|故填")
 # 大题标题/说明作为硬边界时，不拿「一、」这种普通行首去误伤正文。
 _SECTION_START = re.compile(
     r"[一二三四五六七八九十]{1,2}\s*[、.．]|第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ一二三四五六七八九十\d]+\s*卷")
@@ -250,26 +261,45 @@ def _pdf_text_lines(page: Any, want_boxes: bool = False) -> list[dict[str, Any]]
         textpage.close()
 
 
+def _embedded_heads(text: str) -> list[tuple[int, int, int, int, int]]:
+    """行内题号 token（句末标点后）；冒号后的答案数值不算。"""
+    spans: list[tuple[int, int, int, int, int]] = []
+    for matched in _EMBEDDED_HEAD_ALL.finditer(text):
+        if _ANSWER_VALUE_HEAD.search(text[:matched.start(1)]):
+            continue
+        spans.append((matched.start(1), matched.end(0),
+                      matched.start(1), matched.end(1),
+                      int(matched.group(1))))
+    return spans
+
+
+def _drop_double_heads(
+        text: str, spans: list[tuple[int, int, int, int, int]]
+        ) -> list[tuple[int, int, int, int, int]]:
+    """紧挨着的两个题号（「18. 14.」）只留后一个真题头。"""
+    ordered = sorted(spans)
+    kept: list[tuple[int, int, int, int, int]] = []
+    for index, span in enumerate(ordered):
+        if (index + 1 < len(ordered)
+                and not text[span[1]:ordered[index + 1][0]].strip()):
+            continue
+        kept.append(span)
+    return kept
+
+
 def _head_spans(text: str) -> list[tuple[int, int, int, int, int]]:
     """一行里所有题号 token：``(段起, 段止, 数字起, 数字止, 题号)``。
 
     行首题号只认一次；行内题号必须跟在句末标点后，避免把「3.16」或
-    「共 20 分」里的数字当题号。
+    「共 20 分」里的数字当题号。冒号后的答案数值与粘连双题头的前一个都不算。
     """
     spans: list[tuple[int, int, int, int, int]] = []
     matched = _PDF_HEAD.match(text)
     if matched and not _PDF_INSTRUCTION.search(text):
         spans.append((matched.start(0), matched.end(0),
                       matched.start(1), matched.end(1), int(matched.group(1))))
-    for matched in _EMBEDDED_HEAD_ALL.finditer(text):
-        start, end = matched.start(1), matched.end(0)
-        if any(start < old_end and end > old_start
-               for old_start, old_end, *_ in spans):
-            continue
-        spans.append((start, end, matched.start(1), matched.end(1),
-                      int(matched.group(1))))
-    spans.sort()
-    return spans
+    spans.extend(_embedded_heads(text))
+    return _drop_double_heads(text, spans)
 
 
 def _section_spans(text: str, head_starts: list[int]) -> list[tuple[int, int]]:
@@ -319,6 +349,8 @@ def _piece(line: dict[str, Any], text: str, start: int, end: int, kind: str,
     # 片段文本已经变了，行内字区间不再对得上，留给纯文本消费方会错位。
     piece.pop("char_boxes", None)
     piece.pop("char_spans", None)
+    if kind == "head":
+        piece["head"] = True
     if kind == "section":
         piece["section"] = True
     return piece
@@ -495,19 +527,26 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
     for position, line in enumerate(content):
         if position < start_at:
             continue
-        matched = _PDF_HEAD.match(line["text"])
-        # 行首题号还得贴左沿；同 block 拆出来的片段（split）已按 token 定位，
-        # 不受这条限制，否则「上一题尾巴 + 18.」这类合法题号会被误杀。
-        if (matched and not _PDF_INSTRUCTION.search(line["text"])
-                and (line.get("split")
-                     or float(line["left"]) - margin_left <= _HEAD_LEFT_TOL_PT)):
-            heads.append((position, int(matched.group(1))))
-            continue
+        text = line["text"]
+        matched = _PDF_HEAD.match(text)
+        # 行首题号还得贴左沿；同 block 拆出来的真题头片段（head）已按 token
+        # 定位，不受这条限制。拆出的尾巴/解析碎片不许借 split 绕过缩进校验，
+        # 否则「故答案为：18.」「18. 14.」「14. 【答案】」这类碎片会冒成新题。
+        if matched and not _PDF_INSTRUCTION.search(text):
+            if line.get("split"):
+                usable = (bool(line.get("head"))
+                          and not _ANSWER_FRAGMENT.search(text))
+            else:
+                usable = float(line["left"]) - margin_left <= _HEAD_LEFT_TOL_PT
+            if usable:
+                heads.append((position, int(matched.group(1))))
+                continue
         # 行首没题号时，再看句末/大节标题后是否并着一个题号。这类行常带
         # 「答题卡」等说明词，不能拿行首说明的过滤器把它连带丢掉。
-        embedded = _PDF_EMBEDDED_HEAD.search(line["text"])
-        if embedded:
-            heads.append((position, int(embedded.group(1))))
+        embedded = next(iter(_drop_double_heads(text, _embedded_heads(text))),
+                        None)
+        if embedded is not None:
+            heads.append((position, embedded[4]))
     run = _longest_number_run(heads)
     # heads 是按 PDF 内容流顺序攒的，不等于纸面自上而下：断在卷首的短链会被
     # 「取最长」直接丢掉，页顶就留个洞（题在，框没了）。链头之上若有题号正好

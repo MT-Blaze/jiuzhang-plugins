@@ -6,8 +6,9 @@
  * MathJax 渲染结果与配图天然尺寸两个缓存归本模块私有——先把尺寸量好再排，
  * 图片解码后才不会把整页顶出纸边。
  *
- * 全程只用 createElement / textContent 与 MathJax 自己产出的 HTML，配图只认
- * /static/uploads/ 开头的地址：真题文本里带什么尖括号，都印不进纸面。
+ * 全程只用 createElement / textContent 与 MathJax 自己产出的 HTML，配图只认同源
+ * 资源目录（/static/uploads/ 与待审 /static/pending/）：真题文本里带什么尖括号，
+ * 都印不进纸面。
  */
 (function (global) {
   "use strict";
@@ -32,7 +33,10 @@
   }
 
   function safeUploadUri(value) {
-    return typeof value === "string" && value.indexOf("/static/uploads/") === 0 ? value : "";
+    if (typeof value !== "string") return "";
+    if (value.indexOf("/static/uploads/") === 0) return value;
+    if (value.indexOf("/static/pending/") === 0) return value;
+    return "";
   }
 
   // 图片优先级：tikz_code 渲染出的矢量图优先，其次原图 uri/path。
@@ -43,12 +47,13 @@
   }
 
   function imageNode(uri, alt) {
-    if (typeof uri !== "string" || uri.indexOf("/static/uploads/") !== 0) return null;
-    var size = imageSizeCache.get(uri);
+    var source = safeUploadUri(uri);
+    if (!source) return null;
+    var size = imageSizeCache.get(source);
     if (size && (!size.w || !size.h)) return null;   // 已确认坏图：不占位
     var img = document.createElement("img");
     img.className = "pg-image";
-    img.src = uri;
+    img.src = source;
     img.alt = alt || "配图";
     img.loading = "eager";
     img.decoding = "async";
@@ -102,7 +107,7 @@
    * 原样印到纸上（第三战役目检抓到的真实缺陷）。
    */
   function appendInline(target, text) {
-    var pattern = /(!\[[^\]]*\]\(\/static\/uploads\/[^)\s]+\)|\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$\$[\s\S]*?\$\$|\$[^$\n]*?\$|\*\*[^*]+\*\*|\\textbf\{[^{}]*\}|\\textit\{[^{}]*\}|\\paren\*?(?:\[[^\]]*\])?|\\fillin)/g;
+    var pattern = /(!\[[^\]]*\]\(\/static\/(?:uploads|pending)\/[^)\s]+\)|\\\[[\s\S]*?\\\]|\\\([^\n]*?\\\)|\$\$[\s\S]*?\$\$|\$[^$\n]*?\$|\*\*[^*]+\*\*|\\textbf\{[^{}]*\}|\\textit\{[^{}]*\}|\\paren\*?(?:\[[^\]]*\])?|\\fillin)/g;
     var last = 0;
     var match;
     while ((match = pattern.exec(text)) !== null) {
@@ -252,6 +257,24 @@
       .trim();
   }
 
+  // 行首小问标记：与录题工作台 core_rich.js 的 SUBITEM_RE 同一族
+  // （全角/半角括号、中文数字与 1. / 一、）；只认行首，行内引用不碰。
+  var SUBITEM_RE = /^(?:\([0-9]{1,2}\)|（[0-9]{1,2}）|\([一二三四五六七八九十]{1,2}\)|（[一二三四五六七八九十]{1,2}）|[\u2474-\u2487]|[0-9]{1,2}\.|[一二三四五六七八九十]{1,2}[.、])/;
+  // 二级小问：行首圈数字（①-⑳、⓫-⓾、❶-❿、➀-➓ 等），与录题工作台同一族。
+  var SUBITEM2_RE = /^[\u2460-\u2473\u24EB-\u24FE\u2776-\u2793]/;
+
+  /** 题干/解析里以小问标记起头的行挂 .pg-subitem/.pg-subitem2：一级 0.5em，二级再多 2em。 */
+  function markSubitemLine(line) {
+    if (!line || line.tagName !== "P") return line;
+    var text = String(line.textContent || "").trim();
+    if (SUBITEM_RE.test(text)) {
+      line.classList.add("pg-subitem");
+    } else if (SUBITEM2_RE.test(text)) {
+      line.classList.add("pg-subitem2");
+    }
+    return line;
+  }
+
   /**
    * 构建题块：题干行 / 选项 / 答案段（.pg-ansbox）/ 间距。
    * 答案与解析整体包进 .pg-ansbox，是为了「切答案」只摘掉一个子件、
@@ -274,6 +297,7 @@
         line.className = "pg-line";
         // 结构无关的行距：题块可能被拆开落页，:last-of-type 在纸面上不再可靠
         if (index === all.length - 1) line.classList.add("pg-line-last");
+        markSubitemLine(line);
       }
       block.appendChild(line);
     });
@@ -302,6 +326,8 @@
           if (lineIndex === 0 && line.tagName === "P") {
             line.insertBefore(el("span", "pg-sol-title", "解析："), line.firstChild);
           }
+          // 首行有「解析：」标签，按行首判据不会误缩；后续真正以 (1) 起头的行才缩。
+          markSubitemLine(line);
           box.appendChild(line);
         });
       }

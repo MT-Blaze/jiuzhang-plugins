@@ -25,6 +25,7 @@ from ..platform.client import OpenAICompatibleProvider
 from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
+from ...ingest.intake import tables
 from . import figures, type_guard
 
 logger = logging.getLogger(__name__)
@@ -66,6 +67,8 @@ SYSTEM_PROMPT = (
   {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
   · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · bbox 必须把坐标轴、刻度数字、坐标轴字母标签、选项字母都包进去，并在四周
+    留出空白边，不要紧贴着墨迹边缘裁；
   · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
     多张图时必须写明，禁止猜基准图；
   · role=option 时 option_key 必填；role=stem/solution 时 option_key 留空；
@@ -76,6 +79,11 @@ SYSTEM_PROMPT = (
 - 选项图仍放在 options 的对应项里，不要塞进题干；
 - 禁止输出 ![](images/...)、base64、文件路径，也不要重画图片；
 - 每张 figure 必须在正文或对应选项里恰好引用一次，不许出现没人引用的孤儿图。
+表格写法（必须严格照做）：
+- 题干、选项、解析里出现表格时，一律输出 HTML 表格：<table><tr><td>…</td><td>…</td></tr>…</table>；
+- 不要用 Markdown 竖线表（| a | b |），也不要写 \begin{tabular} 等环境；
+- 单元格里的公式仍用 $...$，公式定界符照旧；
+- 每行单元格个数保持一致；原图是合并单元格时，内容写在那一行最左的格里，其余格留空。
 """
     + type_guard.PROMPT_RULES
     + r"""
@@ -96,6 +104,8 @@ SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题
    "bbox":[x0,y0,x1,y1],"note":""}
   · 这里只允许 role="solution"，option_key 必须留空；不许把图挂到题干或选项；
   · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · bbox 必须把坐标轴、刻度数字、坐标轴字母标签、选项字母都包进去，并在四周
+    留出空白边，不要紧贴着墨迹边缘裁；
   · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
     多张图时必须写明，禁止猜基准图；
   · 只允许引用本次输入图里真实看得见的图；图里没有的图，绝不输出 figures 项，
@@ -108,6 +118,10 @@ SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题
 - 需要复用输入图里的图时，在图片原来的位置写占位符 {{fig:F1}}，不要改写、不要用文字描述替代；
 - 禁止输出 ![](images/...)、base64、文件路径，也不要重画图片；
 - 解析写完后，在 solution 末尾另起单独一行写「答案：<答案>」，这一行必须与 answer 字段一致。
+表格写法（只针对 solution）：
+- 解析里出现表格时，一律输出 HTML 表格：<table><tr><td>…</td><td>…</td></tr>…</table>；
+- 不要用 Markdown 竖线表，也不要写 \begin{tabular} 等环境；单元格公式仍用 $...$；
+- 每行单元格个数保持一致；原图是合并单元格时，内容写在那一行最左的格里，其余格留空。
 铁律：
 1. 数学事实必须正确；题干已给答案时以其为准，只补推导，不另造答案。
 2. 不得编造题干里没有的条件、数值或图形；信息不足就在解析里说明。
@@ -189,8 +203,13 @@ def _raw_text(value: Any, limit: int) -> str:
 
 def _clean_text(value: Any, limit: int) -> str:
     """模型给的正文先过写库清洗：``\\(`` / ``\\[`` 归一成 ``$`` / ``$$``，
-    再按写法字典补显式脚本与相邻变量的细空格。不合规的公式语法绝不落库。"""
+    再按写法字典补显式脚本与相邻变量的细空格。不合规的公式语法绝不落库。
+
+    表格必须在清洗最开头就换成 tabular：Markdown 竖线表一旦被
+    ``clean_recognized_text`` 的折行合并并成一行，就再也认不出是表格了。
+    """
     text = unicodedata.normalize("NFC", str(value or "")).strip()
+    text = tables.convert_tables(text)
     text = question_parser.normalize_latex(text)
     text = latex_norm.clean(text)["text"]
     return text[:limit]
@@ -306,6 +325,8 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
     }
     if figure_list:
         figures.apply(question, figure_list, images or [], warnings, figure_assets)
+    # 兜底：题干/选项/解析里的表格一律落地成 tabular（幂等，前一步已换过的不变）。
+    tables.convert_fields(question)
     return question
 
 
@@ -528,6 +549,8 @@ async def solve(context: dict[str, Any] | None = None,
     question["type"] = kind
     question["answer"] = answer_text
     question["solution"] = solution_text
+    # 解析表格兜底成 tabular：题干/选项照原样，重复转换无害。
+    tables.convert_fields(question)
     _mark_answer(question, "solve")
     note = _raw_text(note_text, 200)
     warnings = list(polished["warnings"]) + figure_warnings

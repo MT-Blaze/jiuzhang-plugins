@@ -98,8 +98,6 @@ def lookups(conn: sqlite3.Connection) -> dict[str, Any]:
         "quality_id": id_by_code("dict_question_qualities"),
         "modules": {int(row["id"]): (str(row["code"]), str(row["name"]))
                     for row in _fetch(conn, "SELECT id, code, name FROM dim_modules")},
-        "exam_point": {str(row["code"]): row for row in _fetch(
-            conn, "SELECT id, code, name, subject_id, chapter_id FROM dim_exam_points")},
     }
 
 
@@ -207,49 +205,20 @@ def _solution(conn: sqlite3.Connection, question_id: str) -> str:
 
 
 def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
-    exam_rows = _fetch(conn, "SELECT exam_point_id FROM question_exam_map "
-                             "WHERE question_id = ? ORDER BY exam_point_id", (question_id,))
     knowledge_rows = _fetch(conn, "SELECT knowledge_point_id FROM question_knowledge_map "
                                   "WHERE question_id = ? ORDER BY knowledge_point_id",
                             (question_id,))
-    if not exam_rows and not knowledge_rows:
+    if not knowledge_rows:
         stored = compat_ext.namespace_value(conn, question_id, compat_ext.TAXONOMY_NS)
         if isinstance(stored, dict):
-            # 快照里的空数组只是「清空动作」的遗迹，不是还挂着的关系，回显时丢掉。
+            # 快照里的空数组只是「清空动作」的遗迹；v26 起旧考点键也不再回显。
+            stale = ("exam_point_ids", "exam_point_names", "topic_ids",
+                     "exam_direction_ids")
             cleaned = {key: value for key, value in stored.items()
-                       if value not in (None, "", [], {})}
+                       if key not in stale and value not in (None, "", [], {})}
             return cleaned or None
         return None
     taxonomy: dict[str, Any] = {}
-    if exam_rows:
-        ids = [int(row[0]) for row in exam_rows]
-        marks = ",".join("?" for _ in ids)
-        points = {int(row["id"]): row for row in _fetch(
-            conn, "SELECT id, code, name, chapter_id FROM dim_exam_points WHERE id IN ("
-            + marks + ")", ids)}
-        first = points.get(ids[0])
-        chapter_id = int(first["chapter_id"]) if first and first["chapter_id"] is not None else None
-        if chapter_id is not None:
-            chapter = _fetchone(conn, "SELECT id, name, parent_id, textbook_id "
-                                      "FROM dim_textbook_chapters WHERE id = ?", (chapter_id,))
-            if chapter is not None:
-                textbook = _fetchone(conn, "SELECT name FROM dim_textbooks WHERE id = ?",
-                                     (int(chapter["textbook_id"]),))
-                if textbook is not None:
-                    taxonomy["textbook"] = str(textbook["name"])
-                if chapter["parent_id"] is not None:
-                    parent = _fetchone(conn, "SELECT name FROM dim_textbook_chapters "
-                                             "WHERE id = ?", (int(chapter["parent_id"]),))
-                    if parent is not None:
-                        taxonomy["chapter"] = str(parent["name"])
-                    taxonomy["section"] = str(chapter["name"])
-                else:
-                    taxonomy["chapter"] = str(chapter["name"])
-        if first is not None:
-            taxonomy["topic"] = str(first["name"])
-        taxonomy["exam_point_ids"] = [str(points[i]["code"]) for i in ids if i in points]
-        taxonomy["exam_point_names"] = {str(points[i]["code"]): str(points[i]["name"])
-                                        for i in ids if i in points}
     if knowledge_rows:
         ids = [int(row[0]) for row in knowledge_rows]
         marks = ",".join("?" for _ in ids)

@@ -1,0 +1,29 @@
+/* 批次识别状态标（可整块下架：删 index.html 的 batch_recog.css 这一行与
+   ui_batch_view.js 的 renderBatchRecog 调用即可）。
+   夹在「待审 N/M」与日期之间：进行中/排队＝沙漏（轻微翻转），已完成＝绿色对号。 */
+.ed-batch-recog {
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-left: 2px;
+  color: var(--amber);
+}
+.ed-batch-recog[data-recog-state="waiting"] { color: var(--ink-soft); }
+.ed-batch-recog[data-recog-state="done"] { color: var(--accent); }
+.ed-batch-recog svg { display: block; width: 14px; height: 14px; }
+.ed-batch-recog[data-recog-state="running"] svg,
+.ed-batch-recog[data-recog-state="waiting"] svg {
+  animation: ed-batch-recog-flip 2.4s ease-in-out infinite;
+}
+@keyframes ed-batch-recog-flip {
+  0%, 35% { transform: rotate(0deg); }
+  50%, 85% { transform: rotate(180deg); }
+  100% { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed-batch-recog svg { animation: none !important; }
+}

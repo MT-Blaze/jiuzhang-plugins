@@ -428,6 +428,17 @@
     }, 1200);
   }
 
+  /** 列表里明确还在解析（route.done===false）的批次并入现有轮询：完成后自动重画卡片，
+   *  状态标从沙漏变绿对号。排队中不单开轮询，免得失联旧批次常驻定时器。 */
+  function watchRecognizing(cards) {
+    if (typeof deps.watchRoute !== "function") return;
+    var ids = (cards || []).filter(function (card) {
+      var route = card && card.route;
+      return route && typeof route === "object" && route.done === false;
+    }).map(function (card) { return String(card.batch_id || ""); }).filter(Boolean);
+    if (ids.length) deps.watchRoute(ids);
+  }
+
   /** 重新拉一遍批次卡片：未审数、总数与「审完变灰」都以底座那边的账为准。 */
   function refreshBatches() {
     return hostCall("pending.batch_list", {}).then(function (result) {
@@ -435,6 +446,7 @@
       state.batches = cards;
       renderBatchList();
       renderBatchBar();
+      watchRecognizing(cards);
       var card = currentBatch();
       if (state.mode === "review" && card && !card.page_only
           && Number(card.pending_count) === 0 && !state.items.length) {
@@ -483,9 +495,16 @@
         item.pendingId = String((row && row.id) || "");
         item.batchId = String((row && row.batch_id) || id);
         item.assets = Array.isArray(row.assets) ? row.assets : [];
-        // 原卷页属批次层：按条目的页号取那一页，没页号就退到第 1 页。
+        // 原卷页属批次层：优先按页号匹配 page.page，页签不连续也不会错页。
         var pageNo = Number(row && row.page_no) || 1;
-        var page = pages[pageNo - 1] || pages[0] || null;
+        var page = null;
+        for (var pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+          if (Number(pages[pageIndex] && pages[pageIndex].page) === pageNo) {
+            page = pages[pageIndex];
+            break;
+          }
+        }
+        if (!page) page = pages[pageNo - 1] || pages[0] || null;
         item.pageImage = page && page.uri
           ? { uri: String(page.uri), page: Number(page.page) || pageNo }
           : null;

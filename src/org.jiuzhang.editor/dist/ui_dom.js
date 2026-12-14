@@ -15,10 +15,8 @@
       var renderBodyEl = document.getElementById("edRenderBody");
       var imageNameEl = document.getElementById("edImageName");
       var sourceHintEl = document.getElementById("edSourceHint");
-      // 终极军令 任务四：源码栏【添加配图】入口。
-      var addIllustrationEl = document.getElementById("edAddIllustration");
-      // 悬浮切题画板入口（整块可下架）。
-      var splitBoardBtnEl = document.getElementById("edSplitBoardBtn");
+      // 【添加配图】【重新切题】已下放到每题源码卡片（src_card_tools.js），
+      // 顶部不再有全局入口，这里也不再持有那两枚旧按钮。
       var metricsEl = document.getElementById("edMetrics");
       var progressEl = document.getElementById("edProgress");
       var formatEl = document.getElementById("edFormat");
@@ -233,8 +231,6 @@
       renderBodyEl: renderBodyEl,
       imageNameEl: imageNameEl,
       sourceHintEl: sourceHintEl,
-      addIllustrationEl: addIllustrationEl,
-      splitBoardBtnEl: splitBoardBtnEl,
       metricsEl: metricsEl,
       progressEl: progressEl,
       formatEl: formatEl,

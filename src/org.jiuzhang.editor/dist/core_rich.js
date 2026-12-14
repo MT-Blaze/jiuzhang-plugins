@@ -65,7 +65,23 @@
     return span;
   }
 
-  var INLINE_RE = /(\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}|\\fillin(?:\[[^\]]*\])?|\\paren\*?(?:\[[^\]]*\])?|!\[[^\]]*\]\([^)]*\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]*?\$|\\\([\s\S]*?\\\)|\*\*[^*]+\*\*)/g;
+  // 表格：与 paper-gen 的 ui_rich.js 同一口径——裸 tabular 直接画成表格，
+  // 单元格里的 $...$ 仍走 appendRich 正常渲染。入库时 HTML 表格已换成 tabular。
+  var TABLE_RE = /\\begin\{tabular\}\{[^}]*\}([\s\S]*?)\\end\{tabular\}/g;
+  // 单 token 的 tabular：环境名后面还有一段列定义 `{|c|c|}`，必须连它一起剥掉。
+  // 只找 `\begin{tabular}` 之后的第一个 `}`（那是列定义的收尾），
+  // 绝不拿第一个 `}` 当界——那是环境名自己的闭合括号，会把 `{|c|c|}` 漏进首格。
+  var TABLE_TOKEN_RE = /^\\begin\{tabular\}\{[^}]*\}([\s\S]*?)\\end\{tabular\}$/;
+  var TABLE_MARK_RE = /\u0000TAB(\d+)\u0000/g;
+
+  var INLINE_RE = /(\\begin\{tabular\}\{[^}]*\}[\s\S]*?\\end\{tabular\}|\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}|\\fillin(?:\[[^\]]*\])?|\\paren\*?(?:\[[^\]]*\])?|!\[[^\]]*\]\([^)]*\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]*?\$|\\\([\s\S]*?\\\)|\*\*[^*]+\*\*)/g;
+
+  // 旧识别链把图片误包成 `$![](path)$`：公式定界符会抢在 Markdown 图片前匹配，
+  // 图片只能按公式源码原样露出。渲染前先剥掉这层定界符，源码一字不动。
+  var IMAGE_MATH_RE = /\$[ \t]*(!\[[^\]]*\]\([^)]*\))[ \t]*\$/g;
+  function unwrapImageMath(text) {
+    return String(text == null ? "" : text).replace(IMAGE_MATH_RE, "$1");
+  }
 
   // 行内公式紧贴汉字时补一个显示间距（2026-12-09 用户指认：选项「$-2$或$3$」
   // 渲染成「−2或3」贴死）。只给公式 span 挂类、由 CSS 留白，源码文本一字不动：
@@ -144,15 +160,71 @@
     parent.appendChild(el("span", "ed-fillin", hint ? hint[1] : ""));
   }
 
-  function appendRich(parent, text) {
-    var source = String(text == null ? "" : text);
+  /** tabular 正文 → 行×单元格；`\\hline` 是装饰，`\\` 是行分隔。 */
+  function parseTabular(body) {
+    var rows = [];
+    String(body == null ? "" : body).split(/\\\\/).forEach(function (raw) {
+      var line = raw.replace(/\\hline/g, "").trim();
+      if (!line) return;
+      var cells = line.split("&").map(function (cell) { return cell.trim(); });
+      if (cells.length > 1) rows.push(cells);
+    });
+    return rows;
+  }
+
+  /** 单元格文本先还原入库时为防列分隔而转义的 `\&`，再走富文本。 */
+  function tableNode(rows) {
+    var table = el("table", "ed-table");
+    rows.forEach(function (cells, rowIndex) {
+      var tr = document.createElement("tr");
+      cells.forEach(function (cellText) {
+        var cell = document.createElement(rowIndex === 0 ? "th" : "td");
+        appendRich(cell, String(cellText).replace(/\\&/g, "&"));
+        tr.appendChild(cell);
+      });
+      table.appendChild(tr);
+    });
+    return table;
+  }
+
+  function tableFromBody(body) {
+    var rows = parseTabular(body);
+    return rows.length ? tableNode(rows) : null;
+  }
+
+  /** 一行里可能夹着表格占位符：文字段走 appendRich，表格原位画成 table。 */
+  function appendLine(parent, line, tables) {
     var last = 0;
     var match;
-    INLINE_RE.lastIndex = 0;
-    while ((match = INLINE_RE.exec(source)) !== null) {
+    TABLE_MARK_RE.lastIndex = 0;
+    while ((match = TABLE_MARK_RE.exec(line)) !== null) {
+      if (match.index > last) appendRich(parent, line.slice(last, match.index));
+      var table = tableFromBody(tables[Number(match[1])] || "");
+      if (table) parent.appendChild(table);
+      else appendRich(parent, match[0]);
+      last = TABLE_MARK_RE.lastIndex;
+    }
+    if (last < line.length) appendRich(parent, line.slice(last));
+  }
+
+  function appendRich(parent, text) {
+    var source = unwrapImageMath(text == null ? "" : text);
+    var last = 0;
+    var match;
+    // 每次调用用一份新的正则：表格单元格/加粗会递归 appendRich，
+    // 共用一份 /g 正则会被内层 exec 重置 lastIndex，外层就会从头再扫。
+    var pattern = new RegExp(INLINE_RE.source, "g");
+    while ((match = pattern.exec(source)) !== null) {
       if (match.index > last) parent.appendChild(document.createTextNode(source.slice(last, match.index)));
       var token = match[0];
-      if (token.slice(0, 16) === "\\includegraphics") {
+      if (token.indexOf("\\begin{tabular}") === 0) {
+        // 剥掉 `\begin{tabular}{列定义}`，只把表体交给 tableFromBody；
+        // 否则 `{|c|c|}` 会粘在首格文字前面（选项正文曾经就是这个毛病）。
+        var tableMatch = TABLE_TOKEN_RE.exec(token);
+        var table = tableMatch ? tableFromBody(tableMatch[1]) : null;
+        if (table) parent.appendChild(table);
+        else parent.appendChild(document.createTextNode(token));
+      } else if (token.slice(0, 16) === "\\includegraphics") {
         var graphic = /\{([^}]*)\}$/.exec(token);
         appendImageRef(parent, graphic ? graphic[1] : "", "", token);
       } else if (token.slice(0, 7) === "\\fillin") {
@@ -184,13 +256,17 @@
   }
 
   /**
-   * 小问起块：只认**行首**的 (1) （1） ⑴ 1.——「如（1）所示」这种行内括号绝不切。
-   * 题干、解析与查重对比共用这一份口径，别处不许再写第二条。
+   * 小问起块：只认**行首**的 (1) （1） 一、 (一) ⑴ 1.——「如（1）所示」这种行内括号绝不切。
+   * 数字 1–2 位；中文数字一–十也认。题干、解析与查重对比共用这一份口径，别处不许再写第二条。
    */
-  var SUBITEM_RE = /^(?:\([0-9]{1,2}\)|（[0-9]{1,2}）|[\u2474-\u2487]|[0-9]{1,2}\.)/;
+  var SUBITEM_RE = /^(?:\([0-9]{1,2}\)|（[0-9]{1,2}）|\([一二三四五六七八九十]{1,2}\)|（[一二三四五六七八九十]{1,2}）|[\u2474-\u2487]|[0-9]{1,2}\.|[一二三四五六七八九十]{1,2}[.、])/;
+  // 二级小问：行首圈数字（①-⑳、⓫-⓾、❶-❿、➀-➓ 等）。只认行首，
+  // 句中「见①」和公式里的圈号都不碰；缩进比一级小问再多两个字符。
+  var SUBITEM2_RE = /^[\u2460-\u2473\u24EB-\u24FE\u2776-\u2793]/;
 
-  // 内联小问标记：全角「（1）」/半角「(1)」，1–2 位数字（与 SUBITEM_RE 同一族但用于句中）。
-  var INLINE_SUBITEM_RE = /[（(][0-9]{1,2}[）)]/g;
+  // 内联小问标记：全角「（1）」/半角「(1)」/「（一）」，1–2 位数字或中文数字
+  // （与 SUBITEM_RE 同一族但用于句中）。
+  var INLINE_SUBITEM_RE = /[（(](?:[0-9]{1,2}|[一二三四五六七八九十]{1,2})[）)]/g;
   // 公式整段跳过：$…$、$$…$$、\(…\)、\[…\]、\left…\right、\paren。
   // 括号里的数字若在这些范围里，一律不当小问切（$(1)$、\left(2\right) 等）。
   var SUBITEM_FENCE_RE = /\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]*?\$|\\left[\s\S]*?\\right|\\paren\*?(?:\[[^\]]*\])?/g;
@@ -249,12 +325,20 @@
 
   /**
    * 把文本按独立公式切成「文字段 / 公式段」；文字段再按换行切块。
-   * 小问序号起头的那一块单独成块，并加 .ed-subitem 让续行悬挂缩进。
+   * 小问序号起头的那一块单独成块：一级挂 .ed-subitem（首行 0.5em），
+   * 行首圈数字的二级小问挂 .ed-subitem2（首行 0.5em + 2em）；续行都不缩。
    * 题干（ui_columns）与查重对比（ui_dup）都走这一个函数：分段口径只有一份。
    */
   function appendBody(parent, text) {
     var source = String(text == null ? "" : text).trim();
     if (!source) return;
+    // 表格先整段抽出来换成占位符：display 公式切分与逐行切块都不许切进表格内部。
+    var tables = [];
+    TABLE_RE.lastIndex = 0;
+    source = source.replace(TABLE_RE, function (_whole, body) {
+      tables.push(body);
+      return "\u0000TAB" + (tables.length - 1) + "\u0000";
+    });
     var displayRe = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\])/g;
     var segments = source.split(displayRe);
     segments.forEach(function (segment, index) {
@@ -266,9 +350,17 @@
       segment.split(/\r?\n/).forEach(function (line) {
         var clean = line.trim();
         if (!clean) return;
+        // 独占一行的表格直接挂在正文容器下：<table> 不能包在 <p> 里。
+        var only = /^\u0000TAB(\d+)\u0000$/.exec(clean);
+        if (only) {
+          var table = tableFromBody(tables[Number(only[1])] || "");
+          if (table) parent.appendChild(table);
+          return;
+        }
         var p = el("p", "ed-line");
         if (SUBITEM_RE.test(clean)) p.className += " ed-subitem";
-        appendRich(p, clean);
+        else if (SUBITEM2_RE.test(clean)) p.className += " ed-subitem2";
+        appendLine(p, clean, tables);
         parent.appendChild(p);
       });
     });
@@ -286,10 +378,12 @@
       mathCount: function () { return mathCount; },
       resetMathCount: function () { mathCount = 0; },
       mathNode: mathNode,
+      parseTabular: parseTabular,
       repairTex: repairTex,
       safeAssetUri: safeAssetUri,
       imageUri: imageUri,
       splitInlineSubitems: splitInlineSubitems,
+      tableNode: tableNode,
     };
   }
 

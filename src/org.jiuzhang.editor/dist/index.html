@@ -7,9 +7,13 @@
   <!-- 样式按域分文件，加载次序 = 原单文件次序（同特异度的覆盖关系靠次序，不许重排）：
        layout* = 画布骨架与三栏，panel* = 右栏辅助栏，effects = 动效。见 PLUGIN_SPEC §2.8.2。 -->
   <link rel="stylesheet" href="layout.css">
+  <!-- 批次识别状态标（可整块下架：删这一行与 ui_batch_view.js 的 renderBatchRecog 调用即可）。 -->
+  <link rel="stylesheet" href="batch_recog.css">
   <link rel="stylesheet" href="layout_canvas.css">
   <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta*.js 那两行脚本即可）。 -->
   <link rel="stylesheet" href="layout_q_meta.css">
+  <!-- 源码卡片首行的【添加配图】【重新切题】小按钮（可整块下架）。 -->
+  <link rel="stylesheet" href="src_card_tools.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
   <link rel="stylesheet" href="panel.css">
@@ -147,31 +151,15 @@
     <!-- 二屏不再有抬头条：返回列表搬进右侧辅助栏的顶部死锁区。 -->
 
     <main class="ed-cols" id="edCols" data-swap="false">
-      <section class="ed-col ed-col-image" id="edPaneImage" aria-label="原图">
-        <!-- 原图栏头部整行已删除（2026-12-13 布局压缩）：栏名走 aria-label，
-             文件名「未载入」只留给读屏与脚本，视觉上不再占一行高度。 -->
-        <span class="ed-sr" id="edImageName">未载入</span>
-        <div class="ed-pane-body" id="edImageBody" tabindex="0" role="list"
-             aria-label="逐题原图与静态框"></div>
-      </section>
-
-      <div class="ed-split" id="edSplitImage" role="separator" aria-orientation="vertical"
-           tabindex="0" aria-label="拖动调整原图与源码栏宽度"></div>
-
-      <!-- 中、右两栏同住一只整体高度容器：下边框只由 .ed-workbench 画一条，
-           两栏底边永远落在同一像素线上；左栏原图独立滚动，不参与这条底边。 -->
+      <!-- 2026-12-13 布局压缩（原图栏下架）：审核画布只剩源码 / 渲染两栏。
+           原卷浏览、框选切题与配图框选全部搬进【重新切题】与【添加配图】的浮层画板。 -->
       <div class="ed-workbench" id="edWorkbench">
         <div class="ed-workbench-panes">
           <section class="ed-col ed-col-source" id="edPaneSource" aria-label="LaTeX 源码">
-            <!-- 源码栏工具条：悬浮在代码区右上角，不再单独占一行（2026-12-13 布局压缩）。
-                 框选原图插配图（终极军令 任务四）：移除本模块时连同 ui_illustration.js 一起删。 -->
+            <!-- 源码栏工具条：只保留查重对比的说明标签；两枚切题/配图按钮已下放到
+                 每题源码卡片的右端（src_card_tools.js），顶部不再保留全局入口。 -->
             <div class="ed-src-floattools" role="toolbar" aria-label="源码工具">
               <span class="ed-cmp-label" id="edCmpSourceLabel" hidden>新题源码（可编辑）</span>
-              <button type="button" class="ed-pane-insert-illustration" id="edAddIllustration"
-                      title="框选原图上的一块，插到光标所在的题干、解析或选项里">添加配图</button>
-              <!-- 悬浮切题画板（整块可下架）：点开后在整页原卷上增删框，Enter 提交。 -->
-              <button type="button" class="ed-sb-open" id="edSplitBoardBtn"
-                      title="打开悬浮切题画板：增删框、微调坐标，Enter 提交">重新切题</button>
             </div>
             <div class="ed-pane-body" id="edSourceBody"></div>
           </section>
@@ -794,6 +782,7 @@
   <script src="split_board_geom.js"></script>
   <script src="split_board_dom.js"></script>
   <script src="split_board_zoom.js"></script>
+  <script src="split_board_portal.js"></script>
   <script src="ui_split_board.js"></script>
   <!-- 题块顶部的可编辑元数据表：知识点胶囊串是它的兄弟文件，必须先于它加载。 -->
   <script src="ui_q_meta_chips.js"></script>
@@ -802,6 +791,7 @@
   <script src="ui_src_highlight.js"></script>
   <script src="ui_answer_blocks.js"></script>
   <script src="ui_image_tools.js"></script>
+  <script src="src_card_tools.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
   <script src="ui_panel.js"></script>

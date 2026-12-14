@@ -1,4 +1,4 @@
-"""题库引擎 v2：46 表关系库、全量种子与无 JSON 的 DAO / 服务接口。"""
+"""题库引擎 v2：42 表关系库、全量种子与无 JSON 的 DAO / 服务接口。"""
 
 from .builder import build_engine
 from .models import (
@@ -6,7 +6,6 @@ from .models import (
     CreatedQuestion,
     Dictionaries,
     EngineStatus,
-    ExamPoint,
     KnowledgeNode,
     KnowledgePoint,
     QuestionPage,
@@ -19,13 +18,10 @@ from .service import (
     create_question,
     dictionaries,
     ensure_ready,
-    exam_point,
-    exam_points,
     knowledge_point,
     knowledge_points,
     knowledge_tree,
     question,
-    questions_of_exam_point,
     questions_of_point,
     status,
     textbooks,
@@ -36,7 +32,6 @@ __all__ = [
     "CreatedQuestion",
     "Dictionaries",
     "EngineStatus",
-    "ExamPoint",
     "KnowledgeNode",
     "KnowledgePoint",
     "QuestionPage",
@@ -48,13 +43,10 @@ __all__ = [
     "create_question",
     "dictionaries",
     "ensure_ready",
-    "exam_point",
-    "exam_points",
     "knowledge_point",
     "knowledge_points",
     "knowledge_tree",
     "question",
-    "questions_of_exam_point",
     "questions_of_point",
     "status",
     "textbooks",

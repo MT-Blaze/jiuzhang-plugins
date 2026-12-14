@@ -114,15 +114,6 @@ def _page(
     return QuestionPage(items, total, limit, offset)
 
 
-def questions_by_exam_point(
-    conn: sqlite3.Connection,
-    exam_point_id: int,
-    limit: int = 20,
-    offset: int = 0,
-) -> QuestionPage:
-    return _page(conn, "question_exam_map", "exam_point_id", exam_point_id, limit, offset)
-
-
 def questions_by_knowledge_point(
     conn: sqlite3.Connection,
     knowledge_point_id: int,
@@ -321,15 +312,6 @@ def _exams(conn: sqlite3.Connection, stem_id: str) -> tuple[QuestionExam, ...]:
     return tuple(items)
 
 
-def _exam_point_ids(conn: sqlite3.Connection, question_id: str) -> list[int]:
-    rows = conn.execute(
-        "SELECT exam_point_id FROM question_exam_map "
-        "WHERE question_id = ? ORDER BY exam_point_id",
-        (question_id,),
-    )
-    return [int(row[0]) for row in rows]
-
-
 def _point_ids(conn: sqlite3.Connection, question_id: str) -> list[int]:
     rows = conn.execute(
         "SELECT knowledge_point_id FROM question_knowledge_map "
@@ -348,7 +330,6 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
     stem_id = str(row["stem_id"])
     stem = _load_stems(conn, [stem_id]).get(stem_id)
     codes = dao_base.dictionary_codes(conn)
-    exam_points = dao_base.load_exam_points(conn, _exam_point_ids(conn, question_id))
     points = dao_base.load_knowledge_points(conn, _point_ids(conn, question_id))
     summary = _summary(row, stem, codes)
     return QuestionRecord(
@@ -368,28 +349,12 @@ def get_question(conn: sqlite3.Connection, question_id: str) -> QuestionRecord |
         supplements=_supplements(conn, question_id),
         images=_images(conn, stem_id, question_id),
         exams=_exams(conn, stem_id),
-        exam_points=tuple(
-            exam_points[key] for key in sorted(exam_points)
-        ),
         knowledge_points=tuple(points[key] for key in sorted(points)),
         stem_id=stem_id,
         ordinal=int(row["ordinal"]),
         prompt=str(row["prompt"] or ""),
         usage_count=int(row["usage_count"]),
     )
-
-
-def exam_point_question_counts(
-    conn: sqlite3.Connection, exam_point_ids: Iterable[int]
-) -> dict[int, int]:
-    ids = list(dict.fromkeys(exam_point_ids))
-    counts: dict[int, int] = {}
-    for part in dao_base.chunks(ids):
-        clause, params = dao_base.in_sql("exam_point_id", part)
-        sql = "SELECT exam_point_id, COUNT(*) FROM question_exam_map WHERE " + clause
-        rows = conn.execute(sql, params)
-        counts.update({int(row[0]): int(row[1]) for row in rows if row[0] is not None})
-    return counts
 
 
 def point_question_counts(
@@ -406,9 +371,7 @@ def point_question_counts(
 
 
 __all__ = [
-    "exam_point_question_counts",
     "get_question",
     "point_question_counts",
-    "questions_by_exam_point",
     "questions_by_knowledge_point",
 ]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import types
 import unittest
 
 from tests._bootstrap import PLUGIN_SOURCE_DIR
@@ -16,7 +17,15 @@ _MODULE_PATH = (
     PLUGIN_SOURCE_DIR / "org.jiuzhang.editor" / "backend" / "ingest"
     / "intake" / "math_wrap.py"
 )
-_SPEC = importlib.util.spec_from_file_location("editor_math_wrap", _MODULE_PATH)
+# math_wrap 内部按包内相对导入 tables，独立加载时补一个最小父包，
+# 既保留插件仓包名冲突规避，又让 ``from . import tables`` 能解析。
+_INTAKE_PACKAGE = "editor_ingest_intake"
+if _INTAKE_PACKAGE not in sys.modules:
+    _pkg = types.ModuleType(_INTAKE_PACKAGE)
+    _pkg.__path__ = [str(_MODULE_PATH.parent)]
+    sys.modules[_INTAKE_PACKAGE] = _pkg
+_SPEC = importlib.util.spec_from_file_location(
+    _INTAKE_PACKAGE + ".math_wrap", _MODULE_PATH)
 assert _SPEC and _SPEC.loader
 math_wrap = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = math_wrap
@@ -162,6 +171,26 @@ class RelationWrapTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(math_wrap.wrap_text(text), text)
 
+    def test_image_blocks_are_never_wrapped(self) -> None:
+        r"""题干图块不是公式：Markdown 图片 / 占位 / <img> 一个字符都不许包。"""
+        for text in (
+            r"@@JZOIMG0@@\paren",
+            "![](/static/pending/pimg_x.jpg)",
+            r"@@JZOIMG1@@" + "\n\n" + r"![](/static/pending/pimg_y.jpg)\paren",
+            "如图 <img src=\"/static/pending/pimg_z.jpg\">",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(math_wrap.wrap_text(text), text)
+
+    def test_wrapped_image_math_is_unwrapped(self) -> None:
+        r"""旧链路误包 ``$![](path)$``：入库前剥掉定界符，按图块交给渲染层。"""
+        self.assertEqual(
+            math_wrap.wrap_text(r"$![](/static/pending/pimg_x.jpg)$"),
+            "![](/static/pending/pimg_x.jpg)")
+        self.assertEqual(
+            math_wrap.wrap_text(r"$![](/static/pending/pimg_x.jpg)$\paren"),
+            r"![](/static/pending/pimg_x.jpg)\paren")
+
 
 class ApplyDocumentTest(unittest.TestCase):
     def test_stem_and_options_are_wrapped(self) -> None:
@@ -193,6 +222,61 @@ class ApplyDocumentTest(unittest.TestCase):
         # 已有公式段不重复包。
         math_wrap.apply_document(document)
         self.assertEqual(document["solution"], math_wrap.wrap_text(document["solution"]))
+
+    def test_answer_and_solution_commands_are_wrapped(self) -> None:
+        """答案栏与解析是公式清单：裸 ``\\frac`` / ``\\tan`` 也必须成式。"""
+        document = {
+            "stem": "已知函数",
+            "answer": {"kind": "text", "content": r"\frac{1}{2}",
+                       "final": r"\frac{1}{2}"},
+            "solution": r"(1) m=\frac{4}{5},\tan\alpha=\frac{3}{4} "
+                        r"(2) \sin2\alpha=\frac{24}{25},\cos2\alpha=\frac{7}{25}",
+        }
+        math_wrap.apply_document(document)
+        self.assertEqual(document["answer"]["content"], r"$\frac{1}{2}$")
+        self.assertEqual(document["answer"]["final"], r"$\frac{1}{2}$")
+        self.assertEqual(
+            document["solution"],
+            r"(1) $m=\frac{4}{5},\tan\alpha=\frac{3}{4}$ "
+            r"(2) $\sin2\alpha=\frac{24}{25},\cos2\alpha=\frac{7}{25}$")
+        # 第二次必须逐字不变；已有公式段不许再包一层。
+        once = dict(document)
+        math_wrap.apply_document(document)
+        self.assertEqual(document["answer"], once["answer"])
+        self.assertEqual(document["solution"], once["solution"])
+
+    def test_solution_commands_next_to_chinese_are_wrapped(self) -> None:
+        text = (r"(1) f(x)=2\sin(2x+\frac{\pi}{6}) "
+                r"(2) 周期\pi，\left[-\frac{\pi}{3}+k\pi,\frac{\pi}{6}+k\pi\right],k\in Z "
+                r"(3) 最大值2")
+        self.assertEqual(
+            math_wrap.wrap_math_text(text),
+            r"(1) $f(x)=2\sin(2x+\frac{\pi}{6})$ "
+            r"(2) 周期$\pi$，$\left[-\frac{\pi}{3}+k\pi,\frac{\pi}{6}+k\pi\right],k\in Z$ "
+            r"(3) 最大值2")
+
+    def test_choice_answer_and_protected_slots_are_left_alone(self) -> None:
+        document = {
+            "answer": {"kind": "choice", "choice_keys": ["A"], "final": "A"},
+            "solution": r"作答位 \paren 与 \fillin 不是公式",
+        }
+        math_wrap.apply_document(document)
+        self.assertEqual(document["answer"]["final"], "A")
+        self.assertEqual(document["solution"],
+                         r"作答位 \paren 与 \fillin 不是公式")
+
+    def test_math_field_keeps_image_and_slot_tokens(self) -> None:
+        self.assertEqual(
+            math_wrap.wrap_math_text(r"![](/static/pending/a.jpg)\paren"),
+            r"![](/static/pending/a.jpg)\paren")
+        self.assertEqual(
+            math_wrap.wrap_math_text(r"$![](/static/pending/a.jpg)$\paren"),
+            r"![](/static/pending/a.jpg)\paren")
+
+    def test_unbalanced_text_command_is_left_alone(self) -> None:
+        # ``\text{中文}`` 被中文边界切开，半块花括号不配平，宁可原样也不包坏。
+        text = r"所以 \text{当且仅当} 成立"
+        self.assertEqual(math_wrap.wrap_math_text(text), text)
 
     def test_exam_zh_item_coordinate_option(self) -> None:
         """第2题 D 选项源码 ``\\item (1,2)``：剥 item 后整段包进 math。"""

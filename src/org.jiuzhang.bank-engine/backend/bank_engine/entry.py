@@ -463,17 +463,6 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
     answer_text, letters = _answer_text(document, is_choice)
     options = _mark_correct(options, letters)
 
-    exam_point_ids, missing_exam_points = _resolve_ids(
-        conn,
-        document.get("exam_point_ids")
-        or document.get("exam_direction_ids")
-        or _taxonomy_ids(document, "exam_point_ids")
-        or _taxonomy_ids(document, "topic_ids")
-        or _taxonomy_ids(document, "exam_direction_ids"),
-        dao_dictionary.exam_point_ids_by_codes,
-    )
-    if missing_exam_points:
-        raise EntryRejected("考点编码不在字典里：" + "、".join(missing_exam_points))
     point_ids, missing_points = _resolve_ids(
         conn,
         document.get("knowledge_point_ids") or _taxonomy_ids(document, "knowledge_point_ids"),
@@ -506,7 +495,6 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         remark=_text(document.get("remark"), 20000),
         supplements=_supplements(document),
         images=_images(document),
-        exam_point_ids=exam_point_ids,
         knowledge_point_ids=point_ids,
         exam=exam,
     )

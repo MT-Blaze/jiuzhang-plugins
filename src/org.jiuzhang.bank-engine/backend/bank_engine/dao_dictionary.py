@@ -160,23 +160,6 @@ def resolve_quality(dictionaries: Dictionaries, value: str) -> Quality | None:
     return _find(dictionaries.qualities, str(value or "NORMAL"), "code")
 
 
-def exam_point_ids_by_codes(
-    conn: sqlite3.Connection, codes: Iterable[str]
-) -> tuple[tuple[int, ...], tuple[str, ...]]:
-    wanted = list(dict.fromkeys(code for code in codes if code))
-    if not wanted:
-        return (), ()
-    found: dict[str, int] = {}
-    for part in dao_base.chunks(wanted):
-        clause, params = dao_base.in_sql("code", part)
-        for row in conn.execute(
-            "SELECT code, id FROM dim_exam_points WHERE " + clause, params
-        ):
-            found[str(row["code"])] = int(row["id"])
-    missing = tuple(code for code in wanted if code not in found)
-    return tuple(found[code] for code in wanted if code in found), missing
-
-
 def knowledge_ids_by_codes(
     conn: sqlite3.Connection, codes: Iterable[str]
 ) -> tuple[tuple[int, ...], tuple[str, ...]]:
@@ -196,7 +179,6 @@ def knowledge_ids_by_codes(
 
 __all__ = [
     "EDITOR_TYPE_CODES",
-    "exam_point_ids_by_codes",
     "knowledge_ids_by_codes",
     "load_dictionaries",
     "resolve_difficulty",

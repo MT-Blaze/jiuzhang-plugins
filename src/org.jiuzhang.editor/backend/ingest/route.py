@@ -34,8 +34,8 @@ INGEST_BAD_RATE_THRESHOLD = recognize_router.BAD_RATE_THRESHOLD
 # 必须跟失败账同一个待遇：重切/重跑解析会拿一份全新快照重写批次，快照里不必带
 # 它们，但也不能因为没带就把云端真相丢掉——B-003 就是重切一次就把整卷结果弄没了。
 _STICKY_KEYS = ("failures", "progress", "whole_markdown", "whole_markdown_sha",
-                "markdown_questions", "stem_sources", "whole_text",
-                "whole_text_repairs")
+                "markdown_questions", "mineru_questions", "missing_local",
+                "stem_sources", "whole_text", "whole_text_repairs")
 
 
 def save_route(service: Any, batch_id: str, route: dict[str, Any]) -> None:
@@ -749,9 +749,11 @@ async def fill_scan_batch(
             save_route(service, batch_id, snapshot)
 
     if not items:
+        from .recognize import mineru_whole as recognize_mineru_whole
         from .recognize import whole_prefetch
 
-        # 切题前发云、本地却没落下占位：云端结果不凭空落池，等它收口记一条提醒。
+        # 切题前已发云、本地却没落下任何占位：X 驱动口径下仍按云端题单建题，
+        # 本地没有切图只是缺对照图，不再把整卷结果丢掉等重切。
         prefetched = whole_prefetch.take(batch_id)
         if prefetched is not None:
             def stage(event: dict[str, Any]) -> None:
@@ -761,8 +763,38 @@ async def fill_scan_batch(
                 # 交回去的必须是 route 本身：落盘方拿它整份快照覆盖，别传半张。
                 progress(route)
 
-            await whole_prefetch.settle_empty(prefetched, route, stage)
-        route["note"] += " 这次没切出题目，可在左栏逐框确认。"
+            outcome = await recognize_mineru_whole.try_whole(
+                batch_id, [], [], None, route, progress, prefetched=prefetched)
+            if outcome is None:  # 预取条件在等结果期间失效：原文仍要留下
+                await whole_prefetch.settle_empty(prefetched, route, stage)
+            else:
+                if layout:
+                    from . import answer_pages
+
+                    await answer_pages.backfill(batch_id, layout, route)
+                try:  # 建完题按成品重算统计，分母同样以云端题数为准
+                    latest = service.list_batch_questions(batch_id).get("items") or []
+                    fresh = ingest_quality.triage_documents(
+                        [item.get("question") for item in latest])
+                    if int(fresh.get("total") or 0) > 0:
+                        stats = _stats_payload(fresh, latest, route)
+                        cloud_total = int(route.get("mineru_questions") or 0)
+                        if cloud_total > 0:
+                            stats["total"] = cloud_total
+                            stats["mineru_total"] = cloud_total
+                        route["stats"] = stats
+                        log_stats(fresh)
+                except Exception:  # noqa: BLE001 - 统计读不通不能打断返回
+                    pass
+                built = int(route.get("mineru_questions") or 0)
+                if outcome.get("ok") and built > 0:
+                    route["note"] = ("本地没有切出题框，已按云端题单建 %d 题"
+                                     "（缺本地对照图，题卡上有提醒），可在左栏逐框确认。"
+                                     % built)
+                else:
+                    route["note"] += " 这次没切出题目，可在左栏逐框确认。"
+        else:
+            route["note"] += " 这次没切出题目，可在左栏逐框确认。"
         route["phase"] = "done"
         route["done"] = True
         return route
@@ -783,7 +815,19 @@ async def fill_scan_batch(
         latest = service.list_batch_questions(batch_id).get("items") or []
         fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
         if int(fresh.get("total") or 0) > 0:
-            filled["stats"] = _stats_payload(fresh, latest, filled)
+            stats = _stats_payload(fresh, latest, filled)
+            # X 驱动：整卷分母以 MinerU 认出的题数为准；本地缺图单独成一项，
+            # 不与「坏题」混在一起（题本身是完整的，缺的是本地对照图）。
+            cloud_total = int(filled.get("mineru_questions") or 0)
+            if cloud_total > 0:
+                stats["total"] = cloud_total
+                stats["mineru_total"] = cloud_total
+            missing_local = filled.get("missing_local") or []
+            if missing_local:
+                stats["missing_local"] = len(missing_local)
+                stats["missing_local_refs"] = [
+                    {"question_no": str(number)} for number in missing_local]
+            filled["stats"] = stats
             log_stats(fresh)
     except Exception:  # noqa: BLE001 - 统计读不通不能打断回填返回
         pass

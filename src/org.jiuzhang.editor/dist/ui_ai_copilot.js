@@ -41,6 +41,10 @@
 
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
+    // 旧测试/精简接线可能不带 TYPE_VALUES，这里留同一份契约白名单兜底。
+    var TYPE_VALUES = (coreState && Array.isArray(coreState.TYPE_VALUES))
+      ? coreState.TYPE_VALUES
+      : ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
     // 来源标记落在插件自己的反向域名扩展键下（与后端 answer_extract 同源）。
     var EDITOR_NS = "org.jiuzhang.editor";
     var CONFIG_TIMEOUT_MS = 60000;
@@ -123,11 +127,15 @@
      * 选项 image_ids 若只留在 source 里，老师一保存就会被源码重建抹掉。
      * data URL 资产先挂在 item 上，落池时随 pending.save_draft 一起交给后端。
      */
-    function carryFigureMeta(item, result) {
+    function carryFigureMeta(item, result, mode) {
       var incoming = result && result.question;
       if (!incoming || typeof incoming !== "object") return;
       var current = item.question && typeof item.question === "object" ? item.question : {};
       var next = Object.assign({}, current);
+      var ocr = mode !== "solve";
+      if (ocr && TYPE_VALUES.indexOf(incoming.type) >= 0) {
+        next.type = incoming.type;
+      }
       var images = [];
       var seen = Object.create(null);
       [current.images, incoming.images].forEach(function (group) {
@@ -142,13 +150,35 @@
       if (images.length) next.images = images;
       var incomingOptions = Array.isArray(incoming.options) ? incoming.options : [];
       if (incomingOptions.length) {
-        var byKey = Object.create(null);
-        incomingOptions.forEach(function (option) {
+        var baseOptions = Array.isArray(current.options) ? current.options : [];
+        var baseByKey = Object.create(null);
+        baseOptions.forEach(function (option) {
           var key = String((option && option.key) || "").toUpperCase();
-          if (key) byKey[key] = option;
+          if (key) baseByKey[key] = option;
         });
-        if (Array.isArray(current.options) && current.options.length) {
-          next.options = current.options.map(function (option, position) {
+        if (ocr) {
+          // 识题结果就是新题干/新选项：内容与 image_ids 整体同步，旧值只在识别
+          // 结果没给图时兜底，别让占位题旧选项盖住刚识别出的四项。
+          next.options = incomingOptions.map(function (option, position) {
+            var copy = Object.assign({}, option || {});
+            var key = String(copy.key || "").toUpperCase();
+            var base = baseByKey[key] || baseOptions[position] || {};
+            if (Array.isArray(copy.image_ids) && copy.image_ids.length) {
+              copy.image_ids = copy.image_ids.slice(0, 4);
+            } else if (base && Array.isArray(base.image_ids) && base.image_ids.length) {
+              copy.image_ids = base.image_ids.slice(0, 4);
+            } else {
+              delete copy.image_ids;
+            }
+            return copy;
+          });
+        } else if (baseOptions.length) {
+          var byKey = Object.create(null);
+          incomingOptions.forEach(function (option) {
+            var key = String((option && option.key) || "").toUpperCase();
+            if (key) byKey[key] = option;
+          });
+          next.options = baseOptions.map(function (option, position) {
             var copy = Object.assign({}, option);
             var source = byKey[String((option && option.key) || "").toUpperCase()]
               || incomingOptions[position];
@@ -234,7 +264,7 @@
         }
         item.question = nextQuestion;
       }
-      carryFigureMeta(item, result);
+      carryFigureMeta(item, result, mode);
       item.source = merged;
       item.aiSource = merged;
       item.parsed = null;

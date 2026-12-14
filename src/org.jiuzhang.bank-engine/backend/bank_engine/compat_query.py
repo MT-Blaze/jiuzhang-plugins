@@ -13,9 +13,9 @@ from typing import Any, Iterable
 
 from jzo_plugin_sdk import documents as sdk_docs
 from jzo_plugin_sdk.contract import normalize_difficulty
-from jzo_plugin_sdk.errors import BankConflict, BankImportError, BankNotFound
+from jzo_plugin_sdk.errors import BankConflict, BankImportError
 
-from . import compat_doc, compat_ext, compat_outline, dao_base, writer
+from . import compat_doc, compat_ext, writer
 from .compat_store import _clean, _prepare, _session, _status, _store_snapshots
 
 MAX_PAGE_SIZE = 200
@@ -40,52 +40,12 @@ def _one(conn: sqlite3.Connection, sql: str, params: tuple | list = ()):
 def _exam_point_scope(
     conn: sqlite3.Connection, *, topic: str, chapter: str, textbook: str
 ) -> list[int] | None:
-    """把考点/章节/教材名解析成考点 id 集合；都没给返回 None。"""
+    """v26 考点字典已删表：按考点/章节/教材筛选不再命中任何题。"""
     if not (topic or chapter or textbook):
         return None
-    if topic:
-        if not re.fullmatch(TOPIC_ID_RE, topic):
-            raise BankConflict("考点节点 ID 非法")
-        return compat_outline.exam_point_ids_under(conn, topic)
-    chapter_exam_points: set[int] = set()
-    if chapter:
-        rows = conn.execute(
-            "SELECT id, parent_id FROM dim_textbook_chapters WHERE name = ?", (chapter,)
-        ).fetchall()
-        for row in rows:
-            prefix = "ch" if row[1] is None else "se"
-            chapter_exam_points.update(
-                compat_outline.exam_point_ids_under(conn, f"tp_{prefix}{int(row[0]):08d}")
-            )
-        if not chapter_exam_points:
-            return []
-    exam_point_sql = "SELECT id, chapter_id FROM dim_exam_points"
-    result: list[int] = []
-    allowed_books: set[int] | None = None
-    if textbook:
-        allowed_books = {
-            int(row[0]) for row in conn.execute(
-                "SELECT id FROM dim_textbooks WHERE name = ?", (textbook,)
-            )
-        }
-        if not allowed_books:
-            return []
-    chapters = {
-        int(row[0]): int(row[1])
-        for row in conn.execute("SELECT id, textbook_id FROM dim_textbook_chapters")
-    }
-    for row in conn.execute(exam_point_sql):
-        exam_point_id = int(row[0])
-        chapter_id = row[1]
-        if chapter_id is None:
-            continue
-        chapter_id = int(chapter_id)
-        if chapter_exam_points and exam_point_id not in chapter_exam_points:
-            continue
-        if allowed_books is not None and chapters.get(chapter_id) not in allowed_books:
-            continue
-        result.append(exam_point_id)
-    return result
+    if topic and not re.fullmatch(TOPIC_ID_RE, topic):
+        raise BankConflict("考点节点 ID 非法")
+    return []
 
 
 def _module_filter(conn: sqlite3.Connection, module: str, module_id: Any) -> int | None:
@@ -233,15 +193,8 @@ def _build_where(
         params.extend([compat_ext.EXT_GRADE_KEY, grade[:20]])
     scope = _exam_point_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
     if scope is not None:
-        if not scope:
-            where.append("0")
-        else:
-            marks = ",".join("?" for _ in scope)
-            where.append(
-                "EXISTS (SELECT 1 FROM question_exam_map m WHERE m.question_id = q.id"
-                " AND m.exam_point_id IN (" + marks + "))"
-            )
-            params.extend(scope)
+        # v26 考点表已删：按考点/章节/教材筛选一律筛空（保留参数兼容旧客户端）。
+        where.append("0")
     term = _clean(search, MAX_SEARCH)
     if term:
         clauses, search_params = _search_clauses(conn, term)
@@ -340,9 +293,6 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
     if errors:
         raise BankImportError(errors)
     with _session() as conn:
-        known = {
-            str(row[0]) for row in conn.execute("SELECT code FROM dim_exam_points")
-        }
         known_knowledge = {
             str(row[0]) for row in conn.execute("SELECT code FROM dim_knowledge_points")
         }
@@ -362,16 +312,15 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                 updated += 1
             taxonomy = document.get("taxonomy")
             if isinstance(taxonomy, dict):
-                # 旧文档可能还带 topic_ids / exam_direction_ids；只读兼容，
-                # 清洗后统一写回 exam_point_ids；知识点沿用 knowledge_point_ids。
-                raw = taxonomy.get("exam_point_ids")
-                if raw is None:
-                    raw = taxonomy.get("topic_ids")
-                if raw is None:
-                    raw = taxonomy.get("exam_direction_ids")
-                wanted = [item for item in (raw or []) if isinstance(item, str)]
-                allowed = [item for item in wanted if item in known]
-                dropped += len(wanted) - len(allowed)
+                # 旧文档可能还带 exam_point_ids / topic_ids / exam_direction_ids；
+                # v26 考点链路已删表，这些键只统计后丢弃；知识点沿用 knowledge_point_ids。
+                exam_aliases = ("exam_point_ids", "topic_ids", "exam_direction_ids")
+                exam_provided = any(key in taxonomy for key in exam_aliases)
+                for key in exam_aliases:
+                    dropped += len([
+                        item for item in (taxonomy.get(key) or [])
+                        if isinstance(item, str)
+                    ])
                 knowledge_raw = taxonomy.get("knowledge_point_ids")
                 knowledge_wanted = [
                     item for item in (knowledge_raw or []) if isinstance(item, str)
@@ -380,16 +329,13 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                     item for item in knowledge_wanted if item in known_knowledge
                 ]
                 dropped_knowledge += len(knowledge_wanted) - len(knowledge_allowed)
-                aliases = ("exam_point_ids", "topic_ids", "exam_direction_ids",
-                           "knowledge_point_ids")
-                exam_provided = any(key in taxonomy for key in aliases[:3])
                 knowledge_provided = "knowledge_point_ids" in taxonomy
-                if (len(allowed) != len(wanted) or exam_provided or knowledge_provided):
+                if (exam_provided or knowledge_provided
+                        or len(knowledge_allowed) != len(knowledge_wanted)):
+                    aliases = exam_aliases + ("knowledge_point_ids",)
                     taxonomy = {key: value for key, value in taxonomy.items()
                                 if key not in aliases}
                     # 显式给出的空数组也要写回：导入端靠「键在但为空」清空旧关系。
-                    if exam_provided:
-                        taxonomy["exam_point_ids"] = allowed
                     if knowledge_provided:
                         taxonomy["knowledge_point_ids"] = knowledge_allowed
                     document = {**document, "taxonomy": taxonomy}
@@ -412,7 +358,6 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                     writer.replace_question(
                         conn, document["id"], question, **meta,
                         manage_transaction=False, allow_missing_answer=True,
-                        replace_exam_points="exam_point_ids" in doc_taxonomy,
                         replace_knowledge_points="knowledge_point_ids" in doc_taxonomy,
                     )
                 else:

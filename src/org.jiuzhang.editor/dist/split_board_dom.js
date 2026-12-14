@@ -24,14 +24,29 @@
       var head = el("header", "ed-sb-head");
       var title = el("h2", "ed-sb-title", "重新切题");
       title.id = "edSbTitle";
+      title.title = "按住此处拖动整卷（可拖到浏览器窗口任意位置）";
+      // 缩放控件收在一只胶囊里：− / 当前比例 / ＋，与关闭按钮并排悬浮在纸面右上。
+      var zoombox = el("div", "ed-sb-zoombox");
+      var zoomOut = el("button", "ed-sb-zoom-btn", "−");
+      zoomOut.type = "button";
+      zoomOut.title = "缩小原卷（也可 Ctrl+滚轮）";
+      zoomOut.setAttribute("aria-label", "缩小原卷");
       var zoom = el("span", "ed-sb-zoom", "100%");
+      zoom.title = "Ctrl+滚轮可缩放";
+      var zoomIn = el("button", "ed-sb-zoom-btn", "+");
+      zoomIn.type = "button";
+      zoomIn.title = "放大原卷（也可 Ctrl+滚轮）";
+      zoomIn.setAttribute("aria-label", "放大原卷");
+      zoombox.appendChild(zoomOut);
+      zoombox.appendChild(zoom);
+      zoombox.appendChild(zoomIn);
       var closeBtn = el("button", "ed-sb-close", "×");
       closeBtn.type = "button";
       closeBtn.title = "放弃修改并关闭（Esc）";
       closeBtn.setAttribute("aria-label", "放弃修改并关闭");
       head.appendChild(title);
       head.appendChild(el("span", "ed-sb-head-note", pages.length + " 页原卷"));
-      head.appendChild(zoom);
+      head.appendChild(zoombox);
       head.appendChild(closeBtn);
       var scroll = el("div", "ed-sb-scroll");
       scroll.id = "edSbScroll";
@@ -53,17 +68,34 @@
       actions.appendChild(cancel);
       actions.appendChild(ok);
       foot.appendChild(el("p", "ed-sb-hint",
-        "空白处拖拽新增 · 可跨页框 · 拖框移动 · 角上手柄缩放 · Delete 删框"));
+        "拖标题移板 · 拖上/下边调高度 · 空白处拉框（可跨页） · 拖框移动 · 角上缩放 · Delete 删框 · Ctrl+滚轮缩放"));
       foot.appendChild(count);
       foot.appendChild(actions);
+      // 上/下边缘高度手柄：宽度由缩放内容撑开，只给纵向改高度。
+      var resizeTop = el("div", "ed-sb-resize ed-sb-resize-top");
+      resizeTop.setAttribute("data-resize", "top");
+      resizeTop.setAttribute("role", "separator");
+      resizeTop.setAttribute("aria-orientation", "horizontal");
+      resizeTop.setAttribute("aria-label", "拖动上边缘调整浮层高度");
+      resizeTop.title = "拖动上边缘调整高度";
+      var resizeBottom = el("div", "ed-sb-resize ed-sb-resize-bottom");
+      resizeBottom.setAttribute("data-resize", "bottom");
+      resizeBottom.setAttribute("role", "separator");
+      resizeBottom.setAttribute("aria-orientation", "horizontal");
+      resizeBottom.setAttribute("aria-label", "拖动下边缘调整浮层高度");
+      resizeBottom.title = "拖动下边缘调整高度";
       board.appendChild(head);
       board.appendChild(scroll);
       board.appendChild(foot);
+      board.appendChild(resizeTop);
+      board.appendChild(resizeBottom);
       mask.appendChild(board);
       return {
         mask: mask, board: board, head: head, scroll: scroll, pagesEl: pagesEl,
-        zoom: zoom, close: closeBtn, cancel: cancel, ok: ok, count: count,
-        layer: null
+        title: title,
+        zoombox: zoombox, zoom: zoom, zoomOut: zoomOut, zoomIn: zoomIn,
+        close: closeBtn, cancel: cancel, ok: ok, count: count, layer: null,
+        resizeTop: resizeTop, resizeBottom: resizeBottom
       };
     }
 
@@ -84,6 +116,10 @@
         pageRec.img.alt = "原卷第 " + pageRec.pageNo + " 页";
         pageRec.img.draggable = false;
         pageRec.wrap.appendChild(pageRec.img);
+        // 页码徽标：原图栏下架后，整卷浏览仍要认得出这是第几页。
+        var pageNoBadge = el("span", "ed-sb-page-no", "第 " + pageRec.pageNo + " 页");
+        pageNoBadge.setAttribute("aria-hidden", "true");
+        pageRec.wrap.appendChild(pageNoBadge);
         shell.pagesEl.appendChild(pageRec.wrap);
         out.push(pageRec);
       });

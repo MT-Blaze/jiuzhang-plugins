@@ -11,6 +11,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import question_head
+from .ownership import merged_problem
+
 __all__ = ["AnswerEntry", "find_tail", "parse", "split_tail"]
 
 # 答案区标题（长词优先，避免「答案与解析」先被「答案」截短）。
@@ -42,18 +45,21 @@ _FILL_HEAD_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[、.．:：]")
 _NUMBER_TOKEN_RE = re.compile(r"\d{1,3}")
 _ANSWER_TOKEN_RE = re.compile(r"^[A-H]{1,8}$")
 _QUICK_LINE_MAX = 60
+_MAX_BLOCK_NO = 99
 # 逐题块正文里的题号行带「（5 分）/求/已知」这类题面特征；速查表到此为止。
 _QUESTION_HINT_RE = re.compile(r"[（(]|分\s*[)）]|求|已知|计算|证明|判断|如图|下列")
 _CJK_RE = re.compile(r"[\u3400-\u9fff]")
 
 # 逐题块块头：容忍「（多选）9．」前缀；块内分数、得分点里的「2 ．」不算新题。
 # 题号后不能紧跟数字：「1.25×1013」「0.1」是解析里的数，不是题号（B-009 会因此
-# 凭空多出 0、1 两题并截断 2-8）。
+# 凭空多出 0、1 两题并截断 2-8）。也认题号后空格分隔的写法（带上下文守卫）。
 _BLOCK_HEAD = re.compile(
-    r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*(\d{1,2})\s*[.．、](?!\d)")
-# 无标记解答块块首只有一层题号前缀（「15．」「（多选）9、」），剥掉后正文照抄。
+    r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*(\d{1,2})\s*"
+    r"(?:[.．、:：。](?!\d)|\s+" + question_head.SPACE_GUARD + r")")
+# 无标记解答块块首只有一层题号前缀（「15．」「（多选）9、」「20 已知…」），剥掉后正文照抄。
 _BLOCK_PREFIX = re.compile(
-    r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*\d{1,2}\s*[.．、]\s*")
+    r"^\s*(?:[（(]\s*(?:多选|单选)\s*[)）])?\s*\d{1,2}\s*"
+    r"(?:[.．、:：。]\s*|\s+)")
 _SCORE_HINT_RE = re.compile(r"\d+\s*分\s*[)）]")
 _MARK_RE = re.compile(r"【(答案|分析|解析|解答|点评|详解)】")
 # 整卷解析段的独立标题：B-005 答案册先印速查表，再「【解析】」从 1 重排逐题详解。
@@ -262,12 +268,16 @@ def _has_marker(body: str) -> bool:
     return bool(_MARK_RE.search(body))
 
 
-def _block_bodies(lines: list[str]) -> dict[int, tuple[str, str, bool]]:
+def _block_bodies(lines: list[str],
+                  max_no: int = _MAX_BLOCK_NO) -> dict[int, tuple[str, str, bool]]:
     """按块头切逐题块 → {题号: (块正文, 块所在段的题型, 题型是否来自分节标题)}。
 
     块内的分数/得分点不是新题（重复号或非顺号一律当正文）；段标题行先收块再切换
-    题型，标题本身不塞进上一题解析。
+    题型，标题本身不塞进上一题解析。块头必须是行首题头，且 ``larger_unseen``
+    只在合法题号范围内（≤ 试卷最大题号或默认 99）起新块，避免解析正文里的
+    大数字步骤被误切。
     """
+    limit = max_no if isinstance(max_no, int) and max_no > 0 else _MAX_BLOCK_NO
     bodies: dict[int, tuple[str, str, bool]] = {}
     current: int | None = None
     current_kind = ""
@@ -311,23 +321,38 @@ def _block_bodies(lines: list[str]) -> dict[int, tuple[str, str, bool]]:
             current_kind = kind
             current_sectioned = bool(kind)
         match = _BLOCK_HEAD.match(line)
+        if match and int(match.group(1)) < 1:
+            match = None
+        if match and int(match.group(1)) > limit:
+            # 超出试卷合法题号范围的行不可能是新题块头，也不是正文续行：
+            # 整行丢弃，既不凑出假题号也不污染上一题解析。
+            continue
         starts = False
         if match:
             no = int(match.group(1))
             sequential = no == last_no + 1
             restart = analysis_reset and no == 1 and last_no >= 8
+            # 只有题号没有正文的裸行（如解析里的「6、」分数碎片），在已收题的
+            # 标记块里不按 larger_unseen 起新题，避免截断正常答案块。
+            bare_head = not _BLOCK_PREFIX.sub("", line).strip()
+            larger_unseen = (1 <= no <= limit and no > last_no
+                             and no not in bodies
+                             and not (bare_head and current is not None
+                                      and _has_marker("\n".join(buffer))))
             if restart:
                 # 「【解析】」后题号从 1 重排：逐题详解盖过前面速查表凑出的块。
                 analysis_mode = True
             if analysis_mode:
-                starts = sequential or restart
+                starts = sequential or restart or larger_unseen
             else:
                 # 没有正在收的块时（分节后的第一题、无主题干被认领前），
-                # 题号出现就是新块起点；有块时才用标记挡住块内的伪题号。
+                # 题号出现就是新块起点；有块时用标记挡住块内伪题号，
+                # 但更大且未见过的新题号一律起新块（不再要求严格顺号）。
                 starts = (no not in bodies
                           and (current is None
                                or not _has_marker("\n".join(buffer))
-                               or bool(_SCORE_HINT_RE.search(line)) or sequential))
+                               or bool(_SCORE_HINT_RE.search(line))
+                               or sequential or larger_unseen))
             if starts:
                 flush()
                 if analysis_mode:
@@ -344,22 +369,35 @@ def _block_bodies(lines: list[str]) -> dict[int, tuple[str, str, bool]]:
     return bodies
 
 
-def _parse_blocks(lines: list[str], conflicts: list[str] | None) -> dict[int, AnswerEntry]:
+def _parse_blocks(lines: list[str], conflicts: list[str] | None,
+                  max_no: int = _MAX_BLOCK_NO) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
-    for no, (body, kind, sectioned) in _block_bodies(lines).items():
+    for no, (body, kind, sectioned) in _block_bodies(lines, max_no).items():
         answer, solution = _sections_of(body, kind)
+        problem = (merged_problem(body, no)
+                   or merged_problem(answer, no)
+                   or merged_problem(solution, no))
+        if problem:
+            if conflicts is not None:
+                conflicts.append("第 %d 题：%s，已拒收" % (no, problem))
+            continue
         entries[no] = AnswerEntry(no, answer, solution, kind, sectioned)
     return entries
 
 
 def parse(data, detailed: bool = True,
-          conflicts: list[str] | None = None) -> dict[int, AnswerEntry]:
-    """答案区 → {题号: AnswerEntry}；``detailed=False`` 只读速查表（扫描件专用）。"""
+          conflicts: list[str] | None = None,
+          max_no: int = _MAX_BLOCK_NO) -> dict[int, AnswerEntry]:
+    """答案区 → {题号: AnswerEntry}；``detailed=False`` 只读速查表（扫描件专用）。
+
+    ``max_no`` 是本次试卷的合法最大题号（调用方知道题面题号时传入）；
+    逐题块的新块号必须落在该范围内，避免把解析正文里的大号步骤当新题。
+    """
     lines = _lines(data)
     entries = _quick_table(lines, conflicts)
     if not detailed:
         return entries
-    for no, block in _parse_blocks(lines, conflicts).items():
+    for no, block in _parse_blocks(lines, conflicts, max_no).items():
         quick = entries.get(no)
         if quick is None:
             entries[no] = block

@@ -1,127 +1,95 @@
-"""考点树 API：同步 / 一轮 / 二轮三棵树各自读写。
+"""考点树 API 的 v26 兼容壳：读取恒为空，写入明确报「已下线」。
 
-读接口开放；写接口（新增 / 改名 / 删除 / 排序）必须带一次性令牌。
-三棵树互不相干，全部按 ``tree`` 路径参数落到 ``exam_focus_nodes`` 单表。
+考点/考向字典在 v26 整体删表（``exam_focus_nodes`` 已不存在），但宿主与字典
+控制台仍可能请求旧路径。读接口保留原形状返回空节点，写接口返回 410，避免前端
+因 404 直接抛错；彻底移除入口待用户确认后再做。
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict
-from typing import Any, Callable
+from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from jzo_plugin_sdk import require_write_token
 
-from .bank_engine import dao_focus, service
-
 router = APIRouter(tags=["bank-engine"])
 
+TREES: tuple[str, ...] = ("sync", "round1", "round2")
+TREE_LABELS: dict[str, str] = {
+    "sync": "同步树",
+    "round1": "一轮树",
+    "round2": "二轮树",
+}
 
-def _guard(call: Callable[[], Any]) -> Any:
-    try:
-        return call()
-    except dao_focus.FocusNotFoundError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "not_found", "message": str(exc)},
-        ) from exc
-    except dao_focus.FocusConflictError as exc:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "conflict", "message": str(exc)},
-        ) from exc
-    except ValueError as exc:
+
+def _ensure_tree(tree: str) -> None:
+    if tree not in TREES:
         raise HTTPException(
             status_code=400,
-            detail={"code": "bad_request", "message": str(exc)},
-        ) from exc
+            detail={"code": "bad_request",
+                    "message": "未知考点树：" + str(tree) + "（可选 " + " / ".join(TREES) + "）"},
+        )
 
 
-def _parent_id(payload: dict[str, Any]) -> int | None:
-    value = payload.get("parent_id")
-    if value is None or value == "":
-        return None
-    if isinstance(value, bool):
-        raise ValueError("parent_id 必须是正整数")
-    try:
-        parent = int(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("parent_id 必须是正整数") from exc
-    if parent < 1:
-        raise ValueError("parent_id 必须是正整数")
-    return parent
+def _gone() -> None:
+    raise HTTPException(
+        status_code=410,
+        detail={"code": "gone", "message": "考点/考向字典已下线（v26 已删除相关表）"},
+    )
 
 
 @router.get(
     "/api/bank/engine/focus-trees/{tree}",
-    summary="读一棵考点树的全部节点（扁平表，前端按 parent_id 合树）",
+    summary="读一棵考点树的全部节点（v26 后恒为空）",
 )
 def focus_tree_list(tree: str) -> dict[str, Any]:
-    with service.session() as conn:
-        nodes = _guard(lambda: dao_focus.list_tree(conn, tree))
-    return {
-        "tree": tree,
-        "label": dao_focus.TREE_LABELS.get(tree, tree),
-        "nodes": [asdict(node) for node in nodes],
-    }
+    _ensure_tree(tree)
+    return {"tree": tree, "label": TREE_LABELS.get(tree, tree), "nodes": []}
 
 
 @router.post(
     "/api/bank/engine/focus-trees/{tree}/nodes",
-    summary="新增考点节点：parent_id 为空即根节点，position 给定则插到同级第 N 位",
+    summary="新增考点节点（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def focus_node_create(tree: str, payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    parent = _parent_id(payload)
-    with service.session() as conn:
-        node = _guard(
-            lambda: dao_focus.create_node(
-                conn, tree, payload.get("name"), parent, payload.get("position")
-            )
-        )
-    return asdict(node)
+    _ensure_tree(tree)
+    _gone()
 
 
 @router.put(
     "/api/bank/engine/focus-trees/{tree}/nodes/{node_id}",
-    summary="重命名考点节点",
+    summary="重命名考点节点（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def focus_node_rename(
     tree: str, node_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    with service.session() as conn:
-        node = _guard(
-            lambda: dao_focus.rename_node(conn, tree, node_id, payload.get("name"))
-        )
-    return asdict(node)
+    _ensure_tree(tree)
+    _gone()
 
 
 @router.put(
     "/api/bank/engine/focus-trees/{tree}/nodes/{node_id}/order",
-    summary="调整考点在同一讲内的序号（1 起，越界夹到首 / 末位）",
+    summary="调整考点序号（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def focus_node_order(
     tree: str, node_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    with service.session() as conn:
-        node = _guard(
-            lambda: dao_focus.move_node(conn, tree, node_id, payload.get("position"))
-        )
-    return asdict(node)
+    _ensure_tree(tree)
+    _gone()
 
 
 @router.delete(
     "/api/bank/engine/focus-trees/{tree}/nodes/{node_id}",
-    summary="删除考点节点：连同整棵子树一起删除",
+    summary="删除考点节点（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def focus_node_delete(tree: str, node_id: int) -> dict[str, Any]:
-    with service.session() as conn:
-        removed = _guard(lambda: dao_focus.delete_node(conn, tree, node_id))
-    return {"deleted": True, "id": node_id, "removed": removed}
+    _ensure_tree(tree)
+    _gone()
 
 
 __all__ = ["router"]

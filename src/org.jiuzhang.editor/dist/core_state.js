@@ -25,9 +25,8 @@
   var RECEIPT_RETRY_MAX = 4;
   var SPLIT_W = 6;
   var PANE_MIN = 28;
-  // 三栏宽度按「比例」记账，不按像素：画布宽度一变（折叠辅助栏、拖窗口），
-  // 三栏必须按同一比例缩放，而不是把弹性那一栏（渲染）单独挤没。
-  var DEFAULT_IMAGE_RATIO = 0.2;
+  // 两栏宽度按「比例」记账，不按像素：画布宽度一变（折叠辅助栏、拖窗口），
+  // 两栏必须按同一比例缩放，而不是把弹性那一栏（渲染）单独挤没。
   var DEFAULT_SOURCE_RATIO = 0.34;
   var DEV_NS = "org.jiuzhang.editor.dev";
   var DRAFT_LAYOUT_KEY = "editor:v2:layout";
@@ -98,7 +97,7 @@
     batchId: "",
     format: "latex",
     swap: false,
-    widths: { image: DEFAULT_IMAGE_RATIO, source: DEFAULT_SOURCE_RATIO },
+    widths: { source: DEFAULT_SOURCE_RATIO },
     dirty: false,
     layoutReady: false,
     worklistReady: false,
@@ -160,7 +159,6 @@
       AI_REQUEST_TIMEOUT_MS: AI_REQUEST_TIMEOUT_MS,
       AI_STATE_LABELS: AI_STATE_LABELS,
       COMMAND_QUESTION_ID_RE: COMMAND_QUESTION_ID_RE,
-      DEFAULT_IMAGE_RATIO: DEFAULT_IMAGE_RATIO,
       DEFAULT_SOURCE_RATIO: DEFAULT_SOURCE_RATIO,
       DEV_NS: DEV_NS,
       DIFFICULTY_LABELS: DIFFICULTY_LABELS,

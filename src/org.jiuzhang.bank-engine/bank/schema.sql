@@ -1,7 +1,9 @@
--- 九章题库结构（schema version 21）
--- 46 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
+-- 九章题库结构（schema version 26）
+-- 42 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
 -- v20：知识点改挂模块（knowledge_module_map），章节与模块的关系由知识点派生，不建第三张映射表。
 -- v21：模块字典按高考题型板块重做成 10 条；教材抓来的知识点种子整体作废（表保留、口径空表）。
+-- v26：考点/考向字典整体下线——删除 dim_exam_points、knowledge_exam_map、
+--      question_exam_map、exam_focus_nodes 四张表；知识点表继续保留。
 -- 所有嵌套结构拆为关系行，文本字段只存 Markdown/LaTeX 原文。
 -- SQLite 外键开关按连接生效，读写前必须先执行 PRAGMA foreign_keys = ON。
 -- 外键动作全部收敛为 RESTRICT（保护被引用数据）或 CASCADE（随父行清理从表）。
@@ -226,23 +228,6 @@ CREATE TABLE dim_knowledge_points (
 -- 唯一性按学科隔离：不同学科允许出现同名知识点
 CREATE UNIQUE INDEX ux_dim_knowledge_points_sibling_name
     ON dim_knowledge_points (subject_id, COALESCE(parent_id, 0), name);
--- [功能注释] 考点字典：存讲义标题与组卷抓手，一个考点可跨多个知识点
--- 年级不落冗余外键：通过 chapter_id → 教材章节 → 教材版本继承年级
-CREATE TABLE dim_exam_points (
-    id          INTEGER PRIMARY KEY,
-    -- [字段注释] 考点名称，展示给用户看的业务词汇，同一学科内唯一
-    name        TEXT NOT NULL,
-    -- [字段注释] 考点编码，系统底层唯一标识，不随名称更改，全局唯一
-    code        TEXT NOT NULL UNIQUE,
-    -- [字段注释] 排序序号，用于讲义与组卷列表的展示顺序，数值越小越靠前
-    sort_order  INTEGER NOT NULL DEFAULT 0,
-    subject_id  INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
-    -- [字段注释] 考点所属教材节次，精确锚定考点在教材中的位置，可为空
-    chapter_id  INTEGER REFERENCES dim_textbook_chapters(id) ON DELETE RESTRICT,
-    -- [字段注释] 考点说明，用于前端展示讲义标题与考查边界，可为空
-    description TEXT,
-    UNIQUE (subject_id, name)
-);
 -- [功能注释] 模块字典：v18 引入、v21 按高考题型板块定稿（集合与常用逻辑用语 /
 -- 函数与导数 / 三角函数与解三角形 … 共 10 条）；一个模块下挂多条题干，平级字典，不建树
 CREATE TABLE dim_modules (
@@ -257,16 +242,6 @@ CREATE TABLE dim_modules (
     subject_id INTEGER NOT NULL REFERENCES dict_subjects(id) ON DELETE RESTRICT,
     UNIQUE (subject_id, name)
 );
--- [功能注释] 知识点与考点关联表：一个考点可串联多个知识点，二者多对多
-CREATE TABLE knowledge_exam_map (
-    knowledge_point_id INTEGER NOT NULL
-                       REFERENCES dim_knowledge_points(id) ON DELETE RESTRICT,
-    exam_point_id  INTEGER NOT NULL
-                       REFERENCES dim_exam_points(id) ON DELETE RESTRICT,
-    -- [字段注释] 考点内辅助知识点标签的展示顺序，同一考点内 0..n-1，数值越小越靠前
-    sort_order         INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (knowledge_point_id, exam_point_id)
-) WITHOUT ROWID;
 -- [功能注释] 章节与知识点关联表：教材物理目录不写入知识点树，二者经此桥表多对多
 CREATE TABLE chapter_knowledge_map (
     chapter_id         INTEGER NOT NULL
@@ -562,13 +537,6 @@ CREATE TABLE question_tag_states (
     -- [字段注释] 状态最近一次变更时间
     state_updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
--- [功能注释] 题目与考点关联表：题目直接挂靠考点，支撑按考点一键组卷与生成讲义
-CREATE TABLE question_exam_map (
-    question_id       TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
-    exam_point_id INTEGER NOT NULL
-                      REFERENCES dim_exam_points(id) ON DELETE RESTRICT,
-    PRIMARY KEY (question_id, exam_point_id)
-) WITHOUT ROWID;
 -- [功能注释] 题目与知识点关联表：题目直接绑定底层概念，支撑概念级检索与统计
 CREATE TABLE question_knowledge_map (
     question_id        TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
@@ -684,10 +652,6 @@ CREATE INDEX ix_dim_knowledge_points_initials
     ON dim_knowledge_points (initials);
 CREATE INDEX ix_dim_knowledge_points_pinyin
     ON dim_knowledge_points (pinyin);
-CREATE INDEX ix_dim_exam_points_subject
-    ON dim_exam_points (subject_id);
-CREATE INDEX ix_dim_exam_points_chapter
-    ON dim_exam_points (chapter_id);
 CREATE INDEX ix_dim_modules_subject ON dim_modules (subject_id);
 CREATE INDEX ix_dict_subject_thoughts_subject
     ON dict_subject_thoughts (subject_id);
@@ -724,14 +688,10 @@ CREATE UNIQUE INDEX ux_question_usage_slot
     ON question_usage (doc_kind, doc_id, position);
 CREATE INDEX ix_question_usage_question ON question_usage (question_id);
 CREATE INDEX ix_question_tag_states_state ON question_tag_states (state);
-CREATE INDEX ix_knowledge_exam_map_exam_point
-    ON knowledge_exam_map (exam_point_id);
 CREATE INDEX ix_chapter_knowledge_map_knowledge_point
     ON chapter_knowledge_map (knowledge_point_id);
 CREATE INDEX ix_knowledge_module_map_knowledge_point
     ON knowledge_module_map (knowledge_point_id);
-CREATE INDEX ix_question_exam_map_exam_point
-    ON question_exam_map (exam_point_id);
 CREATE INDEX ix_question_knowledge_map_knowledge_point
     ON question_knowledge_map (knowledge_point_id);
 CREATE INDEX ix_solution_thought_map_thought
@@ -816,27 +776,6 @@ CREATE TABLE bank_meta (
     value TEXT NOT NULL
 );
 
--- [功能注释] 考点树：同步 / 一轮 / 二轮三棵互不相干的考点树，tree 列区分归属，
--- parent_id 自引用合树；节点只存名称与排序，不把树结构塞进 JSON 文本列
-CREATE TABLE exam_focus_nodes (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    tree       TEXT NOT NULL
-               CHECK (tree IN ('sync', 'round1', 'round2')),
-    parent_id  INTEGER REFERENCES exam_focus_nodes(id) ON DELETE CASCADE,
-    name       TEXT NOT NULL
-               CHECK (length(trim(name)) BETWEEN 1 AND 120),
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
-    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-);
-
-CREATE INDEX ix_exam_focus_nodes_tree_parent
-    ON exam_focus_nodes (tree, parent_id, sort_order, id);
-
--- 同一棵树里同一个父节点下不许重名：根节点统一按 parent 0 参与比较
-CREATE UNIQUE INDEX ux_exam_focus_nodes_tree_sibling_name
-    ON exam_focus_nodes (tree, coalesce(parent_id, 0), name);
-
-PRAGMA user_version = 25;
+PRAGMA user_version = 26;
 
 COMMIT;

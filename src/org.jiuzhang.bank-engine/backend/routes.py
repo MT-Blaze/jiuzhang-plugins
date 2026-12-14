@@ -109,35 +109,15 @@ def engine_textbooks(
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/exam-points", summary="考点检索：关键字模糊查，按大纲顺序")
+@router.get("/api/bank/engine/exam-points", summary="考点检索（v26 已下线，恒为空）")
 def engine_exam_points(
     q: str = Query(default="", max_length=100),
     subject_id: int | None = Query(default=None, ge=1),
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    items, total = service.exam_points(
-        subject_id=subject_id,
-        keyword=q.strip() or None,
-        limit=limit,
-        offset=offset,
-    )
-    # 胶囊串以 code 作身份：``tp_`` 前脸与旧大纲一致，落库时再由引擎换回整数外键。
-    return {
-        "items": [
-            {
-                "id": item.code,
-                "exam_point_id": item.id,
-                "name": item.name,
-                "code": item.code,
-                "chapter_id": item.chapter_id,
-            }
-            for item in items
-        ],
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-    }
+    # v26 考点表已删除：保留原返回形状，避免幽灵胶囊与旧宿主 404。
+    return {"items": [], "total": 0, "limit": limit, "offset": offset}
 
 
 @router.get("/api/bank/engine/knowledge-points", summary="知识点检索：关键字模糊查，按大纲顺序")
@@ -414,21 +394,24 @@ def engine_linkage_add_point_to_module(
     ))
 
 
-@router.get("/api/bank/engine/linkage/points/{point_id}/exam-points", summary="知识点考点清单")
+def _exam_dict_gone() -> None:
+    raise HTTPException(
+        status_code=410,
+        detail={"code": "gone", "message": "考点/考向字典已下线（v26 已删除相关表）"},
+    )
+
+
+@router.get("/api/bank/engine/linkage/points/{point_id}/exam-points", summary="知识点考点清单（v26 已下线，恒为空）")
 def engine_linkage_point_exam_points(point_id: int) -> dict[str, Any]:
-    items = _guard(lambda: service.linkage_point_exam_points(point_id))
-    return {"items": [asdict(item) for item in items], "total": len(items)}
+    return {"items": [], "total": 0}
 
 
-@router.get("/api/bank/engine/linkage/exam-points/{exam_point_id}/tags", summary="考点辅助知识点标签：只出辅助标签并排除当前主知识点")
+@router.get("/api/bank/engine/linkage/exam-points/{exam_point_id}/tags", summary="考点辅助知识点标签（v26 已下线，恒为空）")
 def engine_linkage_exam_point_tags(
     exam_point_id: int,
     exclude_point_id: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
-    items = _guard(lambda: service.linkage_exam_point_tags(
-        exam_point_id, exclude_point_id=exclude_point_id
-    ))
-    return {"items": [asdict(item) for item in items], "total": len(items)}
+    return {"items": [], "total": 0}
 
 
 @router.put(
@@ -446,23 +429,13 @@ def engine_linkage_chapter_points_order(
 
 @router.put(
     "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/order",
-    summary="考点内辅助标签拖拽排序：提交完整清单，sort_order 落库",
+    summary="考点内辅助标签拖拽排序（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_exam_point_tags_order(
     exam_point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    ids = _guard(lambda: _id_list(payload, "point_ids"))
-    exclude = payload.get("exclude_point_id")
-    if exclude is not None and (not isinstance(exclude, int) or isinstance(exclude, bool)):
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "bad_request", "message": "exclude_point_id 必须是整数"},
-        )
-    _guard(lambda: service.linkage_reorder(
-        "exam_point_tags", exam_point_id, ids, exclude_point_id=exclude
-    ))
-    return {"saved": True, "count": len(ids)}
+    _exam_dict_gone()
 
 
 @router.post(
@@ -483,64 +456,42 @@ def engine_linkage_add_point(
 
 @router.post(
     "/api/bank/engine/linkage/points/{point_id}/exam-points",
-    summary="新增考点并挂到当前知识点：学科继承知识点",
+    summary="新增考点并挂到当前知识点（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_add_exam_point(
     point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    name = payload.get("name")
-    if not isinstance(name, str):
-        raise HTTPException(
-            status_code=400, detail={"code": "bad_request", "message": "缺少考点名称（name 字段）"}
-        )
-    sort_order = payload.get("sort_order")
-    if sort_order is not None and (
-        not isinstance(sort_order, int) or isinstance(sort_order, bool)
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "bad_request", "message": "sort_order 必须是整数"},
-        )
-    return asdict(_guard(
-        lambda: service.linkage_add_exam_point(point_id, name, sort_order=sort_order)
-    ))
+    _exam_dict_gone()
 
 
 @router.delete(
     "/api/bank/engine/linkage/points/{point_id}/exam-points/{exam_point_id}",
-    summary="删除考点：排除当前关联后仍被引用即 409 防呆",
+    summary="删除考点（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_delete_exam_point(point_id: int, exam_point_id: int) -> dict[str, Any]:
-    _guard(lambda: service.linkage_delete_exam_point(point_id, exam_point_id))
-    return {"deleted": True, "id": exam_point_id}
+    _exam_dict_gone()
 
 
 @router.post(
     "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
-    summary="全局搜索知识点挂为考点辅助标签：排到末尾",
+    summary="知识点挂为考点辅助标签（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_add_tag(
     exam_point_id: int, payload: dict[str, Any] = Body(...)
 ) -> dict[str, Any]:
-    point_id = payload.get("point_id")
-    if not isinstance(point_id, int) or isinstance(point_id, bool):
-        raise HTTPException(
-            status_code=400, detail={"code": "bad_request", "message": "缺少整数 point_id"}
-        )
-    return asdict(_guard(lambda: service.linkage_add_tag(exam_point_id, point_id)))
+    _exam_dict_gone()
 
 
 @router.delete(
     "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/{point_id}",
-    summary="移除辅助标签：只解除关联，不删知识点本体",
+    summary="移除辅助标签（v26 已下线）",
     dependencies=[Depends(require_write_token)],
 )
 def engine_linkage_remove_tag(exam_point_id: int, point_id: int) -> dict[str, Any]:
-    _guard(lambda: service.linkage_remove_tag(exam_point_id, point_id))
-    return {"deleted": True, "id": point_id}
+    _exam_dict_gone()
 
 
 # 旧宿主题库面整体搬进本插件：路径与形状保持原样，宿主只负责装载与写令牌。
