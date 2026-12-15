@@ -18,13 +18,11 @@ from typing import Any, Callable
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from jzo_plugin_sdk import EntryRejected, require_write_token
-from jzo_plugin_sdk.media import resolve_image
 
 from .bank_engine import (console_catalog, dao_console, dict_cache, meta_payload,
                          service)
 from .compat_routes import router as compat_router
 from .console_routes import router as console_router
-from .focus_routes import router as focus_router
 
 router = APIRouter(tags=["bank-engine"])
 
@@ -109,17 +107,6 @@ def engine_textbooks(
     return {"items": [asdict(item) for item in items], "total": len(items)}
 
 
-@router.get("/api/bank/engine/exam-points", summary="考点检索（v26 已下线，恒为空）")
-def engine_exam_points(
-    q: str = Query(default="", max_length=100),
-    subject_id: int | None = Query(default=None, ge=1),
-    limit: int = Query(default=20, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
-    # v26 考点表已删除：保留原返回形状，避免幽灵胶囊与旧宿主 404。
-    return {"items": [], "total": 0, "limit": limit, "offset": offset}
-
-
 @router.get("/api/bank/engine/knowledge-points", summary="知识点检索：关键字模糊查，按大纲顺序")
 def engine_knowledge_points(
     q: str = Query(default="", max_length=100),
@@ -174,18 +161,6 @@ def engine_create_question(payload: dict[str, Any] = Body(...)) -> dict[str, Any
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": created.id, "created": created.created}
-
-
-@router.get("/api/bank/engine/questions/{question_id}", summary="读单题：图片按 tikz_code 优先生成矢量图")
-def engine_question(question_id: str) -> dict[str, Any]:
-    record = service.question(question_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="题目不存在")
-    payload = asdict(record)
-    payload["images"] = [
-        resolve_image(dict(image)) for image in payload.get("images", [])
-    ]
-    return payload
 
 
 # ---- 字典控制台（阶段二）：基础五表读写与删除防呆 ----
@@ -324,12 +299,6 @@ def _point_payload(payload: dict[str, Any]) -> tuple[str, str | None, int | None
     return name, code, sort_order
 
 
-@router.get("/api/bank/engine/linkage/chapter-tree", summary="教材章节树：全局设置选定教材后整树读出")
-def engine_linkage_chapter_tree(textbook_id: int = Query(ge=1)) -> dict[str, Any]:
-    nodes = _guard(lambda: service.linkage_chapter_tree(textbook_id))
-    return {"items": [asdict(node) for node in nodes], "total": len(nodes)}
-
-
 @router.get("/api/bank/engine/linkage/version-tree", summary="版本章节树：版本 → 册次 → 章 → 节")
 def engine_linkage_version_tree(
     version_id: int = Query(ge=1),
@@ -394,26 +363,6 @@ def engine_linkage_add_point_to_module(
     ))
 
 
-def _exam_dict_gone() -> None:
-    raise HTTPException(
-        status_code=410,
-        detail={"code": "gone", "message": "考点/考向字典已下线（v26 已删除相关表）"},
-    )
-
-
-@router.get("/api/bank/engine/linkage/points/{point_id}/exam-points", summary="知识点考点清单（v26 已下线，恒为空）")
-def engine_linkage_point_exam_points(point_id: int) -> dict[str, Any]:
-    return {"items": [], "total": 0}
-
-
-@router.get("/api/bank/engine/linkage/exam-points/{exam_point_id}/tags", summary="考点辅助知识点标签（v26 已下线，恒为空）")
-def engine_linkage_exam_point_tags(
-    exam_point_id: int,
-    exclude_point_id: int | None = Query(default=None, ge=1),
-) -> dict[str, Any]:
-    return {"items": [], "total": 0}
-
-
 @router.put(
     "/api/bank/engine/linkage/chapters/{chapter_id}/points/order",
     summary="章节内知识点拖拽排序：提交完整清单，sort_order 落库",
@@ -425,17 +374,6 @@ def engine_linkage_chapter_points_order(
     ids = _guard(lambda: _id_list(payload, "point_ids"))
     _guard(lambda: service.linkage_reorder("chapter_points", chapter_id, ids))
     return {"saved": True, "count": len(ids)}
-
-
-@router.put(
-    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/order",
-    summary="考点内辅助标签拖拽排序（v26 已下线）",
-    dependencies=[Depends(require_write_token)],
-)
-def engine_linkage_exam_point_tags_order(
-    exam_point_id: int, payload: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
-    _exam_dict_gone()
 
 
 @router.post(
@@ -454,47 +392,6 @@ def engine_linkage_add_point(
     ))
 
 
-@router.post(
-    "/api/bank/engine/linkage/points/{point_id}/exam-points",
-    summary="新增考点并挂到当前知识点（v26 已下线）",
-    dependencies=[Depends(require_write_token)],
-)
-def engine_linkage_add_exam_point(
-    point_id: int, payload: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
-    _exam_dict_gone()
-
-
-@router.delete(
-    "/api/bank/engine/linkage/points/{point_id}/exam-points/{exam_point_id}",
-    summary="删除考点（v26 已下线）",
-    dependencies=[Depends(require_write_token)],
-)
-def engine_linkage_delete_exam_point(point_id: int, exam_point_id: int) -> dict[str, Any]:
-    _exam_dict_gone()
-
-
-@router.post(
-    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
-    summary="知识点挂为考点辅助标签（v26 已下线）",
-    dependencies=[Depends(require_write_token)],
-)
-def engine_linkage_add_tag(
-    exam_point_id: int, payload: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
-    _exam_dict_gone()
-
-
-@router.delete(
-    "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/{point_id}",
-    summary="移除辅助标签（v26 已下线）",
-    dependencies=[Depends(require_write_token)],
-)
-def engine_linkage_remove_tag(exam_point_id: int, point_id: int) -> dict[str, Any]:
-    _exam_dict_gone()
-
-
 # 旧宿主题库面整体搬进本插件：路径与形状保持原样，宿主只负责装载与写令牌。
 router.include_router(compat_router)
 router.include_router(console_router)
-router.include_router(focus_router)

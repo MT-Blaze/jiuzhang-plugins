@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import re
 import sqlite3
 from typing import Any, Callable
 
@@ -33,13 +32,8 @@ router = APIRouter(tags=["bank"])
 PROVIDER_CAPABILITY = "bank.provider"
 PLUGIN_ID = "org.jiuzhang.bank-engine"
 MAX_PAGE_SIZE = compat_query.MAX_PAGE_SIZE
-_PLUGIN_ID_RE = re.compile(r"^[a-z0-9]+(\.[a-z0-9-]+)+$")
-SHARED_METHODS = (
-    "bank.get", "bank.topics", "bank.topic_notes", "bank.review", "bank.sources",
-    "bank.create", "bank.update", "bank.delete",
-    "basket.active_add",
-)
-PER_TAB_METHODS = ("bank.list", "bank.stats", "bank.random", "basket.add", "basket.remove")
+SHARED_METHODS = ("bank.get", "bank.update")
+PER_TAB_METHODS = ("bank.list", "bank.stats")
 
 
 def _provider_id() -> str:
@@ -112,33 +106,6 @@ def bank_textbooks() -> dict[str, Any]:
 
 @router.get("/api/bank/provider", summary="当前活跃的题库 provider（宿主与控制台都读它）")
 def bank_provider_current() -> dict[str, Any]:
-    return _provider_info()
-
-
-@router.get("/api/bank/provider/candidates", summary="可被选为题库的已装插件")
-def bank_provider_candidates() -> dict[str, Any]:
-    return {
-        "active": _provider_id(),
-        "candidates": capabilities.candidates(PROVIDER_CAPABILITY),
-    }
-
-
-@router.post(
-    "/api/bank/provider",
-    summary="切换活跃题库 provider",
-    dependencies=[Depends(require_write_token)],
-)
-def bank_provider_set(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    plugin_id = str(body.get("plugin_id") or "")
-    if _PLUGIN_ID_RE.match(plugin_id) is None:
-        raise HTTPException(status_code=400, detail="题库 ID 不合法")
-    known = {item["id"] for item in capabilities.candidates(PROVIDER_CAPABILITY)}
-    if plugin_id not in known:
-        raise HTTPException(
-            status_code=400,
-            detail=f"插件 {plugin_id} 未安装或未声明 {PROVIDER_CAPABILITY} 能力，不能设为题库",
-        )
-    capabilities.select(PROVIDER_CAPABILITY, plugin_id)
     return _provider_info()
 
 

@@ -7,9 +7,11 @@
   <!-- 样式按域分文件，加载次序 = 原单文件次序（同特异度的覆盖关系靠次序，不许重排）：
        layout* = 画布骨架与三栏，panel* = 右栏辅助栏，effects = 动效。见 PLUGIN_SPEC §2.8.2。 -->
   <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="layout_basket.css">
   <!-- 批次识别状态标（可整块下架：删这一行与 ui_batch_view.js 的 renderBatchRecog 调用即可）。 -->
   <link rel="stylesheet" href="batch_recog.css">
   <link rel="stylesheet" href="layout_canvas.css">
+  <link rel="stylesheet" href="layout_diff.css">
   <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta*.js 那两行脚本即可）。 -->
   <link rel="stylesheet" href="layout_q_meta.css">
   <!-- 源码卡片首行的【添加配图】【重新切题】小按钮（可整块下架）。 -->
@@ -758,6 +760,8 @@
   <script src="ui_intake_dup.js"></script>
   <!-- 收集筐文件名就地改名：先定义再被 ui_intake 取用。 -->
   <script src="ui_basket_rename.js"></script>
+  <!-- 后台解析进度轮询：先定义 JzoEditorIntakeRoute，再被 ui_intake.js 取用。 -->
+  <script src="ui_intake_route.js"></script>
   <script src="ui_intake.js"></script>
   <script src="ui_meta_hist.js"></script>
   <script src="core_meta_parse.js"></script>
@@ -784,6 +788,8 @@
   <script src="split_board_dom.js"></script>
   <script src="split_board_zoom.js"></script>
   <script src="split_board_portal.js"></script>
+  <!-- 画板框操作与落库（自 ui_split_board.js 拆出）：先定义 JzoEditorSplitBoardOps，再被画板取用。 -->
+  <script src="split_board_ops.js"></script>
   <script src="ui_split_board.js"></script>
   <!-- 题块顶部的可编辑元数据表：知识点胶囊串是它的兄弟文件，必须先于它加载。 -->
   <script src="ui_q_meta_chips.js"></script>

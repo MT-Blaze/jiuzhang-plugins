@@ -305,8 +305,7 @@ def admit_from_scan(batch_id: str, *, provider_id: Any = None, tier: Any = None,
 
     ``state`` 是后台链刚算好、**还没对外发布**的那一份初查结论（军令 #32 · S6：
     抽走必须排在 ``done`` 可读之前，所以这里不能回头去读 ``scan_state``）。
-    不传就照旧读已落盘／已缓存的结论——同步入口 ``POST /api/pending/pool/collect``
-    与测试都走这一条。
+    不传就照旧读已落盘／已缓存的结论（测试走这一条）。
     """
     state = dedupe.scan_state(batch_id) if state is None else dict(state)
     if str(state.get("status") or "") != "done":

@@ -15,19 +15,14 @@ from . import (
     norm,
     norm_console,
     pending,
-    pending_reidentify,
     pending_return,
-    questions,
-    tikz,
 )
 
 _MODULES = (
-    questions,
     ai_center,
     agents,
     assets,
     pending,
-    pending_reidentify,
     pending_return,
     meta,
     norm,
@@ -35,7 +30,6 @@ _MODULES = (
     ingest,
     layout,
     models,
-    tikz,
 )
 
 

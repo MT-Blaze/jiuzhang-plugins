@@ -498,19 +498,6 @@
           }, function (error) {
             fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
           });
-        } else if (commandId === "org.jiuzhang.action.data.bank_topics") {
-          call("bank.topics", {
-            parent_id: cut(commandContext.parent_id, 64),
-            q: cut(commandContext.search, 60)
-          }).then(function (result) {
-            reply(event.source, msg.id, {
-              total: result.total,
-              items: result.items,
-              parent_id: result.parent_id
-            });
-          }, function (error) {
-            fail(event.source, msg.id, "INTERNAL_ERROR", error.message);
-          });
         } else {
           fail(event.source, msg.id, "UNSUPPORTED_COMMAND", "不认识的题库命令：" + commandId);
         }

@@ -420,44 +420,6 @@ def pending_pool_update_doc(
 
 
 @router.post(
-    "/api/pending/pool/collect",
-    summary="抽走：把一批初查命中的题从待审池搬进重题池（一条一题、已裁决不复活）",
-    dependencies=[Depends(require_write_token)],
-)
-def pending_pool_collect(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    """请求体 ``{"batch_id": "B-001", "tier": "loose"}``；``tier`` 可省（跟随初查结论的档）。
-
-    只读已落盘的初查结论（``dedupe_findings``），不在这儿判重。初查失败或还没扫
-    就照实回 ``admitted=0`` 并把 ``status`` / ``code`` / ``message`` 带回去，
-    绝不伪装成「本批没有重题」。
-
-    **这个接口是补拉，不是主路径**：正常链路是落池即扫的后台线程——初查算出的结论
-    **不单独发布**，而是随抽走一并落库（``dedupe.warm_batch_scan(admit=True)``
-    → ``pool.admit_from_scan``，判据 3.5；军令 #32 · S6 缺陷 2 的收口）。
-    前端不需要等它、也不该靠它才让题消失。一条事务里「写池行＋删待审行＋刷新批次未审数
-    ＋落 ``dedupe_scans``/``dedupe_findings``」四件事同时成立、一次提交，所以对外读得到
-    ``done`` 的那一刻，卡片账目与池表已经是抽完的样子；``admitted`` 与 ``evicted`` 永远
-    相等，``dedupe_findings`` 的行数与 ``reason="bank"`` 的候选条数、与实际搬进的池行数
-    逐条对得上（不存在「一组只抽一条」那种去重键）。``skipped_missing_asset`` 列出因
-    图文件缺失而整条没搬的题号（它们仍在待审池），批次未审数在同一事务里重算并随
-    ``batches`` 回投。
-    """
-    body = payload if isinstance(payload, dict) else {}
-    batch_id = str(body.get("batch_id") or "")
-    if not BATCH_ID_RE.match(batch_id):
-        raise HTTPException(status_code=400, detail="批次号不合法")
-    try:
-        plugin_id = services.active("bank.provider") or ""
-        return pool.admit_from_scan(
-            batch_id, provider_id=plugin_id, tier=body.get("tier") or None,
-        )
-    except BankNotFound as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except service.PendingError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.post(
     "/api/pending/pool/{pool_id}/act",
     summary="重题池四个动作：合并元数据 / 新增解析 / 不重复 / 删除",
     dependencies=[Depends(require_write_token)],

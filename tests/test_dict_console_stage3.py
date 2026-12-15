@@ -37,7 +37,6 @@ from backend.bank_engine import (  # noqa: E402
 )
 from backend.bank_engine.models import (  # noqa: E402
     Chapter,
-    ChapterNode,
     LinkedKnowledgePoint,
 )
 
@@ -240,35 +239,6 @@ class LinkageServiceTest(unittest.TestCase):
         self.addCleanup(self._purge_point, target, point.id)
         return point
 
-    # ---- 章节树 ----
-
-    def test_chapter_tree_hierarchy_and_counts(self) -> None:
-        nodes = service.linkage_chapter_tree(self.textbook_id, db_path=self.db_path)
-        self.assertGreater(len(nodes), 0)
-        seen: list[int] = []
-
-        def walk(node: ChapterNode, parent_id: int | None) -> None:
-            self.assertIsInstance(node, ChapterNode)
-            self.assertEqual(node.chapter.textbook_id, self.textbook_id)
-            self.assertEqual(node.chapter.parent_id, parent_id)
-            seen.append(node.chapter.id)
-            for child in node.children:
-                walk(child, node.chapter.id)
-
-        for node in nodes:
-            walk(node, None)
-        with service.session(self.db_path) as conn:
-            total = int(conn.execute(
-                "SELECT COUNT(*) FROM dim_textbook_chapters WHERE textbook_id = ?",
-                (self.textbook_id,),
-            ).fetchone()[0])
-        self.assertEqual(len(seen), total)
-        self.assertEqual(len(set(seen)), total)
-
-    def test_chapter_tree_unknown_textbook_raises_lookup(self) -> None:
-        with self.assertRaises(dao_console.ConsoleLookupError):
-            service.linkage_chapter_tree(999999, db_path=self.db_path)
-
     # ---- 关联读 ----
 
     def test_chapter_points_follow_bridge_order(self) -> None:
@@ -441,21 +411,6 @@ class LinkageServiceTest(unittest.TestCase):
 
 
 class LinkageRouteTest(unittest.TestCase):
-    def test_chapter_tree_route_shape(self) -> None:
-        from backend import routes as bank_engine
-
-        node = ChapterNode(
-            Chapter(id=1, name="第一章", code="c1", sort_order=1, textbook_id=7, parent_id=None),
-            (ChapterNode(Chapter(id=2, name="1.1 节", code="c11", sort_order=1,
-                                 textbook_id=7, parent_id=1)),),
-        )
-        with mock.patch.object(bank_engine.service, "linkage_chapter_tree",
-                               return_value=(node,)):
-            body = bank_engine.engine_linkage_chapter_tree(textbook_id=7)
-        self.assertEqual(body["total"], 1)
-        self.assertEqual(body["items"][0]["chapter"]["name"], "第一章")
-        self.assertEqual(body["items"][0]["children"][0]["chapter"]["parent_id"], 1)
-
     def test_version_tree_route_forwards_stage_and_subject(self) -> None:
         from backend import routes as bank_engine
 
@@ -465,30 +420,6 @@ class LinkageRouteTest(unittest.TestCase):
                 version_id=4, stage="初中", subject_id=2)
         spy.assert_called_once_with(4, stage="初中", subject_id=2)
         self.assertEqual(body, {"items": [], "total": 0})
-
-    def test_removed_exam_point_routes_degrade(self) -> None:
-        from backend import routes as bank_engine
-
-        self.assertEqual(
-            bank_engine.engine_linkage_point_exam_points(1),
-            {"items": [], "total": 0},
-        )
-        self.assertEqual(
-            bank_engine.engine_linkage_exam_point_tags(1, None),
-            {"items": [], "total": 0},
-        )
-        gone = (
-            lambda: bank_engine.engine_linkage_add_exam_point(1, {"name": "x"}),
-            lambda: bank_engine.engine_linkage_delete_exam_point(1, 2),
-            lambda: bank_engine.engine_linkage_add_tag(1, {"point_id": 2}),
-            lambda: bank_engine.engine_linkage_remove_tag(1, 2),
-            lambda: bank_engine.engine_linkage_exam_point_tags_order(1, {"point_ids": [2]}),
-        )
-        for call in gone:
-            with self.assertRaises(HTTPException) as ctx:
-                call()
-            self.assertEqual(ctx.exception.status_code, 410)
-            self.assertEqual(ctx.exception.detail["code"], "gone")
 
     def test_order_route_maps_value_error_to_400(self) -> None:
         from backend import routes as bank_engine
@@ -526,16 +457,21 @@ class LinkageRouteTest(unittest.TestCase):
 
         registered = set(walk(create_app().routes))
         for path in (
-            "/api/bank/engine/linkage/chapter-tree",
+            "/api/bank/engine/linkage/version-tree",
             "/api/bank/engine/linkage/chapters/{chapter_id}/points",
-            "/api/bank/engine/linkage/points/{point_id}/exam-points",
-            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
             "/api/bank/engine/linkage/chapters/{chapter_id}/points/order",
-            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/order",
-            "/api/bank/engine/linkage/points/{point_id}/exam-points/{exam_point_id}",
-            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags/{point_id}",
+            "/api/bank/engine/linkage/modules",
+            "/api/bank/engine/linkage/modules/{module_id}/points",
+            "/api/bank/engine/linkage/modules/{module_id}/points/order",
         ):
             self.assertIn(path, registered)
+        for gone in (
+            "/api/bank/engine/linkage/chapter-tree",
+            "/api/bank/engine/linkage/points/{point_id}/exam-points",
+            "/api/bank/engine/linkage/exam-points/{exam_point_id}/tags",
+            "/api/bank/focus-trees/{tree}",
+        ):
+            self.assertNotIn(gone, registered, "v26/清理后旧考点兼容路由应已移除")
 
     def test_write_routes_require_token(self) -> None:
         from backend import routes as bank_engine
@@ -550,7 +486,7 @@ class LinkageRouteTest(unittest.TestCase):
                 deps = [d.call for d in route.dependant.dependencies]
                 self.assertTrue(any(call.__name__ == "require_write_token" for call in deps),
                                 path)
-        self.assertEqual(writes, 9)
+        self.assertEqual(writes, 4)
 
 
 class LinkageRedLineTest(unittest.TestCase):

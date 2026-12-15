@@ -456,8 +456,6 @@
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
   });
 
-  // 收集筐宽度改为跟文件名自适应，两栏之间的手动分栏拖动已停用（ui_batch_split.js 不加载）。
-
   var uiIntake = window.JzoEditorIntake.create({
     dom: dom,
     batchIcon: uiBatches.batchIcon,

@@ -331,11 +331,6 @@ def console_import(text: str, *, db_path: Path | None = None) -> ImportReport:
 # ---- 四栏联动（阶段三）：章节树 / 关联读写 / 拖拽排序，dataclass 进出 ----
 
 
-def linkage_chapter_tree(textbook_id: int, *, db_path: Path | None = None) -> tuple[ChapterNode, ...]:
-    with session(db_path) as conn:
-        return dao_linkage.chapter_tree(conn, textbook_id)
-
-
 def linkage_version_tree(
     version_id: int,
     *,
@@ -404,7 +399,6 @@ __all__ = [
     "knowledge_tree",
     "linkage_add_point_to_module",
     "linkage_chapter_points",
-    "linkage_chapter_tree",
     "linkage_module_points",
     "linkage_modules",
     "linkage_reorder",
