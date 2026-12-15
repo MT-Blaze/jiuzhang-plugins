@@ -29,9 +29,23 @@
     // 候选里带回了 module_codes：交回主子（模块自动带出）先记住，别在这里另存一份。
     var onCandidates = deps.onCandidates || function () {};
 
+    var LEVEL_LABELS = { chapter: "章", section: "节", point: "知识点" };
+
+    /** 知识点 code 的层级：math.M01 章 / math.M01.S01 节 / math.M01.S01.K01 末级知识点。 */
+    function levelOf(id) {
+      var code = String(id || "");
+      if (/\.K\d+$/i.test(code)) return "point";
+      if (/\.S\d+$/i.test(code)) return "section";
+      if (/\.M\d+$/i.test(code)) return "chapter";
+      return "point";
+    }
+
     function buildChip(chips, cell, index, item, id, name) {
       var chip = el("span", "ed-q-meta-chip");
+      var level = levelOf(id);
       chip.setAttribute("data-knowledge", id);
+      chip.setAttribute("data-level", level);
+      chip.title = (LEVEL_LABELS[level] || "知识点") + "：" + (name || id);
       chip.appendChild(el("span", "ed-q-meta-chip-name", name || id));
       var remove = el("button", "ed-q-meta-chip-x", "×");
       remove.type = "button";

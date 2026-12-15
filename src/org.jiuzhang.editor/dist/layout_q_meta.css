@@ -85,6 +85,20 @@
   background: #f2f6fc;
 }
 
+/* 模块胶囊用蓝色底：与下面的知识点/节/章胶囊按层级拉开颜色，一眼区分胶囊归属。 */
+.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]) {
+  border-color: #8fb3e0;
+  background: #dbeafe;
+  color: #1c4a86;
+  font-weight: 600;
+}
+
+.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):hover,
+.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .ed-q-meta-v:hover,
 .ed-q-meta-v:focus-visible {
   border-color: var(--accent);
@@ -142,6 +156,35 @@
   background: #fff;
   color: var(--ink);
   white-space: nowrap;
+}
+
+/* 知识点胶囊按字典层级着色：章 / 节 / 末级知识点，与蓝色模块胶囊分开。 */
+.ed-q-meta-chip[data-level="point"] {
+  border-color: #9ccdb8;
+  background: #e3f4ec;
+  color: #14604a;
+}
+
+.ed-q-meta-chip[data-level="section"] {
+  border-color: #e0bc7e;
+  background: #fdf0da;
+  color: #7a4b0a;
+}
+
+.ed-q-meta-chip[data-level="chapter"] {
+  border-color: #c4b1e8;
+  background: #efe8fb;
+  color: #52358f;
+}
+
+.ed-q-meta-chip[data-level] .ed-q-meta-chip-x {
+  color: inherit;
+  opacity: 0.65;
+}
+
+.ed-q-meta-chip[data-level] .ed-q-meta-chip-x:hover {
+  color: var(--danger);
+  opacity: 1;
 }
 
 /* 空胶囊：虚线 + 灰字，是「这里能加知识点」的唯一提示，永远排在最后一位。 */

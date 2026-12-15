@@ -10,7 +10,7 @@
 
   var DIFFICULTIES = ["L1", "L2", "L3", "L4", "L5"];
   var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
-  var KNOWLEDGE_SEND_LIMIT = 12;
+  var KNOWLEDGE_SEND_LIMIT = 30;
 
   function text(value) {
     return value == null ? "" : String(value);
@@ -20,11 +20,19 @@
     return text(value).trim().slice(0, limit || 200);
   }
 
-  function bigrams(value) {
-    var clean = text(value).toLowerCase().replace(/\s+/g, "");
+  function matchText(value) {
+    return text(value).toLowerCase().replace(/\\[a-z]+/g, " ").replace(/[^a-z0-9一-鿿]+/g, "");
+  }
+
+  function isCJK(ch) {
+    return ch >= "一" && ch <= "鿿";
+  }
+
+  function grams(value, size) {
+    var clean = matchText(value);
     var out = [];
-    for (var index = 0; index < clean.length - 1; index += 1) {
-      out.push(clean.slice(index, index + 2));
+    for (var index = 0; index <= clean.length - size; index += 1) {
+      out.push(clean.slice(index, index + size));
     }
     return out;
   }
@@ -65,19 +73,35 @@
     return out;
   }
 
-  /** 按题干与名称的二元组重合挑最多 12 个候选；没有重合时保留靠前的少量候选。 */
+  /** 按题干（可附解析）与知识点名称的汉字片段重合度挑候选，口径与后端 catalog 一致。 */
   function selectKnowledge(stem, rows, limit) {
     var pool = normalizeKnowledge(rows);
     if (!pool.length) return [];
-    var haystack = text(stem).toLowerCase().replace(/\s+/g, "");
+    var haystack = matchText(stem);
+    var stop = "的与和及其中之或为是对把";
     var scored = pool.map(function (row, order) {
-      var name = row.name.toLowerCase().replace(/\s+/g, "");
+      var name = matchText(row.name);
       var score = 0;
       if (name && name.length >= 2 && haystack.indexOf(name) >= 0) score += 100;
-      var grams = bigrams(row.name);
-      grams.forEach(function (gram) {
-        if (haystack.indexOf(gram) >= 0) score += 1;
-      });
+      function unique(matches) {
+        var seen = Object.create(null);
+        var count = 0;
+        matches.forEach(function (gram) {
+          if (!gram || seen[gram]) return;
+          seen[gram] = true;
+          if (haystack.indexOf(gram) >= 0) count += 1;
+        });
+        return count;
+      }
+      score += 4 * unique(grams(row.name, 3));
+      score += unique(grams(row.name, 2));
+      var seenChars = Object.create(null);
+      for (var pos = 0; pos < name.length; pos += 1) {
+        var ch = name[pos];
+        if (seenChars[ch] || !isCJK(ch) || stop.indexOf(ch) >= 0) continue;
+        seenChars[ch] = true;
+        if (haystack.indexOf(ch) >= 0) score += 1;
+      }
       return { row: row, score: score, order: order };
     });
     scored.sort(function (left, right) {

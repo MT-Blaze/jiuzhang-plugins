@@ -13,7 +13,7 @@ from typing import Any
 
 from jzo_plugin_sdk import backends as backend_client
 
-KNOWLEDGE_SEND_LIMIT = 12
+KNOWLEDGE_SEND_LIMIT = 30
 _CACHE_TTL_SECONDS = 30.0
 _CACHE: dict[str, Any] = {"at": 0.0, "data": None}
 
@@ -82,11 +82,26 @@ def difficulty_block(catalog_data: dict[str, Any] | None = None) -> str:
         if detail:
             line += " 判定细则：" + detail
         lines.append(line)
-    lines.append(
-        "判定要求：先想清楚这道题真正考什么、需要串联几个性质/知识点、是否跨节、"
-        "是否需要参数讨论或构造转化，再落一档；不要因为题目出现在前面就判低档，"
-        "也不要因为计算长就判高档。必须同时输出 difficulty_reason 说明依据。"
-    )
+    lines.extend([
+        "",
+        "定档校准（防止把常规题判高；先完成下面三项自查，再按上表落档）：",
+        "- 先在心里统计标准解法真正调用/串联的性质或模型数 property_count，"
+        "判断是否实质跨节 cross_section，以及是否结构性新定义 new_definition"
+        "（none / symbolic / structural）。",
+        "- L1：概念、定义、符号含义或命题真假的直接辨析，无需多步计算（property_count=0）。",
+        "- L2：直接套用公式、法则或定义的常规计算/化简/求解（property_count≤1，步骤固定）。"
+        "含常规的零状态、空集、端点检查等参数讨论仍按 L2/L3 处理。",
+        "- L3：同一节内调用 1–2 个性质或定理，需要选择方法但路径常规（不跨节）。",
+        "- L4：必须实质综合两个不同章节的核心方法，或同一节内串联 ≥3 个性质/模型，"
+        "存在转化、构造或实质分类讨论；前置知识不算跨节（例如集合题里解一元二次方程、"
+        "函数题里解不等式，只是前置工具，不因此判 L4）。",
+        "- L5：出现结构性新定义、新运算或新结构，需要现场建立概念与推理路径；"
+        "符号包装型新定义按 L2/L3 处理。",
+        "- 难度分布校准：常规月考/期中卷的多数题目应在 L2–L3；L4 只留给确实需要多步综合"
+        "转化或构造的压轴题；只有真正的结构性新定义才判 L5。不要因为题目靠前就判低档，"
+        "更不要因为题目较长、计算较多、出现参数或涉及前置知识就升档。",
+        "必须同时输出 difficulty_reason 说明依据。",
+    ])
     return "\n".join(lines)
 
 
@@ -94,8 +109,23 @@ def _text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+_LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
+_MATCH_NOISE = re.compile(r"[^a-z0-9一-鿿]+")
+_STOP_CHARS = frozenset("的与和及其中之或为是对把")
+
+
+def _match_text(value: Any) -> str:
+    """去 LaTeX 命令、空白与标点；保留字母数字，避免「函数 y=Asin(ωx+φ)」缩成泛化「函数」。"""
+    text = _LATEX_COMMAND.sub(" ", _text(value).lower())
+    return _MATCH_NOISE.sub("", text)
+
+
+def _is_cjk(ch: str) -> bool:
+    return "一" <= ch <= "鿿"
+
+
 def _bigrams(value: str) -> list[str]:
-    clean = re.sub(r"\s+", "", value.lower())
+    clean = _match_text(value)
     return [clean[index:index + 2] for index in range(max(0, len(clean) - 1))]
 
 
@@ -122,18 +152,30 @@ def _normalized_points(rows: Any) -> list[dict[str, Any]]:
 
 
 def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) -> list[dict[str, Any]]:
-    """按题干与知识点名称的二元组重合挑最多 limit 个候选（与前端同口径）。"""
+    """按题干（可附解析文本）与知识点名称的汉字片段重合度挑候选。
+
+    数学题干往往不直接写知识点名称（例如基本不等式题只写“最小值”），
+    所以除整名命中外，还奖连续三字/二字片段与单字重合；调用方把解析一并
+    传入时，解法里出现的方法名能把真正相关的知识点排到前面。
+    """
     pool = _normalized_points(rows)
     if not pool:
         return []
-    haystack = re.sub(r"\s+", "", _text(stem).lower())
+    haystack = _match_text(stem)
+    hay_chars = set(haystack)
     scored: list[tuple[int, int, dict[str, Any]]] = []
     for order, row in enumerate(pool):
-        name = re.sub(r"\s+", "", str(row.get("name") or "").lower())
-        score = 100 if len(name) >= 2 and name in haystack else 0
-        for gram in _bigrams(name):
-            if gram in haystack:
-                score += 1
+        name = _match_text(row.get("name") or "")
+        score = 0
+        if len(name) >= 2 and name in haystack:
+            score += 100
+        # 三字片段更具体，权重高于二字片段；仅统计不重复片段，避免长名字刷分。
+        trigrams = {name[i:i + 3] for i in range(max(0, len(name) - 2))}
+        bigrams = {name[i:i + 2] for i in range(max(0, len(name) - 1))}
+        score += 4 * sum(1 for gram in trigrams if gram in haystack)
+        score += sum(1 for gram in bigrams if gram in haystack)
+        score += sum(1 for ch in set(name)
+                     if _is_cjk(ch) and ch not in _STOP_CHARS and ch in hay_chars)
         scored.append((-score, order, row))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored[:max(1, int(limit))]]
@@ -150,7 +192,11 @@ def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
                           for row in modules]
     points = data.get("knowledge_points") or []
     if points and not ctx.get("knowledge_points"):
-        ctx["knowledge_points"] = select_knowledge(ctx.get("stem") or "", points, limit)
+        source_text = _text(ctx.get("stem"))
+        solution_text = _text(ctx.get("solution"))
+        if solution_text.strip():
+            source_text += "\n" + solution_text[:1500]
+        ctx["knowledge_points"] = select_knowledge(source_text, points, limit)
     elif points and isinstance(ctx.get("knowledge_points"), list):
         # 前端发来的候选只带 id/code/name；词典在引擎侧，补回 module_codes 供归一与
         # 「由知识点自动带出模块」使用（发给模型的 payload 会再剥掉）。

@@ -396,8 +396,8 @@
         return Promise.resolve(points).then(function (rows) {
           var picked = rows;
           if (aiMeta && typeof aiMeta.selectKnowledge === "function") {
-            // 整本字典按题干只挑最多 12 条最相关候选，别把 347 条全塞给模型。
-            picked = aiMeta.selectKnowledge(context.stem, rows, 12);
+            // 题干 + 已有解析一起排序，只挑最相关的 30 条候选，别把 347 条全塞给模型。
+            picked = aiMeta.selectKnowledge(context.stem + "\n" + (context.solution || ""), rows, 30);
           }
           return aiMeta.buildContext(context, state.items[index], modules, picked, metaFor);
         });

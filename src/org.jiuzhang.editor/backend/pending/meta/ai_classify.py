@@ -25,16 +25,22 @@ from ..db import BATCH_ID_RE, connect
 
 logger = logging.getLogger(__name__)
 
-CONCURRENCY = 4
-MAX_TOKENS = 500
+CONCURRENCY = 3
+MAX_TOKENS = 1000
+ATTEMPTS = 2
+CALL_TIMEOUT = 120
 PLACEHOLDER_MARKS = ("正在解析", "待识别", "待切题", "【待", "待补", "自动切题")
 
 _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。只负责判定一道题的难度、模块与知识点。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：
-- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（必须严格按下面「难度分档标准」判定，拿不准时选最接近的一档并说明）
+- "property_count": 整数，标准解法真正调用/串联的性质或模型数量
+- "cross_section": true | false，是否实质跨两个及以上章节的核心方法（前置知识不算）
+- "new_definition": "none" | "symbolic" | "structural"
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（先填上面三项，再严格按下面「难度分档标准」与定档校准判定）
 - "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入 module_candidates 中选最贴切的一个 code；都不合适就留空串
 - "knowledge_points": 从输入 knowledge_candidates 中选 1–4 个最贴切的 id/code/名称；都不合适就给空数组
+输入里的 solution（参考答案解析）只用于判断实际解法步骤，不要照抄或复述。
 __DIFFICULTY_RULES__
 """
 
@@ -67,8 +73,12 @@ def _knowledge_ids_of(doc: dict[str, Any]) -> list[str]:
             if str(item or "").strip()]
 
 
-def _needs_fill(doc: dict[str, Any]) -> bool:
-    return _usable(doc) and (not _module_code_of(doc) or not _knowledge_ids_of(doc))
+def _needs_fill(doc: dict[str, Any], force: bool = False) -> bool:
+    if not _usable(doc):
+        return False
+    if force:
+        return True
+    return not _module_code_of(doc) or not _knowledge_ids_of(doc)
 
 
 def _resolve_binding() -> Any | None:
@@ -174,13 +184,18 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
     modules = [row for row in (catalog_data.get("modules") or []) if isinstance(row, dict)]
     points = catalog_data.get("knowledge_points") or []
     stem = str(doc.get("stem") or "")
-    candidates = meta_catalog.select_knowledge(stem, points, meta_catalog.KNOWLEDGE_SEND_LIMIT)
+    solution = str(doc.get("solution") or "")
+    # 解析文本里常出现方法名（基本不等式、一元二次不等式等），一起参与候选排序。
+    candidates = meta_catalog.select_knowledge(
+        stem + "\n" + solution[:1500], points, meta_catalog.KNOWLEDGE_SEND_LIMIT)
     payload: dict[str, Any] = {
         "stem": stem[:6000],
         "options": [{"key": str(item.get("key") or ""), "content": str(item.get("content") or "")}
                     for item in (doc.get("options") or []) if isinstance(item, dict)][:12],
         "question_type": str(doc.get("type") or ""),
     }
+    if solution.strip():
+        payload["solution"] = solution[:1500]
     if modules:
         payload["module_candidates"] = [{"code": str(row.get("code") or ""),
                                          "name": str(row.get("name") or "")}
@@ -191,22 +206,33 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             for row in candidates
         ]
     difficulty = ai_fields.valid_difficulty(doc.get("difficulty")) or "L3"
+    data: dict[str, Any] | None = None
+    last_problem = ""
     async with semaphore:
-        try:
-            result = await client.chat_completion(
-                system_prompt=system_prompt,
-                user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
-                temperature=0.1,
-                max_tokens=MAX_TOKENS,
-                task=binding.task,
-                reasoning_difficulty=difficulty,
-            )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("元数据补全调用失败 %s：%r", pending_id, exc)
-            return False
-    data = _parse_json(result.get("content"))
+        for attempt in range(ATTEMPTS):
+            try:
+                result = await client.chat_completion(
+                    system_prompt=system_prompt,
+                    user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
+                    temperature=0.1,
+                    max_tokens=MAX_TOKENS,
+                    task=binding.task,
+                    reasoning_difficulty=difficulty,
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_problem = repr(exc)
+                if attempt + 1 < ATTEMPTS:
+                    await asyncio.sleep(1.0)
+                    continue
+                break
+            data = _parse_json(result.get("content"))
+            if data is not None:
+                break
+            last_problem = "返回非 JSON：" + str(result.get("content") or "")[:200]
+            if attempt + 1 < ATTEMPTS:
+                await asyncio.sleep(0.5)
     if data is None:
-        logger.warning("元数据补全返回非 JSON：%s", str(result.get("content") or "")[:200])
+        logger.warning("元数据补全失败 %s：%s", pending_id, last_problem)
         return False
     warnings_list: list[str] = []
     context = {"modules": modules, "knowledge_points": candidates}
@@ -222,7 +248,7 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
     return changed
 
 
-async def classify_batch_metadata(batch_id: Any) -> dict[str, Any]:
+async def classify_batch_metadata(batch_id: Any, *, force: bool = False) -> dict[str, Any]:
     text = str(batch_id or "").strip()
     if not BATCH_ID_RE.match(text):
         return {"batch_id": text, "filled": 0, "failed": 0, "scanned": 0}
@@ -243,7 +269,7 @@ async def classify_batch_metadata(batch_id: Any) -> dict[str, Any]:
             doc = wire.loads(item["doc_json"] or "{}")
         except (TypeError, ValueError):
             continue
-        if isinstance(doc, dict) and _needs_fill(doc):
+        if isinstance(doc, dict) and _needs_fill(doc, force=force):
             targets.append((str(item["id"]), doc))
     if not targets:
         return {"batch_id": text, "filled": 0, "failed": 0, "scanned": len(rows)}
@@ -259,7 +285,7 @@ async def classify_batch_metadata(batch_id: Any) -> dict[str, Any]:
     system_prompt = _system_prompt(catalog_data)
     client = OpenAICompatibleProvider(
         api_key=binding.api_key, base_url=binding.base_url,
-        default_model=binding.model, timeout=60, label=binding.name)
+        default_model=binding.model, timeout=CALL_TIMEOUT, label=binding.name)
     semaphore = asyncio.Semaphore(CONCURRENCY)
     results = await asyncio.gather(*(
         _classify_one(semaphore, client, binding, system_prompt, catalog_data, pid, doc)

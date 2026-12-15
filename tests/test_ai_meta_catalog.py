@@ -77,6 +77,36 @@ class MetaCatalogTest(unittest.TestCase):
         self.assertIn("L4 综合迁移", fallback)
         self.assertIn("cross_section=true", fallback)
 
+    def test_difficulty_block_calibrates_against_l4_inflation(self) -> None:
+        block = catalog.difficulty_block({})
+        self.assertIn("定档校准", block)
+        self.assertIn("多数题目应在 L2–L3", block)
+        self.assertIn("前置知识不算跨节", block)
+        prompt = ai_classify._system_prompt(FAKE_CATALOG)
+        for field in ("property_count", "cross_section", "new_definition"):
+            self.assertIn(field, prompt)
+
+    def test_select_knowledge_uses_solution_text(self) -> None:
+        rows = [
+            {"id": "kp_ineq", "code": "kp_ineq", "name": "利用基本不等式求最值"},
+            {"id": "kp_trig", "code": "kp_trig", "name": "三角函数的最值与值域"},
+            {"id": "kp_asymptote", "code": "kp_asymptote", "name": "函数 y=Asin(ωx+φ)"},
+        ]
+        stem_only = catalog.select_knowledge("求三角函数的最值", rows, 1)
+        self.assertEqual(stem_only[0]["id"], "kp_trig")
+        with_solution = catalog.select_knowledge(
+            "求最小值\n根据基本不等式乘以1法可求解", rows, 1)
+        self.assertEqual(with_solution[0]["id"], "kp_ineq")
+
+    def test_needs_fill_respects_force(self) -> None:
+        doc = {
+            "stem": "已知集合 A 与集合 B，求 A∩B",
+            "extensions": {"org.jiuzhang.editor": {"module_code": "set_logic"}},
+            "taxonomy": {"knowledge_point_ids": ["math.M01.S01.K03"]},
+        }
+        self.assertFalse(ai_classify._needs_fill(doc))
+        self.assertTrue(ai_classify._needs_fill(doc, force=True))
+
     def test_classify_apply_fields_keeps_unknown_and_fills(self) -> None:
         doc = {"stem": "求函数的单调性", "difficulty": "L3",
                "type": "single_choice", "options": []}
