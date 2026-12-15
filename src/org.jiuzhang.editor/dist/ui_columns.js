@@ -70,6 +70,7 @@
       coreState: coreState, el: el, hostCall: deps.hostCall, toast: toast,
       publish: deps.publish, pluginId: coreState.PLUGIN_ID,
       metaFor: metaFor, writeMeta: deps.writeMeta, modules: deps.modules,
+      loadKnowledge: deps.loadKnowledge,
       onEdited: function (index) { return markMetaDirty(index); },
       // 行内两钮先切当前题，再发令。
       activate: function (index) { return activateRow(index); },

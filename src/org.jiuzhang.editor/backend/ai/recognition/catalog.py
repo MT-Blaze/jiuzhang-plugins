@@ -158,7 +158,8 @@ def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) ->
     所以除整名命中外，还奖连续三字/二字片段与单字重合；调用方把解析一并
     传入时，解法里出现的方法名能把真正相关的知识点排到前面。
     """
-    pool = _normalized_points(rows)
+    pool = [row for row in _normalized_points(rows)
+            if not re.search(r"\.M\d+$", str(row.get("code") or row.get("id") or ""), re.I)]
     if not pool:
         return []
     haystack = _match_text(stem)

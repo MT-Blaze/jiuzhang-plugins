@@ -75,7 +75,11 @@
 
   /** 按题干（可附解析）与知识点名称的汉字片段重合度挑候选，口径与后端 catalog 一致。 */
   function selectKnowledge(stem, rows, limit) {
-    var pool = normalizeKnowledge(rows);
+    // 一级大模块（math.M01）不进知识点候选：只让模型挑二级标签（math.M01.S01）
+    // 和末级知识点（math.M01.S01.K01），与题目元数据行的展示口径一致。
+    var pool = normalizeKnowledge(rows).filter(function (row) {
+      return !/\.M\d+$/i.test(row.code || row.id);
+    });
     if (!pool.length) return [];
     var haystack = matchText(stem);
     var stop = "的与和及其中之或为是对把";

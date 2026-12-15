@@ -384,6 +384,8 @@
     // 琥珀灯：题卡上的 data-amber 由这一处画，判定口径全在 uiAmber。
     amberReasons: uiAmber.amberReasons,
     metaFor: metaFor,
+    // 知识点胶囊需要二级标签名：复用 AI 候选那份整本字典缓存，不另发请求。
+    loadKnowledge: function () { return loadKnowledgeCandidates.apply(null, arguments); },
     hostCall: hostCall, publish: publish,
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
     modules: function () {

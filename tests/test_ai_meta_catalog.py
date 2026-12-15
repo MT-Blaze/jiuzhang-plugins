@@ -88,10 +88,13 @@ class MetaCatalogTest(unittest.TestCase):
 
     def test_select_knowledge_uses_solution_text(self) -> None:
         rows = [
+            {"id": "math.M01", "code": "math.M01", "name": "集合与常用逻辑用语"},
             {"id": "kp_ineq", "code": "kp_ineq", "name": "利用基本不等式求最值"},
             {"id": "kp_trig", "code": "kp_trig", "name": "三角函数的最值与值域"},
             {"id": "kp_asymptote", "code": "kp_asymptote", "name": "函数 y=Asin(ωx+φ)"},
         ]
+        picked = catalog.select_knowledge("集合与常用逻辑用语", rows, 10)
+        self.assertNotIn("math.M01", [row["id"] for row in picked])
         stem_only = catalog.select_knowledge("求三角函数的最值", rows, 1)
         self.assertEqual(stem_only[0]["id"], "kp_trig")
         with_solution = catalog.select_knowledge(

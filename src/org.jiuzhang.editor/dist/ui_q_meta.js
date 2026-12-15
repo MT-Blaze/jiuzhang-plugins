@@ -45,13 +45,14 @@
     var moduleCache = {};
     var modulePending = {};
 
-    // 五个字段（定稿）：题号 / 题型 / 难度 / 模块 / 知识点。
+    // 四个显示字段（2026-12-15 用户定稿）：题号 / 题型 / 难度 / 知识点。
+    // 一级大模块（module_code）不再放在这一行显示，只作为草稿/存库字段保留并由知识点自动带出；
+    // 知识点一格直接展示二级标签 + 末级知识点胶囊。
     // kind 决定点开时造哪种控件（text 文本框 / pick 下拉 / knowledge 胶囊串）。
     var FIELDS = [
       { key: "question_no", label: "题号", kind: "text", max: 20, numbered: true },
       { key: "type", label: "题型", kind: "pick" },
       { key: "difficulty", label: "难度", kind: "pick" },
-      { key: "module_code", label: "模块", kind: "pick" },
       { key: "knowledge", label: "知识点", kind: "knowledge" }
     ];
 
@@ -230,7 +231,8 @@
       onEdited: onEdited,
       toast: toast,
       onPointsChanged: applyAutoModule,
-      onCandidates: rememberModules
+      onCandidates: rememberModules,
+      loadKnowledge: deps.loadKnowledge
     });
 
     // ---------- 单值字段：点胶囊 → 就地变控件 ----------
