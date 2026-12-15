@@ -95,20 +95,27 @@ def _land(name: str, documents: list[dict[str, Any]], doc_pages: list[int],
 
     total = len(documents)
     saved = 0
+    last_result: dict[str, Any] | None = None
     for index, document in enumerate(documents):
         page_no = _page_of(doc_pages, index)
         try:
-            pending_service.save_draft(
+            result = pending_service.save_draft(
                 [{"question": document, "page_no": page_no}],
                 batch_id=batch_id, origin="ingest.word_mineru",
-                page_images=page_images)
+                page_images=page_images, queue_dedupe=False)
         except Exception as error:  # noqa: BLE001 - 单条写不进不拖垮整份
             ledger_failure(ledger, file=name, page_no=page_no, step="落池",
                            reason="第 %d 题写不进待审池" % (index + 1),
                            detail=str(error)[:4000])
             continue
         saved += 1
+        last_result = result if isinstance(result, dict) else None
         progress("Word 直送 MinerU 落池 %d/%d" % (index + 1, total), "info")
+    if saved:
+        # 整份落完后统一入队一次查重（循环内已关闭逐题入队）。
+        card = (last_result or {}).get("batch")
+        auto_evict = not bool(card.get("scan_batch")) if isinstance(card, dict) else True
+        pending_service.queue_dedupe_scan(batch_id, admit=auto_evict)
     return saved
 
 

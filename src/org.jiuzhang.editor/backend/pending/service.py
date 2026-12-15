@@ -167,10 +167,23 @@ def _page_no(item: Any) -> int | None:
     return max(1, value)
 
 
+def queue_dedupe_scan(batch_id: Any, *, admit: bool = True) -> bool:
+    """落池即扫的统一入队口：起后台初查线程；同批并发由引擎内单飞合并。"""
+    target = str(batch_id or "").strip()
+    if not target:
+        return False
+    threading.Thread(target=dedupe.warm_dedupe_scan,
+                     args=(target,),
+                     kwargs={"admit": bool(admit)},
+                     name="jzo-dedupe-warm", daemon=True).start()
+    return True
+
+
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
                source_name: Any = "", origin: Any = "",
                page_images: Any = None, position: Any = "",
-               file_time: Any = None, source_sha256: Any = "") -> dict[str, Any]:
+               file_time: Any = None, source_sha256: Any = "",
+               queue_dedupe: bool = True) -> dict[str, Any]:
     """把一道题或一批题存进中转站（**存为待审**）。
 
     - ``batch_id`` 给了就并进那一批；没给就新开一批（``B-001`` 起）。
@@ -182,6 +195,8 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
       这次暂存不动页面图，数组表示用这一份替换（重导 / 解析完成时给）。
     - ``position="top"`` 把新题排在批次最前（老师刚框选切出来的题要立刻看见）；
       不传就按老规矩续在末尾。就地更新已有条目时位置不动。
+    - ``queue_dedupe=False`` 给批量逐题落池的调用方：循环内不逐条起查重线程，
+      落完后由调用方用 :func:`queue_dedupe_scan` 统一入队一次；默认 True 不变。
     - 返回批次卡片与新题 id，前端据此刷新列表。
 
     一条都不写是失败：宁可报错，也不让老师以为存进去了。
@@ -337,16 +352,14 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
     # 拖拽两段式的**占位轮不挂任务**：那次池里只有「（待识别：…）」占位题，扫了
     # 只会让卡片闪一次 redundant==0 的假象。识别口径只有一条：origin=="ingest"
     # 且本次调用**未传** batch_id（`app/core/ingest/service.py:687` 不带、`:729` 带）。
-    dedupe_queued = not (str(origin or "") == "ingest" and not str(batch_id or "").strip())
+    dedupe_queued = bool(queue_dedupe) and not (
+        str(origin or "") == "ingest" and not str(batch_id or "").strip())
     # 原卷大图批次（auto-split 拍出来的空壳）**只查不抽**：查重命中只把红牌亮在
     # 辅助栏与批次卡片上，一条都不许从待审池搬走——19 个框必须始终对应 19 道待审题。
     # 普通文件导入仍走既有的「命中即抽进重题池」。
     auto_evict = not bool(card.get("scan_batch"))
     if dedupe_queued:
-        threading.Thread(target=dedupe.warm_dedupe_scan,
-                         args=(target_batch,),
-                         kwargs={"admit": auto_evict},
-                         name="jzo-dedupe-warm", daemon=True).start()
+        queue_dedupe_scan(target_batch, admit=auto_evict)
     return {
         "batch_id": target_batch,
         "batch": card,

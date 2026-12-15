@@ -262,6 +262,11 @@ _scan_cache: dict[str, dict[str, Any]] = {}
 # 发起世代号（[DESIGN-2 勘误·二] ②）：只允许世代更大者覆盖缓存，与 status 无关。
 # 只在 ``_scan_lock`` 内读写；落库时也带上，让重启后的新一代不会用旧结论盖新结论。
 _scan_seq = 0
+# 落池即扫的同批合并：正在跑的批次 + 结束后再补扫一次的标记（admit 取或）。
+# 只在 ``_warm_lock`` 内读写；扫描本体用 ``_scan_lock``，两把锁不嵌套。
+_warm_lock = threading.Lock()
+_warm_active: set[str] = set()
+_warm_pending: dict[str, bool] = {}
 # 进程内正在扫的批次（_active_scans / _active_lock）住在 scanstore：running 行只有在
 # 集合里才算「真在扫」，否则是上次被 kill 留下的检查点（重启续扫仍从游标接）。
 # 候选上限：一批最多回投这么多条（按题号 + 档位截断），``truncated`` 如实报截了多少。
@@ -833,8 +838,19 @@ def _scan_state_body(batch_id: str, con: Any = None) -> dict[str, Any]:
         return _scan_view(cached, strip_generation=True)
 
 
+def _warm_scan_once(batch_id: str, *, admit: bool) -> None:
+    """单轮后台初查：线程内自行取活跃 provider 后交给 ``warm_batch_scan``。"""
+    provider_id = ""
+    try:
+        provider_id = str(services.active("bank.provider") or "")
+    except Exception as error:  # 只作降级：取不到题库就把空 id 交给下游的 failed 分支
+        logging.getLogger("uvicorn.error").warning(
+            "待审批次初查取题库失败 batch=%s err=%r", batch_id, error)
+    warm_batch_scan(batch_id, provider_id, admit=admit)
+
+
 def warm_dedupe_scan(batch_id: str, *, admit: bool = True) -> None:
-    """后台初查任务体：线程内自行取活跃 provider（core→core 同层，零出网零写库）。
+    """后台初查任务体（core→core 同层，零出网零写库）。
 
     provider 拿不到不另造第二套状态：带着空 id 交给 ``warm_batch_scan``，主库连不通
     自然落进它那条 ``failed`` 分支与日志——暂存本身早已提交成功，绝不被初查牵连。
@@ -845,14 +861,39 @@ def warm_dedupe_scan(batch_id: str, *, admit: bool = True) -> None:
     ``admit=False``：只落初查结论、不搬行。原卷大图批次（``scan_batch``）走这一条——
     自动切出的空壳题即使命中主库也一条都不许从待审池消失，查重结果只作红色警告
     （2026-11-05 主公令：19 个框必须始终是 19 道待审题）。
+
+    同批 single-flight：已有扫描在跑时，本次只登记「这一轮结束后再扫一次」并立即
+    返回，不并行起第二个扫描；补扫的 ``admit`` 在多次登记间取或，避免漏抽。
     """
-    provider_id = ""
+    key = str(batch_id or "")
+    if not key:
+        return
+    with _warm_lock:
+        if key in _warm_active:
+            _warm_pending[key] = bool(_warm_pending.get(key, False) or admit)
+            return
+        _warm_active.add(key)
     try:
-        provider_id = str(services.active("bank.provider") or "")
-    except Exception as error:  # 只作降级：取不到题库就把空 id 交给下游的 failed 分支
-        logging.getLogger("uvicorn.error").warning(
-            "待审批次初查取题库失败 batch=%s err=%r", batch_id, error)
-    warm_batch_scan(batch_id, provider_id, admit=admit)
+        while True:
+            try:
+                _warm_scan_once(key, admit=admit)
+            except Exception as error:  # noqa: BLE001 - 后台初查不许把合并标记卡死
+                logging.getLogger("uvicorn.error").warning(
+                    "待审批次初查异常 batch=%s err=%r", key, error)
+            with _warm_lock:
+                if key in _warm_pending:
+                    admit = _warm_pending.pop(key)
+                    again = True
+                else:
+                    _warm_active.discard(key)
+                    again = False
+            if not again:
+                return
+    except BaseException:
+        with _warm_lock:
+            _warm_active.discard(key)
+            _warm_pending.pop(key, None)
+        raise
 
 
 def admit_into_pool(batch_id: str, provider_id: str, *,

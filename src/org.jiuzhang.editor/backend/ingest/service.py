@@ -850,10 +850,12 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
             if not guard():  # 落池前再对一次身份证
                 break
             step = _landing_step(total)
+            last_result: dict[str, Any] | None = None
             for index, item in enumerate(items, start=1):
                 try:
-                    service.save_draft([item], batch_id=batch_id, origin="ingest",
-                                       page_images=page_images)
+                    result = service.save_draft(
+                        [item], batch_id=batch_id, origin="ingest",
+                        page_images=page_images, queue_dedupe=False)
                 except Exception as error:  # noqa: BLE001 - 单条写不进不拖垮整份
                     failed += 1
                     surface_failure(service, batch_id, ledger, file=name,
@@ -862,8 +864,15 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                                     fallback="这一条写不进待审池，可对着原卷补录")
                     continue
                 saved += 1
+                last_result = result if isinstance(result, dict) else None
                 if index % step == 0 or index == total:
                     progress(f"落池 {index}/{total}")
+            if saved:
+                # 逐题落池保坏题隔离/进度；查重统一在整份落完后入队一次（同批并发
+                # 再由引擎 single-flight 合并）。
+                card = (last_result or {}).get("batch")
+                auto_evict = not bool(card.get("scan_batch")) if isinstance(card, dict) else True
+                service.queue_dedupe_scan(batch_id, admit=auto_evict)
         if not saved:
             if page_images:
                 drop_assets(page_images)
