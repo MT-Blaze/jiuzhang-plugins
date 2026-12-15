@@ -186,6 +186,27 @@ def queue_exam_check(batch_id: Any) -> bool:
     return True
 
 
+def queue_meta_classify(batch_id: Any) -> bool:
+    """题目落池后的 AI 元数据补全（难度/模块/知识点，daemon 线程）。"""
+    target = str(batch_id or "").strip()
+    if not target:
+        return False
+
+    def _work() -> None:
+        import asyncio
+        import logging
+
+        from .meta import ai_classify
+
+        try:
+            asyncio.run(ai_classify.classify_batch_metadata(target))
+        except Exception:  # noqa: BLE001 - 补全失败只记日志，不拦录题
+            logging.getLogger(__name__).exception("元数据补全线程失败：批次 %s", target)
+
+    threading.Thread(target=_work, name="jzo-meta-classify", daemon=True).start()
+    return True
+
+
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
                source_name: Any = "", origin: Any = "",
                page_images: Any = None, position: Any = "",

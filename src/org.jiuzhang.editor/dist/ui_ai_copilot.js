@@ -394,7 +394,12 @@
           ? Promise.resolve(loader(context.stem)).catch(function () { return []; })
           : Promise.resolve([]);
         return Promise.resolve(points).then(function (rows) {
-          return aiMeta.buildContext(context, state.items[index], modules, rows, metaFor);
+          var picked = rows;
+          if (aiMeta && typeof aiMeta.selectKnowledge === "function") {
+            // 整本字典按题干只挑最多 12 条最相关候选，别把 347 条全塞给模型。
+            picked = aiMeta.selectKnowledge(context.stem, rows, 12);
+          }
+          return aiMeta.buildContext(context, state.items[index], modules, picked, metaFor);
         });
       }
       return contextWithMeta().then(function (full) {

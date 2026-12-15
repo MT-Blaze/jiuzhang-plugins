@@ -26,7 +26,7 @@ from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
 from ...ingest.intake import tables
-from . import fields, figures, type_guard
+from . import catalog as meta_catalog, fields, figures, type_guard
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ IMAGE_SUFFIX_MIME = {
     ".webp": "image/webp",
 }
 
-SYSTEM_PROMPT = (
+_SYSTEM_PROMPT_TEMPLATE = (
     r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
 - "type": "single_choice" | "multiple_choice" | "fill_blank" | "solution" | "proof"
@@ -62,9 +62,11 @@ SYSTEM_PROMPT = (
 - "answer": 原图里印出的答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果）；图里没有答案就留空串
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
-- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（按题目真实难度客观判定：L1 基础识记、L2 常规应用、L3 中等综合、L4 较难综合、L5 压轴/新定义；拿不准给空串）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（必须严格按下面「难度分档标准」判定：看题目考查的核心思维步骤、是否跨节/跨知识点、需要串联几个性质、是否需要分类讨论或构造转化；拿不准时选最接近的一档并在理由里说明，只有完全无法判断才留空串）
+- "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
 - "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
+__DIFFICULTY_RULES__
 - "figures": 题干/选项/解析里的图片清单，没有图就给空数组。每一项：
   {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
@@ -95,13 +97,15 @@ SYSTEM_PROMPT = (
 """
 )
 
-SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责判定题型、补答案与解析；不改题干、不改选项。
+_SOLVE_SYSTEM_PROMPT_TEMPLATE = r"""你是数学解题助手。老师已经录好一道题，你只负责判定题型、补答案与解析；不改题干、不改选项。
 先判题型、再按题型解题并复核答案；只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
 - "type": "single_choice" | "multiple_choice" | "fill_blank" | "solution" | "proof"（先从题干文字、设问方式与选项结构独立判定，禁止用答案字母个数反推）
-- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（按题目真实难度客观判定：L1 基础识记、L2 常规应用、L3 中等综合、L4 较难综合、L5 压轴/新定义；拿不准给空串）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（必须严格按下面「难度分档标准」判定：看题目考查的核心思维步骤、是否跨节/跨知识点、需要串联几个性质、是否需要分类讨论或构造转化；拿不准时选最接近的一档并在理由里说明，只有完全无法判断才留空串）
+- "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
 - "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
+__DIFFICULTY_RULES__
 - "option_checks": 选择题必须输出数组并逐个覆盖每个选项：{"key":"A","verdict":"true"|"false","reason":"具体依据"}；
   非选择题给空数组。verdict=true 要写出成立的计算/推导/性质依据；verdict=false 要写出不成立的具体反例或验证；
   reason 禁止写「答案就是 A」「故选 A」「与答案一致」「该项正确」这类空话或循环论证，必须写清可核验的具体理由；
@@ -141,6 +145,22 @@ SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题
 """
 
 
+SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
+    "__DIFFICULTY_RULES__", meta_catalog.difficulty_block({}))
+SOLVE_SYSTEM_PROMPT = _SOLVE_SYSTEM_PROMPT_TEMPLATE.replace(
+    "__DIFFICULTY_RULES__", meta_catalog.difficulty_block({}))
+
+
+def _system_prompt(catalog_data: dict[str, Any] | None = None) -> str:
+    return _SYSTEM_PROMPT_TEMPLATE.replace(
+        "__DIFFICULTY_RULES__", meta_catalog.difficulty_block(catalog_data))
+
+
+def _solve_system_prompt(catalog_data: dict[str, Any] | None = None) -> str:
+    return _SOLVE_SYSTEM_PROMPT_TEMPLATE.replace(
+        "__DIFFICULTY_RULES__", meta_catalog.difficulty_block(catalog_data))
+
+
 def _module_brief(value: Any) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -170,8 +190,26 @@ def _knowledge_brief(value: Any) -> list[dict[str, str]]:
         if not point_id or not (code or name) or point_id.casefold() in seen:
             continue
         seen.add(point_id.casefold())
-        rows.append({"id": point_id, "code": code, "name": name})
+        modules = item.get("module_codes")
+        module_codes = [str(each) for each in (modules if isinstance(modules, list) else [])
+                        if str(each or "").strip()]
+        row = {"id": point_id, "code": code, "name": name}
+        if module_codes:
+            row["module_codes"] = module_codes
+        rows.append(row)
     return rows
+
+
+def _model_knowledge_candidates(rows: Any) -> list[dict[str, str]]:
+    """发给模型的候选只留 id/code/name（module_codes 只在后端归一用）。"""
+    out: list[dict[str, str]] = []
+    for item in rows if isinstance(rows, list) else []:
+        if not isinstance(item, dict):
+            continue
+        out.append({"id": str(item.get("id") or ""),
+                    "code": str(item.get("code") or ""),
+                    "name": str(item.get("name") or "")})
+    return out
 
 
 def _candidates_of(context: dict[str, Any] | None) -> dict[str, Any]:
@@ -500,7 +538,9 @@ async def solve(context: dict[str, Any] | None = None,
     白名单与选择题逐项复核门禁（单选恰 1 项、多选至少 2 项且答案字母与
     verdict=true 集合完全一致），不通过先纠错重试一次，仍不通过就交人工复核。
     """
-    question = _context_question(context or {})
+    catalog_data = meta_catalog.catalog()
+    context = meta_catalog.enrich_context(context or {}, catalog_data)
+    question = _context_question(context)
     if not question["stem"]:
         return {"ok": False, "detail": "这道题还没有题干：先识别本题或手输题干，再点解析。"}
     binding = ai_center.resolve_task("solve")
@@ -523,7 +563,8 @@ async def solve(context: dict[str, Any] | None = None,
     if candidate_ctx.get("modules"):
         payload["module_candidates"] = candidate_ctx["modules"]
     if candidate_ctx.get("knowledge_points"):
-        payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
+        payload["knowledge_candidates"] = _model_knowledge_candidates(
+            candidate_ctx["knowledge_points"])
     client = OpenAICompatibleProvider(
         api_key=binding.api_key,
         base_url=binding.base_url,
@@ -562,7 +603,7 @@ async def solve(context: dict[str, Any] | None = None,
         attempts += 1
         try:
             result = await client.chat_completion(
-                system_prompt=SOLVE_SYSTEM_PROMPT,
+                system_prompt=_solve_system_prompt(catalog_data),
                 user_message=user_message + retry_suffix,
                 temperature=0.1,
                 max_tokens=SOLVE_MAX_TOKENS,
@@ -749,7 +790,9 @@ async def recognize(
     if not source_images:
         return {"ok": False, "detail": "这道题没有题图可识别：先框选切题或挂上原卷页图。"}
 
-    raw_context = context if isinstance(context, dict) else {}
+    catalog_data = meta_catalog.catalog()
+    raw_context = meta_catalog.enrich_context(
+        context if isinstance(context, dict) else {}, catalog_data)
     candidate_ctx = _candidates_of(raw_context)
     # 旧题型/旧答案/旧难度不进模型上下文，避免先入为主；只给题干、选项、题号与候选字典。
     payload: dict[str, Any] = {}
@@ -759,13 +802,15 @@ async def recognize(
     if candidate_ctx.get("modules"):
         payload["module_candidates"] = candidate_ctx["modules"]
     if candidate_ctx.get("knowledge_points"):
-        payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
+        payload["knowledge_candidates"] = _model_knowledge_candidates(
+            candidate_ctx["knowledge_points"])
     if len(wire.dumps(payload, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
         payload = {"stem": str(raw_context.get("stem") or "")[:6000]}
         if candidate_ctx.get("modules"):
             payload["module_candidates"] = candidate_ctx["modules"]
         if candidate_ctx.get("knowledge_points"):
-            payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
+            payload["knowledge_candidates"] = _model_knowledge_candidates(
+                candidate_ctx["knowledge_points"])
     normalize_context = _candidate_context(raw_context)
     reasoning_difficulty = fields.valid_difficulty(raw_context.get("difficulty")) or "L1"
     base_message = (
@@ -788,7 +833,7 @@ async def recognize(
     for attempt in range(2):
         try:
             result = await client.chat_completion(
-                system_prompt=SYSTEM_PROMPT,
+                system_prompt=_system_prompt(catalog_data),
                 user_message=base_message + corrective,
                 temperature=0.1,
                 max_tokens=4000,

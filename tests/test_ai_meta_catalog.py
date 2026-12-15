@@ -1,0 +1,97 @@
+"""AI 元数据候选目录与难度口径注入回归（2026-12-15）。
+
+- 上下文缺模块/知识点时由 catalog.enrich_context 补齐，且只挑相关 top-N；
+- 前端剥掉 module_codes 的候选，后端补回后能按知识点→模块桥表带出模块；
+- 难度提示词注入字典的 description + ai_prompt，不再只有四字粗标签。
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+EDITOR_BACKEND = REPO_ROOT / "src" / "org.jiuzhang.editor" / "backend"
+OPERATOR_ROOT = REPO_ROOT.parent / "jiuzhang-operator"
+for _path in (OPERATOR_ROOT,):
+    if str(_path) not in sys.path:
+        sys.path.append(str(_path))
+if "jzo_editor_backend" not in sys.modules:
+    _pkg = types.ModuleType("jzo_editor_backend")
+    _pkg.__path__ = [str(EDITOR_BACKEND)]
+    sys.modules["jzo_editor_backend"] = _pkg
+
+_TMP_DATA = tempfile.TemporaryDirectory(prefix="jzo-ai-catalog-")
+os.environ["JZO_DATA_DIR"] = _TMP_DATA.name
+
+from jzo_editor_backend.ai.recognition import catalog, fields, recognize  # noqa: E402
+from jzo_editor_backend.pending.meta import ai_classify  # noqa: E402
+
+FAKE_CATALOG = {
+    "modules": [
+        {"code": "function_derivative", "name": "函数与导数"},
+        {"code": "set_logic", "name": "集合与常用逻辑用语"},
+    ],
+    "knowledge_points": [
+        {"id": "kp_1", "code": "kp_1", "name": "函数单调性",
+         "module_codes": ["function_derivative"]},
+        {"id": "kp_2", "code": "kp_2", "name": "集合的含义与表示",
+         "module_codes": ["set_logic"]},
+    ],
+    "difficulties": [
+        {"code": "L4", "name": "综合迁移", "description": "跨节或跨知识点",
+         "ai_prompt": "判定标准：需串联两个模型。"},
+    ],
+}
+
+
+class MetaCatalogTest(unittest.TestCase):
+    def test_enrich_fills_missing_candidates(self) -> None:
+        ctx = catalog.enrich_context({"stem": "求函数的单调性"}, FAKE_CATALOG)
+        self.assertEqual([row["code"] for row in ctx["modules"]],
+                         ["function_derivative", "set_logic"])
+        self.assertTrue(ctx["knowledge_points"])
+        self.assertIn("kp_1", [row["id"] for row in ctx["knowledge_points"]])
+
+    def test_reattaches_module_codes_and_derives_module(self) -> None:
+        ctx = catalog.enrich_context({
+            "stem": "求函数的单调性",
+            "modules": FAKE_CATALOG["modules"],
+            "knowledge_points": [{"id": "kp_1", "code": "kp_1", "name": "函数单调性"}],
+        }, FAKE_CATALOG)
+        self.assertEqual(ctx["knowledge_points"][0]["module_codes"], ["function_derivative"])
+        normalized = fields.normalize_ai_fields(
+            {"difficulty": "L4", "knowledge_points": ["函数单调性"]},
+            {"modules": FAKE_CATALOG["modules"], "knowledge_points": ctx["knowledge_points"]})
+        self.assertEqual(normalized["module_code"], "function_derivative")
+        self.assertEqual(normalized["knowledge_point_ids"], ["kp_1"])
+
+    def test_difficulty_rubric_is_injected_into_prompts(self) -> None:
+        prompt = recognize._solve_system_prompt(FAKE_CATALOG)
+        self.assertIn("判定标准：需串联两个模型。", prompt)
+        self.assertIn("difficulty_reason", prompt)
+        fallback = recognize._system_prompt({})
+        self.assertIn("L4 综合迁移", fallback)
+        self.assertIn("cross_section=true", fallback)
+
+    def test_classify_apply_fields_keeps_unknown_and_fills(self) -> None:
+        doc = {"stem": "求函数的单调性", "difficulty": "L3",
+               "type": "single_choice", "options": []}
+        warnings: list[str] = []
+        changed = ai_classify._apply_fields(
+            doc, {"difficulty": "L4", "knowledge_points": ["kp_1"]},
+            {"modules": FAKE_CATALOG["modules"],
+             "knowledge_points": FAKE_CATALOG["knowledge_points"]}, warnings)
+        self.assertTrue(changed)
+        self.assertEqual(doc["difficulty"], "L4")
+        self.assertEqual(doc["extensions"]["org.jiuzhang.editor"]["module_code"],
+                         "function_derivative")
+        self.assertEqual(doc["taxonomy"]["knowledge_point_ids"], ["kp_1"])
+        self.assertEqual(doc["taxonomy"]["knowledge_names"], {"kp_1": "函数单调性"})
+
+
+if __name__ == "__main__":
+    unittest.main()

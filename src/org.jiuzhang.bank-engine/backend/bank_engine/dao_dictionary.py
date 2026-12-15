@@ -68,10 +68,11 @@ def load_dictionaries(conn: sqlite3.Connection) -> Dictionaries:
             int(row["sort_order"]),
             int(row["level"]),
             None if row["description"] is None else str(row["description"]),
+            None if row["ai_prompt"] is None else str(row["ai_prompt"]),
         )
         for row in conn.execute(
-            "SELECT id, name, code, sort_order, level, description FROM dict_difficulties "
-            "ORDER BY sort_order, id"
+            "SELECT id, name, code, sort_order, level, description, ai_prompt "
+            "FROM dict_difficulties ORDER BY sort_order, id"
         )
     )
     qualities = tuple(

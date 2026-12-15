@@ -896,6 +896,7 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         finish_route(route)
         commit(attach_surface(route, ledger))
     if guard():
+        service.queue_meta_classify(batch_id)
         service.queue_exam_check(batch_id)
     ai_usage.clear_sink()
     ai_usage.clear_tally()

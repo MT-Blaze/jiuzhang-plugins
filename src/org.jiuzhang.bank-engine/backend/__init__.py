@@ -141,6 +141,54 @@ class BankEngineService:
             for item in engine_service.school_dict()
         ]
 
+    def ai_meta_catalog(self) -> Any:
+        """AI 识别/解析用的元数据候选目录：模块、知识点(带所属模块)、难度判定口径。
+
+        录题后端批量识别与元数据补全任务经 bank.provider 读它；走 dict_cache 60 秒缓存，
+        与面板字典共用同一把失效钩子（字典控制台改名/改分档后立即生效）。
+        """
+        return dict_cache.cached(self._ai_meta_payload, key="ai_meta")
+
+    def _ai_meta_payload(self) -> dict[str, Any]:
+        empty: dict[str, Any] = {
+            "modules": [], "knowledge_points": [], "difficulties": [],
+        }
+        try:
+            found = engine_service.dictionaries()
+            modules = engine_service.modules()
+            points: list[dict[str, Any]] = []
+            offset = 0
+            while True:
+                items, module_map, total = engine_service.knowledge_points_with_modules(
+                    subject_id=None, keyword=None, limit=200, offset=offset
+                )
+                for item in items:
+                    mods = module_map.get(item.id, ())
+                    points.append({
+                        "id": item.code,
+                        "code": item.code,
+                        "name": item.name,
+                        "module_codes": [str(m.code) for m in mods],
+                    })
+                offset += len(items)
+                if not items or offset >= total:
+                    break
+        except Exception:  # noqa: BLE001 - 引擎没起来时回空目录，不拦调用方
+            return empty
+        return {
+            "modules": [{"code": str(m.code), "name": str(m.name)} for m in modules],
+            "knowledge_points": points,
+            "difficulties": [
+                {
+                    "code": str(d.code),
+                    "name": str(d.name),
+                    "description": str(d.description or ""),
+                    "ai_prompt": str(d.ai_prompt or ""),
+                }
+                for d in found.difficulties
+            ],
+        }
+
     def metadata(self) -> Any:
         return compat_api.metadata()
 
