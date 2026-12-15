@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..pending import service
 from ..pending.dedupe import engine as dedupe
+from ..pending.dedupe import exam_dup
 from ..pending.pool import service as pool
 from ..ingest import adaptive as ingest_adaptive
 from jzo_plugin_sdk import capabilities as services
@@ -348,6 +349,21 @@ def pending_purge_duplicates(batch_id: str,
 
 
 # ---------------------------------------------------------------- 重题池（军令 #32 · 第四步）
+
+
+@router.post(
+    "/api/pending/batches/{batch_id}/exam-force",
+    summary="试卷级查重：确认仍要录入被判为同一套试卷的批次",
+    dependencies=[Depends(require_write_token)],
+)
+def pending_exam_force(batch_id: str) -> dict[str, Any]:
+    """老师明确点【仍要录入】：解除这一批的整卷查重拦截，随后可正常存入主库。"""
+    try:
+        return exam_dup.force_batch(batch_id)
+    except service.PendingNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PendingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get(

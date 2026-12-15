@@ -45,6 +45,7 @@ from jzo_plugin_sdk import wire
 from ..ingest import answer_extract
 from ..ingest.intake import math_wrap, notation
 from .dedupe import engine as dedupe
+from .dedupe import exam_dup
 from ..questions import store as questions
 from jzo_plugin_sdk import backends as backend_client
 from jzo_plugin_sdk.errors import BankError
@@ -172,6 +173,17 @@ def _page_no(item: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return max(1, value)
+
+
+def queue_exam_check(batch_id: Any) -> bool:
+    """题目落池后的试卷级内容查重回填（daemon 线程，结论写进批次 route_json）。"""
+    target = str(batch_id or "").strip()
+    if not target:
+        return False
+    threading.Thread(target=exam_dup.check_batch_exam_duplicate,
+                     args=(target,),
+                     name="jzo-exam-check", daemon=True).start()
+    return True
 
 
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
@@ -683,6 +695,7 @@ def approve(pending_id: str, provider_id: str, *, force: bool = False,
     merge = choice == ACTION_MERGE_SOLUTION
 
     item = get_pending(pending_id)
+    exam_dup.guard_approve(item)
     if engine:
         from .batch.engine import approve_engine
 

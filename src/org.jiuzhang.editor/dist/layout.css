@@ -902,6 +902,7 @@ body {
    （「疑重 3」「初查未完成」「补全中…」「⚠ 1 份未自动切出」）。
    完整说明在 title 与 aria-label 里，悬停与读屏都读得到——状态不只看颜色。 */
 .ed-batch-row > .ed-batch-dedupe,
+.ed-batch-row > .ed-batch-examdup,
 .ed-batch-row > .ed-batch-fill,
 .ed-batch-row > .ed-batch-failbadge,
 .ed-batch-row > .ed-batch-queue {
@@ -918,6 +919,42 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* 试卷级内容查重：同卷不同格式被认出 → 短徽标 + 【仍要录入】显式放行钮。 */
+.ed-batch-row > .ed-batch-examdup {
+  border-color: rgba(155, 59, 45, 0.55);
+  background: #fdecec;
+  color: #9b3b2d;
+  font-weight: 600;
+}
+
+.ed-batch-row > .ed-batch-examdup.is-forced {
+  border-color: rgba(47, 111, 78, 0.45);
+  background: rgba(47, 111, 78, 0.10);
+  color: #2f6f4e;
+}
+
+.ed-batch-row .ed-batch-force {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(155, 59, 45, 0.45);
+  border-radius: 6px;
+  background: transparent;
+  color: #9b3b2d;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ed-batch-row .ed-batch-force:hover:not(:disabled) { background: #fdecec; }
+.ed-batch-row .ed-batch-force:focus-visible { outline: 2px solid #1a73e8; outline-offset: 2px; }
+.ed-batch-row .ed-batch-force:disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* 失败清单展开时另起一行（100% 宽）：卡片只在老师点开诊断时才变高。 */
 .ed-batch-row > .ed-fail-list {

@@ -65,6 +65,10 @@
       batchesEmptyEl: batchesEmptyEl,
       el: el,
       hostCall: hostCall,
+      dock: dock,
+      dockWarn: dockWarn,
+      errorDetail: errorDetail,
+      refreshBatches: function () { return refreshBatches(); },
       // 账目换算与它的文案只此一份：二屏抬头的 renderBatchBar 也念这本账。
       ledgerFor: batchLedger,
       ledgerText: ledgerText,

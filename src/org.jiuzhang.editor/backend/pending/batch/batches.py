@@ -164,6 +164,9 @@ def batch_card(row: sqlite3.Row, live: int,
         "queued": _queued_hint(route, row["source_name"], live,
                                int(row["total"] or 0), row["created_at"]),
         "page_count": len(_page_images(row)),
+        # 试卷级内容查重结论（route_json.exam_duplicate）：同卷不同格式也认得出。
+        "exam_duplicate": (route.get("exam_duplicate")
+                           if isinstance(route.get("exam_duplicate"), dict) else None),
     }
 
 

@@ -50,6 +50,10 @@
     var batchesEmptyEl = deps.batchesEmptyEl;
     var el = deps.el;
     var hostCall = deps.hostCall;
+    var dock = deps.dock || function () {};
+    var dockWarn = deps.dockWarn || function () {};
+    var errorDetail = deps.errorDetail || function () { return null; };
+    var refreshBatches = deps.refreshBatches || function () {};
     // 账目换算与其文案由 ui_batches.js 一份持有（二屏抬头 renderBatchBar 也念这本账）。
     var ledgerFor = deps.ledgerFor;
     var ledgerText = deps.ledgerText;
@@ -132,6 +136,48 @@
       || (Array.isArray(meta.school_ids) && meta.school_ids.length));
     var hasLevel = Boolean(meta.exam_level_id || meta.exam_level);
     return !(hasRegion && hasSchool && hasLevel);
+  }
+
+  /**
+   * 试卷级内容查重（2026-12-15）：同一套试卷换了文件格式（扫描版 vs 文本层 PDF）时，
+   * 落池后的内容指纹比对会把整批标成「已录过」。默认拦下不再重复录入，批次卡片挂
+   * 徽标写明原批次/主库命中；确需重录点【仍要录入】显式解除拦截。
+   */
+  function renderBatchExamDup(card, row, actions) {
+    var info = (card && card.exam_duplicate && typeof card.exam_duplicate === "object")
+      ? card.exam_duplicate : null;
+    if (!info || info.duplicate !== true) return;
+    var forced = info.forced === true;
+    var matched = Number(info.matched) || 0;
+    var total = Number(info.total) || 0;
+    var prior = String(info.prior_batch_id || "");
+    var where = prior ? ("原批次 " + prior) : "主库";
+    var detail = "试卷查重：疑似同一套试卷（" + where + "，命中 " + matched + "/" + total
+      + " 道）" + (forced ? "，已确认仍要录入" : "，默认不再重复录入；确需录入请点【仍要录入】");
+    var badge = el("span", "ed-batch-examdup" + (forced ? " is-forced" : ""),
+      forced ? "已确认录入" : "已录过");
+    badge.title = detail;
+    badge.setAttribute("aria-label", detail);
+    row.appendChild(badge);
+    if (forced) return;
+    var force = el("button", "ed-batch-force", "仍要录入");
+    force.type = "button";
+    force.title = detail;
+    force.setAttribute("aria-label", "仍要录入批次 " + card.batch_id + "：" + detail);
+    force.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      force.disabled = true;
+      hostCall("pending.exam_force", { batch_id: card.batch_id }).then(function () {
+        dock("已确认仍要录入批次 " + card.batch_id + "，可继续存入主库。");
+        refreshBatches();
+      }, function (error) {
+        force.disabled = false;
+        dockWarn("解除试卷查重拦截失败：" + ((error && error.message) || "未知原因"),
+          errorDetail(error));
+      });
+    });
+    actions.appendChild(force);
   }
 
   function renderBatchAutofill(card, row) {
@@ -400,6 +446,8 @@
       renderBatchQueue(card, row);
       // 预填降级：还在后台补学校 / 地区 / 考试层级的那一批，挂一个小徽标。
       renderBatchAutofill(card, row);
+      // 试卷级查重：同一套试卷换了文件格式也认得出，默认拦下、可显式仍要录入。
+      renderBatchExamDup(card, row, actions);
       row.appendChild(actions);
       iconizeBatchButton(row.querySelector(".btn-delete-batch"), "trash");
       iconizeBatchButton(row.querySelector(".btn-return-batch"), "return");
@@ -434,7 +482,8 @@
         if (done) return;
         var hit = event.target && event.target.closest
           ? event.target.closest(".ed-batch-open, .btn-delete-batch,"
-            + " .btn-return-batch, .ed-batch-failbadge") : null;
+            + " .btn-return-batch, .ed-batch-failbadge, .ed-batch-examdup,"
+            + " .ed-batch-force") : null;
         if (hit) return;
         openBatch(card.batch_id);
       });
