@@ -10,3 +10,11 @@ models/
 engine-dao-*/
 engine-entry-*/
 tmp*/
+
+# 引擎临时/半成品数据库（防止误落仓库根）
+*.db.part
+*.db.part-*
+*.db-wal
+*.db-shm
+/*.db
+/*.db-*
