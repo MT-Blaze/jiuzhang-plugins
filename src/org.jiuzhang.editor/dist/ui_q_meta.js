@@ -306,10 +306,8 @@
       return input;
     }
 
-    function buildSelect(cell, field, meta) {
-      var select = document.createElement("select");
-      select.className = "ed-q-meta-editor ed-q-meta-select";
-      select.setAttribute("aria-label", field.label);
+    /** 下拉候选：题型 / 难度 / 模块（模块字段已不显示，保留兼容分支）。 */
+    function pickOptions(field) {
       var options;
       if (field.key === "type") {
         options = TYPE_VALUES.map(function (code) { return { value: code, label: TYPE_LABELS[code] || code }; });
@@ -318,19 +316,34 @@
       } else {
         options = moduleRows().map(function (row) { return { value: row.code, label: row.name }; });
       }
-      var blank = document.createElement("option");
-      blank.value = "";
-      blank.textContent = "—";
-      select.appendChild(blank);
-      options.forEach(function (option) {
-        var node = document.createElement("option");
-        node.value = option.value;
-        node.textContent = option.label;
-        select.appendChild(node);
+      return [{ value: "", label: "—" }].concat(options);
+    }
+
+    /** 点一下胶囊直接弹出列表：不用原生 select（它需要点第二下才会展开）。 */
+    function buildMenu(cell, field, meta, onPick) {
+      var menu = document.createElement("div");
+      menu.className = "ed-q-meta-editor ed-q-meta-menu";
+      menu.setAttribute("role", "listbox");
+      menu.setAttribute("aria-label", field.label);
+      var current = text(meta[field.key]);
+      pickOptions(field).forEach(function (option) {
+        var item = document.createElement("button");
+        item.type = "button";
+        item.className = "ed-q-meta-option";
+        item.setAttribute("role", "option");
+        item.setAttribute("data-value", option.value);
+        var selected = option.value === current;
+        item.setAttribute("aria-selected", selected ? "true" : "false");
+        if (selected) item.setAttribute("data-selected", "true");
+        item.textContent = option.label;
+        item.addEventListener("click", function (event) {
+          event.stopPropagation();
+          onPick(option.value);
+        });
+        menu.appendChild(item);
       });
-      select.value = text(meta[field.key]);
-      cell.appendChild(select);
-      return select;
+      cell.appendChild(menu);
+      return menu;
     }
 
     function beginEdit(cell, field, index, item) {
@@ -342,19 +355,38 @@
         repaint(cell, field, metaFor ? metaFor(item, {}) : meta, item);
       };
       if (field.kind === "pick") {
-        var select = buildSelect(cell, field, meta);
-        select.addEventListener("change", function () {
-          var ok = commit(cell, field, index, item, select.value);
+        var closed = false;
+        var cleanup = function () {
+          document.removeEventListener("mousedown", onDocDown, true);
+          document.removeEventListener("keydown", onKey, true);
+        };
+        var finish = function () {
+          if (closed) return;
+          closed = true;
+          cleanup();
+          close();
+        };
+        var onDocDown = function (event) {
+          if (!cell.contains(event.target)) finish();
+        };
+        var onKey = function (event) {
+          if (String(event.key || "") === "Escape") { event.preventDefault(); finish(); }
+        };
+        var menu = buildMenu(cell, field, meta, function (value) {
+          if (closed) return;
+          closed = true;
+          cleanup();
+          var ok = commit(cell, field, index, item, value);
           endCell(cell, button);
-          if (!ok) repaint(cell, field, metaFor(item, {}), item);
+          if (!ok) repaint(cell, field, metaFor ? metaFor(item, {}) : meta, item);
         });
-        select.addEventListener("blur", function () {
-          window.setTimeout(function () { endCell(cell, button); }, 120);
-        });
-        select.addEventListener("keydown", function (event) {
-          if (String(event.key || "") === "Escape") { event.preventDefault(); close(); }
-        });
-        select.focus();
+        window.setTimeout(function () {
+          if (closed) return;
+          document.addEventListener("mousedown", onDocDown, true);
+          document.addEventListener("keydown", onKey, true);
+        }, 0);
+        var selected = menu.querySelector('[data-selected="true"]') || menu.querySelector(".ed-q-meta-option");
+        if (selected) { try { selected.focus(); } catch (error) { /* 抢不到焦点就算了 */ } }
         return;
       }
       var input = buildInput(cell, field, meta);
