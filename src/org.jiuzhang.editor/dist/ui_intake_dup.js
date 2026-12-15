@@ -1,8 +1,9 @@
 /**
- * ui_intake_dup.js —— 文件级查重（v14）在收集筐里的那一块。
+ * ui_intake_dup.js —— 试卷级文件查重（v14）在收集筐里的那一块。
  *
- * 同一份文件（sha256 相同）已经导入过、且原来那一批还有未审题时，底座返回
- * skipped；这一行**不消失**，改成「已导入过（批次 B-0xx）」+【仍要导入】。
+ * 同一份文件字节（sha256 相同，文件名怎么改都不影响）已经导入过时，底座返回
+ * skipped（原批次还有未审题报「已导入过」，原批次已录完报「已录过」）；
+ * 这一行**不消失**，改成对应标记 +【仍要导入】。
  * 从 ui_intake.js 拆出来，守住 1000 行强制拆分线（PLUGIN_SPEC §2.8.1）；
  * 判据全在底座，插件只画与转交。
  */
@@ -36,12 +37,15 @@
       var byName = {};
       skipped.forEach(function (item) {
         var name = String((item && item.name) || "");
-        if (name) byName[name] = String((item && item.batch_id) || "");
+        if (name) byName[name] = item || {};
       });
       var kept = [];
       state.basket.forEach(function (entry) {
         if (!Object.prototype.hasOwnProperty.call(byName, entry.name)) return;
-        entry.duplicateBatch = byName[entry.name];
+        var info = byName[entry.name];
+        entry.duplicateBatch = String((info && info.batch_id) || "");
+        entry.duplicateDone = Boolean(info && info.done);
+        entry.duplicateApproved = Number((info && info.approved_count) || 0);
         kept.push(entry);
       });
       state.basket = kept;
@@ -85,9 +89,14 @@
 
     /** 把「已导入过 + 仍要导入」两件控件挂到收集筐那一行上。 */
     function appendNodes(item, entry) {
-      var dup = el("span", "ed-basket-dup", "已导入过（" + entry.duplicateBatch + "）");
-      dup.title = "同一份文件（sha256 相同）已经导入到批次 " + entry.duplicateBatch
-        + "，那一批还有未审题，本次没有重复建批。点【仍要导入】确认要重录。";
+      var done = Boolean(entry.duplicateDone);
+      var dup = el("span", "ed-basket-dup",
+        (done ? "已录过（" : "已导入过（") + entry.duplicateBatch + "）");
+      dup.title = done
+        ? ("这套试卷已经录过（批次 " + entry.duplicateBatch + "，"
+           + entry.duplicateApproved + " 道已入库），本次没有重复建批。点【仍要导入】确认要重录。")
+        : ("同一份文件（sha256 相同）已经导入到批次 " + entry.duplicateBatch
+           + "，那一批还有未审题，本次没有重复建批。点【仍要导入】确认要重录。");
       item.appendChild(dup);
       var again = el("button", "ed-basket-again", "仍要导入");
       again.type = "button";

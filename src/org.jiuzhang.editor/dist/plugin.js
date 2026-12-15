@@ -94,7 +94,7 @@
     loadMetaDraft: function () { return coreSave.loadMetaDraft.apply(coreSave, arguments); },
     jumpTo: function () { return uiColumns.jumpTo.apply(uiColumns, arguments); },
     metaFor: function () { return coreSave.metaFor.apply(coreSave, arguments); },
-    panelPoolRefresh: function () { return uiPoolPanel.refresh.apply(uiPoolPanel, arguments); },
+    panelPoolRefresh: function () {},
     panelSay: panelSay,
     parseExamSource: parseExamSource,
     parsedOf: function () { return uiColumns.parsedOf.apply(uiColumns, arguments); },
@@ -749,8 +749,6 @@
     wireGhost: wireGhost,
     wireGhostCell: wireGhostCell,
     wireIntake: wireIntake,
-    wirePoolPanel: uiPoolPanel.wire,
-    wireDupJudge: uiDupJudge.wire,
     wireAmber: uiAmber.wireApproveAll,
     coreState: coreState,
   });

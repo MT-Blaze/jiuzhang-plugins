@@ -436,7 +436,6 @@ def _batch_cards(batch_ids: set[str]) -> list[dict[str, Any]]:
     try:
         con.execute("BEGIN")  # 只读事务：本连接一行都不写
         try:
-            pooled = dedupe.pooled_counts(con)
             cards: list[dict[str, Any]] = []
             for text in sorted(batch_ids):
                 row = batches.batch_row(con, text)
@@ -445,8 +444,7 @@ def _batch_cards(batch_ids: set[str]) -> list[dict[str, Any]]:
                 live = int(con.execute(
                     "SELECT COUNT(*) FROM pending_questions WHERE batch_id = ?", (text,)
                 ).fetchone()[0])
-                cards.append(batches.batch_card(row, live,
-                                                        pooled=pooled.get(text, 0), con=con))
+                cards.append(batches.batch_card(row, live))
             return cards
         finally:
             con.rollback()

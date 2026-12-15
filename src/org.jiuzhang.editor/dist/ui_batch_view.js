@@ -55,7 +55,6 @@
     var ledgerText = deps.ledgerText;
     // 动作（点开批次 / 剔除重复）住在 ui_batches.js：视图只转手，不自己实现。
     var openBatch = deps.openBatch;
-    var openPurge = deps.openPurge;
     // 可选的整批删除按钮：交进来就画，没交就当这颗按钮不存在（模块可整块下架）。
     var renderDeleteBatchButton = deps.renderDeleteBatchButton || function () {};
     // 可选的失败徽标+清单（失败显性化卡）：同上，没交就当不存在。
@@ -117,61 +116,6 @@
     var route = (card && card.route && typeof card.route === "object") ? card.route : null;
     if (route && (route.done === true || route.done === false)) return route.done ? "done" : "running";
     return (card && card.queued) ? "waiting" : "";
-  }
-
-  /**
-   * 3.1a 后台初查的显形：只在批次卡片上补一行**文字**，不加按钮、不弹窗、不加占位页。
-   *
-   * 三态文案（军令 #31 台账 ⑧.1/⑧.2）：
-   * - `done` 且扫出冗余 → 红字两栏，条数与【剔除重复】弹窗的默认勾选集同源同尺；
-   * - `pending` → 加载态（`aria-busy`），底座还没扫完；
-   * - `failed` → 主库读不通，如实报「未完成」并提醒存入前仍会强校验。
-   * **任何路径都不许写「没有重复」**：`done` 且冗余为 0 时这一行干脆不出，
-   * 终局裁决永远在老师点【存入主库】那次强校验，卡片不作免检承诺。
-   */
-  function renderBatchDedupe(card, row) {
-    var info = (card && card.dedupe && typeof card.dedupe === "object") ? card.dedupe : {};
-    var status = String(info.status || "pending");
-    var text = "";
-    var loading = false;
-    if (status === "done") {
-      var redundant = Number(info.redundant) || 0;
-      // v14 第三类：别的批次里也有像它的题。只提示、不参与一键剔除，
-      // 所以单独报数，绝不加进 redundant（那是「已初查、可剔除」的账）。
-      var peers = Number(info.pool_redundant) || 0;
-      if (redundant <= 0 && peers <= 0) return;
-      var peerText = peers > 0
-        ? "另有 " + peers + " 道在别的批次里（跨批只提示，不会自动剔除）"
-        : "";
-      text = redundant > 0
-        ? ("后台初查：疑似重复 " + redundant + " 道"
-           + "（批内重复 " + (Number(info.batch_redundant) || 0) + " 题"
-           + " / 主库已有 " + (Number(info.bank_redundant) || 0) + " 题）"
-           + (peerText ? "，" + peerText : "")
-           + "，已初查 " + (Number(info.scanned) || 0) + " 题，仍待你拍板")
-        : ("后台初查：本批没有重复；" + peerText
-           + "，已初查 " + (Number(info.scanned) || 0) + " 题");
-    } else if (status === "failed") {
-      text = "初查未完成（主库读不通），存入前仍会强校验";
-    } else {
-      text = "初查结果未出，存入前仍会强校验";
-      loading = true;
-    }
-    // 卡片只有一行：徽标压成「疑重 3」/「初查未完成」，完整那句搬进 title 与读屏标签。
-    var shortText = status === "done"
-      ? ("疑重 " + (Number(info.redundant) || 0)
-         + ((Number(info.pool_redundant) || 0) > 0
-            ? " · 别批 " + (Number(info.pool_redundant) || 0) : ""))
-      : (status === "failed" ? "初查未完成" : "初查中…");
-    var note = el("span", "ed-batch-dedupe", shortText);
-    note.setAttribute("data-dedupe-status", status);
-    if (status === "done" && (Number(info.pool_redundant) || 0) > 0) {
-      note.setAttribute("data-dedupe-peer", "1");
-    }
-    note.title = text;
-    note.setAttribute("aria-label", text);
-    if (loading) note.setAttribute("aria-busy", "true");
-    row.appendChild(note);
   }
 
   /**
@@ -447,17 +391,6 @@
       // 有的批次没有【剔除重复】（待审已归零）或没有【重新识别】（没有原卷副本），
       // 位子照样留着——否则日期列会跟着按钮多少左右乱跳，日期就对不成一条竖线。
       var actions = el("span", "ed-batch-actions");
-      if (!done && pending >= 1) {
-        renderBatchDedupe(card, row);
-        var purge = el("button", "ed-batch-purge");
-        purge.type = "button";
-        purge.title = "剔除重复：批内重复默认勾选，主库重复另列";
-        purge.setAttribute("aria-label", "批次 " + card.batch_id + " 一键剔除重复题");
-        purge.setAttribute("data-icon", "dedupe");
-        purge.appendChild(batchIcon("dedupe"));
-        purge.addEventListener("click", function () { openPurge(card); });
-        actions.appendChild(purge);
-      }
       // 删除整批 / 重新识别：兄弟模块各自渲染（它们只往传进来的容器里 append），
       // 这里把容器换成动作槽，按钮数随批次变、槽宽不变。
       renderDeleteBatchButton(card, actions);
@@ -500,7 +433,7 @@
       row.addEventListener("click", function (event) {
         if (done) return;
         var hit = event.target && event.target.closest
-          ? event.target.closest(".ed-batch-open, .ed-batch-purge, .btn-delete-batch,"
+          ? event.target.closest(".ed-batch-open, .btn-delete-batch,"
             + " .btn-return-batch, .ed-batch-failbadge") : null;
         if (hit) return;
         openBatch(card.batch_id);

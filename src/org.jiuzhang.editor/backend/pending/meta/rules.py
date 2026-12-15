@@ -21,6 +21,7 @@ import sqlite3
 from typing import Any
 
 from ...questions import store as questions
+from jzo_plugin_sdk.contract import CONTRACT_VERSION
 from jzo_plugin_sdk.naming import semester_applies
 from ..db import (
     GROUP_ITEM_SEP,
@@ -71,7 +72,7 @@ def ensure_contract_defaults(document: dict[str, Any]) -> dict[str, Any]:
     """
     out = copy.deepcopy(document)
     if not str(out.get("schema_version") or "").strip():
-        out["schema_version"] = "3.0"
+        out["schema_version"] = CONTRACT_VERSION
     if not str(out.get("stem_key") or "").strip():
         out["stem_key"] = stem_key_of(out.get("id"))
     if not isinstance(out.get("prompt"), str):

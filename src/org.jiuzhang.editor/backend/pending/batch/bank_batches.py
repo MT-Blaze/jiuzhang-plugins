@@ -167,9 +167,7 @@ def create_batch(*, source_backup: Any = "", source_name: Any = "",
             (target_batch, batch_label(local_now()), now, now, backup_text, name_text,
              sha_text, 1 if scan else 0),
         )
-        card = batch_card(batch_row(con, target_batch), 0,
-                          pooled=dedupe.pooled_counts(con).get(target_batch, 0),
-                          con=con)
+        card = batch_card(batch_row(con, target_batch), 0)
         con.commit()
     except BaseException:
         con.rollback()
@@ -199,8 +197,7 @@ def set_batch_pages(batch_id: Any, page_images: Any) -> dict[str, Any]:
         live = int(con.execute(
             "SELECT COUNT(*) FROM pending_questions WHERE batch_id = ?", (text,)
         ).fetchone()[0])
-        card = batch_card(batch_row(con, text), live,
-                          pooled=dedupe.pooled_counts(con).get(text, 0), con=con)
+        card = batch_card(batch_row(con, text), live)
         con.commit()
     except BaseException:
         con.rollback()
@@ -256,8 +253,7 @@ def set_batch_route(batch_id: Any, payload: Any) -> dict[str, Any]:
         live = int(con.execute(
             "SELECT COUNT(*) FROM pending_questions WHERE batch_id = ?", (text,)
         ).fetchone()[0])
-        card = batch_card(batch_row(con, text), live,
-                          pooled=dedupe.pooled_counts(con).get(text, 0), con=con)
+        card = batch_card(batch_row(con, text), live)
         con.commit()
     except BaseException:
         con.rollback()
@@ -484,9 +480,7 @@ def _settle_batch(batch_id: str) -> dict[str, Any]:
             ).fetchone()[0])
             # 池内条数与初查结论都从这条连接读（给 con 就不碰进程内缓存），
             # 于是卡片不再出现「待审 2 ＋ 池内 2 而总数才 2」那种跨提交混代帧。
-            card = batch_card(row, live,
-                              pooled=dedupe.pooled_counts(con).get(str(batch_id), 0),
-                              con=con)
+            card = batch_card(row, live)
             assets = wire.loads(row["assets_json"] or "[]")
             page_assets = wire.loads(row["page_assets_json"] or "[]")
         finally:

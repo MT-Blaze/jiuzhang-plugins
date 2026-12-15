@@ -171,7 +171,8 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
     kinds: list[str] = []
     saved_ids: list[str] = []
     job_groups: list[dict[str, Any]] = []
-    # 文件级查重（v14）：同 sha 且那一批还有未审题 → 不建新批，交给收集筐标出来。
+    # 文件级查重（v14）：同一份文件字节（sha256 相同，文件名怎么改都不影响）→ 不建新批。
+    # 已录完的历史批次同样算「已录过」，默认不再重复录入；老师确需重录可走【仍要导入】。
     # 例外只有两条：① 每份文件可以带 force_import（前端「仍要导入」按钮走 meta 这条
     # 宿主不改就能透传的路）；② 同一请求里该文件出现第二次——老师一次拖两份就是明说
     # 要重录。第二次仍要先跳过第一份、再放行第二份，所以这里要分「本请求第几次见」。
@@ -190,18 +191,33 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
                     f"{name}：与本次拖入里的 {first_name} 是同一份文件（sha256），"
                     f"按「仍要导入」放行；原批次 {prior['batch_id']} 仍在，请确认确实要重录。")
             else:
+                pending_left = int(prior.get("pending_count") or 0)
+                approved_n = int(prior.get("approved_count") or 0)
                 skipped.append({
                     "name": name,
                     "batch_id": str(prior["batch_id"]),
-                    "pending_count": int(prior.get("pending_count") or 0),
+                    "pending_count": pending_left,
+                    "approved_count": approved_n,
+                    "done": bool(prior.get("done")),
                     "sha256": digest,
                     "reason": "source_duplicate",
                 })
-                warnings.append(
-                    f"{name}：已导入过（批次 {prior['batch_id']}，还有 "
-                    f"{int(prior.get('pending_count') or 0)} 道未审），本次未再建批。"
-                    "要重录请点「仍要导入」。")
+                if pending_left > 0:
+                    warnings.append(
+                        f"{name}：已导入过（批次 {prior['batch_id']}，还有 "
+                        f"{pending_left} 道未审），本次未再建批。要重录请点「仍要导入」。")
+                else:
+                    warnings.append(
+                        f"{name}：这套试卷已经录过（批次 {prior['batch_id']}，"
+                        f"{approved_n} 道已入库），本次未再建批。要重录请点「仍要导入」。")
                 continue
+        if prior is None and not force_one:
+            # 字节不同（如扫描版 vs 文本层导出版、微信重压缩）：sha256 认不出同一套卷，
+            # 只能拿归一后的文件名做一条温和提示，绝不据此拦导入。
+            for hit in service.find_source_name_matches(name)[:1]:
+                warnings.append(
+                    f"{name}：文件名与已导入批次 {hit['batch_id']}（{hit['source_name']}）"
+                    "高度相似，但文件内容指纹不同；若为同一套试卷请勿重复录入。")
         one = _stage_one_batch(name, data, _without_ingest_flags(meta), file_time,
                                source_sha256=digest)
         created_in_request.add(digest)
@@ -867,12 +883,6 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                 last_result = result if isinstance(result, dict) else None
                 if index % step == 0 or index == total:
                     progress(f"落池 {index}/{total}")
-            if saved:
-                # 逐题落池保坏题隔离/进度；查重统一在整份落完后入队一次（同批并发
-                # 再由引擎 single-flight 合并）。
-                card = (last_result or {}).get("batch")
-                auto_evict = not bool(card.get("scan_batch")) if isinstance(card, dict) else True
-                service.queue_dedupe_scan(batch_id, admit=auto_evict)
         if not saved:
             if page_images:
                 drop_assets(page_images)

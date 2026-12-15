@@ -46,6 +46,8 @@ class EntryQuestion:
     ordinal: int = 1
     module_id: int | None = None
     exam_name: str | None = None
+    # 全部来源卷关系（每条 = (NewExam, 卷名)）；没有主次之分，全部写进 stem_exams。
+    exams: tuple[tuple[Any, str | None], ...] = ()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.base, name)
@@ -297,19 +299,17 @@ def _exam_level(
     return _text(raw.get("exam_level") or raw.get("level"), 32) or None
 
 
-def _exam(
+def _exam_from_source(
     conn: sqlite3.Connection,
     document: dict[str, Any],
+    raw: dict[str, Any],
     *,
     subject_id: int,
     grade_id: int | None,
 ) -> tuple[NewExam | None, str | None]:
-    raw = document.get("source")
-    if not isinstance(raw, dict):
-        return None, None
+    """一条来源事实 → 一张卷（NewExam）；缺考试类型时不硬编假类型。"""
     exam_type = normalize_exam_type(raw.get("exam_type"))
     if not exam_type:
-        # 连类型都没填时不硬编一个假类型；写了类型就一定挂上，由 writer 兜底建档。
         return None, None
     year = _int_or_none(raw.get("year"))
     if year is None or not 1900 <= year <= 2100:
@@ -326,15 +326,15 @@ def _exam(
     if semester not in (None, "上学期", "下学期"):
         semester = None
     exam_name = _text(raw.get("paper_title"), 120) or None
+    exam_org = _text(
+        raw.get("exam_org") or raw.get("exam_org_name")
+        or raw.get("body") or raw.get("exam_subject") or raw.get("school"),
+        120,
+    ) or None
     exam = NewExam(
         year=year,
         exam_level=_exam_level(conn, document, raw),
-        exam_org=_text(
-            raw.get("exam_org") or raw.get("exam_org_name")
-            or raw.get("body") or raw.get("exam_subject"),
-            120,
-        )
-        or None,
+        exam_org=exam_org,
         exam_org_type=_text(raw.get("exam_org_type"), 16) or None,
         region_id=_exam_region_id(conn, raw),
         month=month,
@@ -347,6 +347,20 @@ def _exam(
         school_ids=_school_ids(conn, raw),
     )
     return exam, exam_name
+
+
+def _exam(
+    conn: sqlite3.Connection,
+    document: dict[str, Any],
+    *,
+    subject_id: int,
+    grade_id: int | None,
+) -> tuple[NewExam | None, str | None]:
+    raw = document.get("source")
+    if not isinstance(raw, dict):
+        return None, None
+    return _exam_from_source(conn, document, raw,
+                             subject_id=subject_id, grade_id=grade_id)
 
 
 def _extension_meta(document: dict[str, Any]) -> tuple[int | None, str]:
@@ -420,7 +434,8 @@ def _ordinal(document: dict[str, Any]) -> int:
     return 1 if value is None or not 1 <= value <= 99 else value
 
 
-def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False) -> EntryQuestion:
+def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False,
+                     sources: list[dict[str, Any]] | None = None) -> EntryQuestion:
     if not isinstance(document, dict):
         raise EntryRejected("题目必须是对象")
     dictionaries = dao_dictionary.load_dictionaries(conn)
@@ -483,6 +498,19 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         subject_id=subject.id,
         grade_id=None if grade is None else grade.id,
     )
+    exam_links: list[tuple[Any, str | None]] = []
+    if exam is not None:
+        exam_links.append((exam, exam_name))
+    for extra_raw in (sources or []):
+        if not isinstance(extra_raw, dict):
+            continue
+        extra_exam, extra_name = _exam_from_source(
+            conn, {}, extra_raw,
+            subject_id=subject.id,
+            grade_id=None if grade is None else grade.id,
+        )
+        if extra_exam is not None:
+            exam_links.append((extra_exam, extra_name))
     base = NewQuestion(
         stem=_stem_content(document, stem_doc),
         subject_id=subject.id,
@@ -505,6 +533,7 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         ordinal=_ordinal(document),
         module_id=module_id,
         exam_name=exam_name,
+        exams=tuple(exam_links),
     )
 
 

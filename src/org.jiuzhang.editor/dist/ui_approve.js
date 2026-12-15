@@ -134,30 +134,10 @@
     return Boolean(current) && current === String(pendingId || "");
   }
 
-  /** 后台查重：命中就把红字亮起来并把报告留着，没命中就熄掉。 */
-  function precheck(item) {
-    var pendingId = item && item.pendingId ? String(item.pendingId) : "";
-    if (!pendingId) {
-      clearDupWarning();
-      return Promise.resolve(null);
-    }
-    return hostCall("pending.duplicate", { pending_id: pendingId }).then(function (report) {
-      if (!stillCurrent(pendingId)) return null;
-      // 池子里那一份完整文档随报告一起回来（incoming）：入库要拿它当底合并，见 poolDoc。
-      rememberPoolDoc(pendingId, report && report.incoming);
-      if (!report || !report.hit) {
-        clearDupWarning();
-        return null;
-      }
-      showDupWarning(report);
-      // 只点灯不开窗：后台查重一命中，画布那盏红灯就该亮，不用等老师点任何按钮。
-      notifyCanvas("notice", report);
-      return report;
-    }, function () {
-      // 查重失败不该挡住老师继续审题：静默熄红字，把库留给保存那一步兜。
-      if (stillCurrent(pendingId)) clearDupWarning();
-      return null;
-    });
+  /** 录题阶段已停止题级查重：precheck 恒为空，不再请求 pending.duplicate。 */
+  function precheck() {
+    clearDupWarning();
+    return Promise.resolve(null);
   }
 
   /** 给画布那帧递话：开窗 / 只点灯 / 收窗，三个口径都从这里出。 */
@@ -387,27 +367,8 @@
       panelSay("这一题还存不进去：" + engineProblems.slice(0, 3).join("；"), "warn", "invalid");
       return;
     }
-    panelSay("正在查重…", "info", "checking");
-    batchNote("正在查重…", "running");
-    precheck(item).then(function (report) {
-      if (!item.pendingId) return null;
-      if (report) {
-        // 命中：不写库，先把两侧渲染摆出来让老师裁决。
-        panel.saving = false;
-        approveBusy(false);
-        panelSay("主库已存在高度相似题目，请看对比后再决定。", "warn", "duplicate");
-        batchNote("主库已存在高度相似题目，等老师拍板。", "partial");
-        inspectDup();
-        return null;
-      }
-      return approveNow(item, entry);
-    }).catch(function (error) {
-      panel.saving = false;
-      approveBusy(false);
-      panelSay("存入主库失败：" + ((error && error.message) || "未知原因"), "error", "failed");
-      batchNote("存入主库失败。", "failed");
-      dockWarn("存入主库失败：" + ((error && error.message) || "未知原因"), errorDetail(error));
-    });
+    // 录题阶段做题级查重已取消：直接存入主库，不再先查 pending.duplicate。
+    approveNow(item, entry);
   }
 
   /** 静默暂存：把这一题写回中转池。带 pending_id 就是原地更新，池子里不会多出一道重影。

@@ -228,6 +228,17 @@ def _link_stem_exam(
     )
 
 
+def _link_exams(conn: sqlite3.Connection, stem_id: str, question: Any) -> None:
+    """把这道题的全部来源事实写进 stem_exams：每条来源一张卷、一行关系，没有主次。"""
+    links = getattr(question, "exams", None)
+    if links:
+        for exam, name in links:
+            if exam is not None:
+                _link_stem_exam(conn, stem_id, exam, name or exam_name_for(question))
+        return
+    _link_stem_exam(conn, stem_id, question.exam, exam_name_for(question))
+
+
 def create_question(
     conn: sqlite3.Connection,
     question: Any,
@@ -286,9 +297,7 @@ def create_question(
             answer_kind_of(format_code(conn, format_id(question))),
         )
         _insert_maps(conn, question_id, question)
-        _link_stem_exam(
-            conn, stem_id, question.exam, exam_name_for(question),
-        )
+        _link_exams(conn, stem_id, question)
         if manage_transaction:
             conn.commit()
     except Exception:
@@ -310,6 +319,7 @@ def replace_question(
     manage_transaction: bool = True,
     allow_missing_answer: bool = False,
     replace_knowledge_points: bool = True,
+    replace_sources: bool = True,
 ) -> None:
     """整题覆盖：题干层 upsert + 问法层先清后插；知识点关系按调用方显式授权才重建。
 
@@ -381,10 +391,9 @@ def replace_question(
         )
         _insert_maps(conn, question_id, question,
                      include_knowledge=replace_knowledge_points)
-        conn.execute("DELETE FROM stem_exams WHERE stem_id = ?", (stem_id,))
-        _link_stem_exam(
-            conn, stem_id, question.exam, exam_name_for(question),
-        )
+        if replace_sources:
+            conn.execute("DELETE FROM stem_exams WHERE stem_id = ?", (stem_id,))
+            _link_exams(conn, stem_id, question)
         if manage_transaction:
             conn.commit()
     except Exception:

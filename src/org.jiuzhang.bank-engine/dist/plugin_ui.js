@@ -1,12 +1,8 @@
 /**
- * 题库看板 · 画布辅助（DOM 小工具 + 题库速览挂载）。
+ * 题库看板 · 画布辅助（DOM 小工具）。
  *
- * 四张数据卡的数字刷新、错误条、速览面板的依赖注入都收在这里；
+ * 四张数据卡的数字刷新与错误条都收在这里；
  * 组合根（plugin.js）在协议入口前调一次 init，把 root / el / 宿主通道交进来。
- * 速览面板本体在 browse.js，本模块只负责把 deps 摊平后挂上去——
- * browse.js 不在（被整块下架）时给一行「模块未加载」，看板照旧。
- *
- * 整块下架：删本文件、index.html 的引用与 plugin.js 里 window.DbUi 的调用即可。
  */
 (function (global) {
   "use strict";
@@ -56,28 +52,11 @@
     });
   }
 
-  /** 速览面板整块交给 browse.js；它不在就看板照旧。renderTags 由组合根给（列表标签串同源）。 */
-  function buildBrowseNode(renderTags) {
-    if (!global.DbBrowse) {
-      return el("p", "db-empty", "题库速览模块未加载。");
-    }
-    var meta = global.DbMeta;
-    return global.DbBrowse.mount({
-      call: deps.call, el: deps.el, notifyHost: deps.notifyHost, dock: deps.dock,
-      difficultyOptions: meta.difficultyOptions,
-      moduleList: meta.modules,
-      sourceKinds: meta.SOURCE_KINDS,
-      renderTags: renderTags,
-      moduleText: meta.moduleText
-    });
-  }
-
   global.DbUi = {
     init: init,
     num: num,
     showError: showError,
     clearError: clearError,
-    renderStats: renderStats,
-    buildBrowseNode: buildBrowseNode
+    renderStats: renderStats
   };
 })(window);

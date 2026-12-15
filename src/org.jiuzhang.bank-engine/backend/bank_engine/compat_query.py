@@ -63,56 +63,6 @@ def _module_filter(conn: sqlite3.Connection, module: str, module_id: Any) -> int
     return int(row[0]) if row is not None else -1
 
 
-def _exam_ids_of_kind(conn: sqlite3.Connection, kind: str) -> list[int]:
-    """题源五类 → 卷 id 集合：单表查 exams，分类口径与 ``compat_doc._exam_kind`` 一致。
-
-    4B 口径：real_exam=高考等正式考试（排除竞赛/模拟/校考类型）、mock=模拟考、
-    school_exam=期中/期末/月考/周测/开学考、competition=竞赛。
-    """
-    types = compat_doc.source_scope(conn)["exam_types"]
-    clauses: list[str] = []
-    params: list[Any] = []
-    if kind == "competition":
-        clauses.append("exam_type_id = ?")
-        params.append(types.get(compat_doc.COMPETITION_TYPE_CODE, -1))
-    elif kind == "mock":
-        clauses.append("exam_type_id = ?")
-        params.append(types.get(compat_doc.MOCK_TYPE_CODE, -1))
-    elif kind == "school_exam":
-        school_ids = [types[code] for code in compat_doc.SCHOOL_EXAM_TYPE_CODES
-                      if code in types]
-        if not school_ids:
-            return []
-        clauses.append("exam_type_id IN (" + ",".join("?" for _ in school_ids) + ")")
-        params.extend(school_ids)
-    else:
-        # real_exam：除竞赛 / 模拟 / 校考类型之外的卷（含学业水平、强基等正式考试）
-        special = [types[code] for code in (
-            compat_doc.COMPETITION_TYPE_CODE, compat_doc.MOCK_TYPE_CODE,
-            *compat_doc.SCHOOL_EXAM_TYPE_CODES) if code in types]
-        if not special:
-            return [int(row[0]) for row in conn.execute("SELECT id FROM exams")]
-        clauses.append("exam_type_id NOT IN (" + ",".join("?" for _ in special) + ")")
-        params.extend(special)
-    if not clauses:
-        return []
-    rows = conn.execute("SELECT id FROM exams WHERE " + " AND ".join(clauses), params).fetchall()
-    return [int(row[0]) for row in rows]
-
-
-def _source_kind_filter(conn: sqlite3.Connection, kind: str) -> tuple[str, list[Any]]:
-    if kind not in compat_doc.SOURCE_KINDS:
-        raise BankConflict(f"未知题源类型 {kind!r}，只认 {'/'.join(compat_doc.SOURCE_KINDS)}")
-    if kind == "self_made":
-        return "NOT EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id)", []
-    exam_ids = _exam_ids_of_kind(conn, kind)
-    if not exam_ids:
-        return "0", []
-    marks = ",".join("?" for _ in exam_ids)
-    return ("EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
-            " AND se.exam_id IN (" + marks + "))"), exam_ids
-
-
 def _search_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[Any]]:
     """关键词检索：题干 / 题号 / 旧扩展快照 / v18 卷名与学校名，命中任一路即算。"""
     like = _like(term)
@@ -157,7 +107,6 @@ def _build_where(
     question_type: str,
     module: str,
     module_id: Any,
-    source_kind: str,
     chapter: str,
     textbook: str,
     topic: str,
@@ -180,11 +129,6 @@ def _build_where(
     if module_value is not None:
         where.append("s.module_id = ?")
         params.append(module_value)
-    kind = str(source_kind or "").strip()
-    if kind:
-        clause, kind_params = _source_kind_filter(conn, kind[:32])
-        where.append(clause)
-        params.extend(kind_params)
     if grade and grade != "全部":
         where.append(
             "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
@@ -226,7 +170,6 @@ def list_questions(
     question_type: str = "",
     module: str = "",
     module_id: Any = None,
-    source_kind: str = "",
     chapter: str = "",
     textbook: str = "",
     topic: str = "",
@@ -242,7 +185,7 @@ def list_questions(
             return [], 0
         where, params = _build_where(
             conn, grade=grade, difficulty=difficulty, question_type=question_type,
-            module=module, module_id=module_id, source_kind=source_kind,
+            module=module, module_id=module_id,
             chapter=chapter, textbook=textbook, topic=topic, search=search, flag=flag,
         )
         clause = " WHERE " + " AND ".join(where)

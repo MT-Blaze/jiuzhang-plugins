@@ -107,8 +107,11 @@ def validate_question(conn: sqlite3.Connection, question: Any, *,
             problems.append("选择题答案不能为空")
     elif not allow_missing_answer and not str(question.answer or "").strip():
         problems.append("答案不能为空")
-    exam = question.exam
-    if exam is not None:
+    exam_links = getattr(question, "exams", ()) or ()
+    exams = [exam for exam, _name in exam_links if exam is not None]
+    if not exam_links and question.exam is not None:
+        exams = [question.exam]
+    for exam in exams:
         validate_exam(conn, exam, question.subject_id, problems)
     if problems:
         raise EntryRejected(problems)

@@ -232,10 +232,10 @@ def namespace_value(conn: sqlite3.Connection, question_id: str, namespace: str) 
 
 def put_engine_meta(extensions: dict[str, Any], *, module_name: str = "",
                     module_code: str = "", module_id: Any = None,
-                    usage_count: int = 0, source_kind: str = "") -> None:
-    """模块 / 引用次数 / 题源：契约根部不收，放 ENGINE_NS 扩展里回显（不落库）。"""
+                    usage_count: int = 0) -> None:
+    """模块 / 引用次数：契约根部不收，放 ENGINE_NS 扩展里回显（不落库）。"""
     meta: dict[str, Any] = {"module": module_name, "module_code": module_code,
-                            "usage_count": int(usage_count), "source_kind": source_kind}
+                            "usage_count": int(usage_count)}
     if module_id is not None:
         meta["module_id"] = int(module_id)
     extensions[ENGINE_NS] = meta

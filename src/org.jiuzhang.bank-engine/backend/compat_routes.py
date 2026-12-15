@@ -122,6 +122,24 @@ def bank_dashboard_heatmap(days: int = Query(365, ge=1, le=3650)) -> list[dict[s
     return _guard(lambda: compat_api.daily_counts(days))
 
 
+@router.get("/api/bank/dedupe/groups", summary="全库查重合并：按四要素指纹分组的重复题（只读）")
+def bank_dedupe_groups() -> dict[str, Any]:
+    return _guard(lambda: compat_api.duplicate_groups())
+
+
+@router.post(
+    "/api/bank/dedupe/merge",
+    summary="合并重复题：保留主项，副本的解析/来源/分类/扩展并入后删除副本",
+    dependencies=[Depends(require_write_token)],
+)
+def bank_dedupe_merge(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    primary_id = payload.get("primary_id")
+    copy_ids = payload.get("copy_ids")
+    return _guard(lambda: compat_api.merge_questions(primary_id, copy_ids))
+
+
 @router.get("/api/bank/plugins/{plugin_id}/stats", summary="题库统计（年级/难度/题型/章节）")
 def bank_stats(plugin_id: str) -> dict[str, Any]:
     def load() -> dict[str, Any]:
@@ -135,17 +153,16 @@ def bank_stats(plugin_id: str) -> dict[str, Any]:
 
 @router.get(
     "/api/bank/plugins/{plugin_id}/questions",
-    summary="按年级/难度/题型/模块/题源/考点/关键词分页取题",
+    summary="按年级/难度/题型/模块/考点/关键词分页取题",
 )
 def bank_questions(
     plugin_id: str,
     grade: str = Query("", max_length=32),
     difficulty: str = Query("", max_length=32),
     type: str = Query("", max_length=32),
-    # v18 只读透传：模块（id 或 name/code）与题源五类，筛选在 compat_query 单表/EXISTS 里做。
+    # 模块（id 或 name/code）筛选在 compat_query 单表/EXISTS 里做。
     module: str = Query("", max_length=64),
     module_id: int | None = Query(default=None, ge=1),
-    source_kind: str = Query("", max_length=32),
     chapter: str = Query("", max_length=64),
     textbook: str = Query("", max_length=64),
     topic: str = Query("", max_length=20),
@@ -160,7 +177,6 @@ def bank_questions(
         question_type=type,
         module=module,
         module_id=module_id,
-        source_kind=source_kind,
         chapter=chapter,
         textbook=textbook,
         topic=topic,

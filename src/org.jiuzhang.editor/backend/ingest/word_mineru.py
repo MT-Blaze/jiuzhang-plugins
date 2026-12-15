@@ -111,11 +111,6 @@ def _land(name: str, documents: list[dict[str, Any]], doc_pages: list[int],
         saved += 1
         last_result = result if isinstance(result, dict) else None
         progress("Word 直送 MinerU 落池 %d/%d" % (index + 1, total), "info")
-    if saved:
-        # 整份落完后统一入队一次查重（循环内已关闭逐题入队）。
-        card = (last_result or {}).get("batch")
-        auto_evict = not bool(card.get("scan_batch")) if isinstance(card, dict) else True
-        pending_service.queue_dedupe_scan(batch_id, admit=auto_evict)
     return saved
 
 

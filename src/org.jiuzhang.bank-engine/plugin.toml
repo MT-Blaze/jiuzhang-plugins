@@ -4,7 +4,7 @@ name = "九章题库"
 version = "5.0.0"
 api_version = "1.0"
 kind = "tool"
-description = "九章题库：引擎、字典与数据看板三合一。42 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩，字典页管理学校、教材与知识点，数据全部本机落库。"
+description = "九章题库：引擎、字典与数据看板三合一。42 张纯关系表承接 /api/bank/* 全部读写，左栏看板展示入库战绩与查重合并入口，字典页管理学校、教材与知识点，数据全部本机落库。"
 author = "九章算子"
 license = "Apache-2.0"
 min_host_version = "1.3.0"
@@ -31,7 +31,7 @@ singleton = true
 
 [bus]
 subscribe = ["question.updated", "system.question_updated"]
-publish = ["region.dock", "system.open_editor"]
+publish = ["region.dock"]
 
 [contributes]
 
@@ -50,8 +50,8 @@ additionalProperties = false
 [[contributes.commands]]
 id = "org.jiuzhang.action.data.bank_search"
 title = "题库检索"
-description = "按关键词、年级、难度（L1–L5）、题型、模块、题源类型分页检索题目摘要；只返回前 20 条与题目 id，不返回答案与解析。"
-returns = "{total, items:[{id, type, difficulty, difficulty_label, module_name, source_kind, usage_count, stem(≤120字)}]}"
+description = "按关键词、年级、难度（L1–L5）、题型、模块分页检索题目摘要；只返回前 20 条与题目 id，不返回答案与解析。"
+returns = "{total, items:[{id, type, difficulty, difficulty_label, module_name, volume_code, usage_count, stem(≤120字)}]}"
 
 [contributes.commands.params_schema]
 type = "object"
@@ -83,11 +83,6 @@ description = "题型过滤"
 type = "string"
 description = "模块过滤：dim_modules 的模块名或 id，留空表示不限"
 maxLength = 64
-
-[contributes.commands.params_schema.properties.source_kind]
-type = "string"
-enum = ["real_exam", "mock", "school_exam", "competition", "self_made"]
-description = "题源类型过滤：真题 / 模拟 / 校考 / 竞赛 / 自编；由卷面推导，自编=不挂卷"
 
 [contributes.commands.params_schema.properties.limit]
 type = "integer"

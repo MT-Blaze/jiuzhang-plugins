@@ -124,12 +124,19 @@ from .meta.rules import (
 
 
 def find_source_batch_by_sha(source_sha256: Any) -> dict[str, Any] | None:
-    """文件级查重（v14）：同 sha 且仍有未审题的批次；没有就回 None。
+    """文件级查重（v14）：同 sha 的已导入批次（含已录完）；没有就回 None。
 
     只是把批次层的只读查询抬到审核动作层的门面上，解析器（ingest）不必知道
     批次表长什么样。判据全在 pending.batch.batches.find_source_batch。
     """
     return find_source_batch(source_sha256)
+
+
+def find_source_name_matches(source_name: Any) -> list[dict[str, Any]]:
+    """文件名归一后相同的其它批次（仅提示）。"""
+    from .batch import batches as batch_mod
+
+    return batch_mod.find_source_name_matches(source_name)
 
 
 def create_batch(*, source_backup: Any = "", source_name: Any = "",
@@ -167,23 +174,11 @@ def _page_no(item: Any) -> int | None:
     return max(1, value)
 
 
-def queue_dedupe_scan(batch_id: Any, *, admit: bool = True) -> bool:
-    """落池即扫的统一入队口：起后台初查线程；同批并发由引擎内单飞合并。"""
-    target = str(batch_id or "").strip()
-    if not target:
-        return False
-    threading.Thread(target=dedupe.warm_dedupe_scan,
-                     args=(target,),
-                     kwargs={"admit": bool(admit)},
-                     name="jzo-dedupe-warm", daemon=True).start()
-    return True
-
-
 def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
                source_name: Any = "", origin: Any = "",
                page_images: Any = None, position: Any = "",
                file_time: Any = None, source_sha256: Any = "",
-               queue_dedupe: bool = True) -> dict[str, Any]:
+               queue_dedupe: bool = False) -> dict[str, Any]:
     """把一道题或一批题存进中转站（**存为待审**）。
 
     - ``batch_id`` 给了就并进那一批；没给就新开一批（``B-001`` 起）。
@@ -195,8 +190,7 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
       这次暂存不动页面图，数组表示用这一份替换（重导 / 解析完成时给）。
     - ``position="top"`` 把新题排在批次最前（老师刚框选切出来的题要立刻看见）；
       不传就按老规矩续在末尾。就地更新已有条目时位置不动。
-    - ``queue_dedupe=False`` 给批量逐题落池的调用方：循环内不逐条起查重线程，
-      落完后由调用方用 :func:`queue_dedupe_scan` 统一入队一次；默认 True 不变。
+    - 录题阶段不做题级查重：``queue_dedupe`` 仅为兼容旧调用方保留，不再排任何查重任务。
     - 返回批次卡片与新题 id，前端据此刷新列表。
 
     一条都不写是失败：宁可报错，也不让老师以为存进去了。
@@ -326,12 +320,7 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
         live = int(con.execute(
             "SELECT COUNT(*) FROM pending_questions WHERE batch_id = ?", (target_batch,)
         ).fetchone()[0])
-        # G6：卡片与本次写走**同一条连接**——池内条数用 ``pooled_counts(con)`` 就地数，
-        # 结论也从这条连接回读（给 con 就不读也不回填进程内缓存，G5 定的口径），
-        # 于是卡片三个数与 ``dedupe.status`` 全落在本次事务的同一份状态上。
-        card = batch_card(batch_row(con, target_batch), live,
-                          pooled=dedupe.pooled_counts(con).get(target_batch, 0),
-                          con=con)
+        card = batch_card(batch_row(con, target_batch), live)
         con.commit()
     except BaseException:
         con.rollback()
@@ -347,25 +336,11 @@ def save_draft(items: Any, *, batch_id: Any = None, source_backup: Any = "",
             autofill_store.prefill_batch(target_batch, name_text, file_time=file_time)
         except Exception:  # noqa: BLE001 - 预填失败不许拦住落池
             pass
-    # 落池即扫（军令 #31 · 3.1a）：事务已提交、连接已关，才起后台线程——导入的
-    # HTTP 时长与主库行数解耦，老师不需要点任何查重按钮。
-    # 拖拽两段式的**占位轮不挂任务**：那次池里只有「（待识别：…）」占位题，扫了
-    # 只会让卡片闪一次 redundant==0 的假象。识别口径只有一条：origin=="ingest"
-    # 且本次调用**未传** batch_id（`app/core/ingest/service.py:687` 不带、`:729` 带）。
-    dedupe_queued = bool(queue_dedupe) and not (
-        str(origin or "") == "ingest" and not str(batch_id or "").strip())
-    # 原卷大图批次（auto-split 拍出来的空壳）**只查不抽**：查重命中只把红牌亮在
-    # 辅助栏与批次卡片上，一条都不许从待审池搬走——19 个框必须始终对应 19 道待审题。
-    # 普通文件导入仍走既有的「命中即抽进重题池」。
-    auto_evict = not bool(card.get("scan_batch"))
-    if dedupe_queued:
-        queue_dedupe_scan(target_batch, admit=auto_evict)
     return {
         "batch_id": target_batch,
         "batch": card,
-        # 初查已进后台队列的标记（只增键，既有键零改动）：结论走批次卡片的
-        # ``dedupe`` 字段异步回投，响应体里从不带回判定结果。
-        "dedupe_queued": dedupe_queued,
+        # 录题阶段已取消题级后台查重：恒为 False，保留此键兼容旧前端。
+        "dedupe_queued": False,
         "saved_ids": [document["id"] for document, _stored, _pending_id, _page in prepared],
         # 新落盘的配图清单：插件切完图要知道底座把字节写到哪个地址去了，
         # 题面里的 uri 得跟着换成真实的那一个，不然题里挂着一张取不到的图。
@@ -570,9 +545,7 @@ def set_batch_meta(batch_id: str, payload: Any) -> dict[str, Any]:
             "SELECT COUNT(*) FROM pending_questions WHERE batch_id = ?", (batch_id,)
         ).fetchone()[0])
         # G6：同 :205 —— 卡片的所有读数出自本次事务这条连接。
-        card = batch_card(batch_row(con, batch_id), live,
-                          pooled=dedupe.pooled_counts(con).get(batch_id, 0),
-                          con=con)
+        card = batch_card(batch_row(con, batch_id), live)
         con.commit()
     except BaseException:
         con.rollback()

@@ -13,7 +13,7 @@ from jzo_plugin_sdk.dedupe import (
 )
 from jzo_plugin_sdk.errors import BankConflict, BankNotFound
 
-from . import compat_ext
+from . import compat_doc, compat_ext
 from .compat_store import (
     _delete_in,
     _document,
@@ -110,17 +110,26 @@ def _question_id(value: Any, label: str) -> str:
     return value
 
 
-def _source_entries(document: dict[str, Any]) -> list[dict[str, Any]]:
-    primary = document.get("source")
-    entries = [primary] if isinstance(primary, dict) and primary.get("paper_title") else []
-    return entries
+def _document_sources(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """一道题挂的全部来源事实：直接读 stem_exams 逐行；老文档无关系行再回退 source 字段。"""
+    stem_id = str(document.get("stem_key") or "")
+    entries: list[dict[str, Any]] = []
+    if stem_id:
+        with _session() as conn:
+            entries = compat_doc.sources_of(conn, stem_id)
+    if not entries:
+        primary = document.get("source")
+        if isinstance(primary, dict) and primary.get("paper_title"):
+            entries = [{**primary}]
+    return [item for item in entries
+            if isinstance(item, dict) and item.get("paper_title")]
 
 
-def _merge_sources(documents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _merge_sources(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     merged: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for document in documents:
-        for item in _source_entries(document):
+    for entries in groups:
+        for item in entries:
             slot = (str(item.get("paper_title")), str(item.get("question_no") or ""))
             if slot in seen:
                 continue
@@ -184,6 +193,8 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
     base_mark = _mark(documents[0])
     mismatch = [item["id"] for item in documents[1:] if _mark(item) != base_mark]
     merged_ext, taken, conflicts = _merge_extensions(documents)
+    source_groups = [_document_sources(item) for item in documents]
+    sources = _merge_sources(source_groups)
 
     solution = str(documents[0].get("solution") or "")
     used = {normalize_text(solution)} - {""}
@@ -223,11 +234,14 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
         merged.pop("solution", None)
     if taxonomy:
         merged["taxonomy"] = taxonomy
-    sources = _merge_sources(documents)
     base_slots = {
         (str(item.get("paper_title")), str(item.get("question_no") or ""))
-        for item in _source_entries(documents[0])
+        for item in source_groups[0]
     }
+    if sources:
+        merged["source"] = sources[0]
+    else:
+        merged.pop("source", None)
     moved_sources = [
         f"{item.get('paper_title')}#{item.get('question_no') or ''}"
         for item in sources
@@ -238,7 +252,7 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
             before = int(conn.execute(
                 "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
             ).fetchone()[0])
-            replaced = _replace_in(conn, primary, merged, sources=sources,
+            replaced = _replace_in(conn, primary, merged, sources=sources[1:],
                                preserve_sources=False)
             for item in copies:
                 _delete_in(conn, item)

@@ -94,30 +94,12 @@ def dashboard_stats() -> dict[str, Any]:
             " WHERE namespace = ? AND ext_key LIKE 'flags.%'",
             (compat_ext.EXT_MIGRATION_KEY,),
         ).fetchone()[0])
-        rows = conn.execute(
-            "SELECT * FROM questions WHERE deleted_at IS NULL"
-            " ORDER BY created_at DESC, id DESC LIMIT 5"
-        ).fetchall()
-        recent = compat_doc.assemble(conn, rows)
     return {
         "date": today,
         "total_questions": total,
         "today_added": today_added,
         "pending_review": pending,
         "stored_total": total - pending,
-        "recent": [
-            {
-                "id": item["id"],
-                "type": item["type"],
-                "difficulty": item["difficulty"],
-                "stem": str(item["stem"])[:80],
-                "created_at": item["meta"]["created_at"],
-                # v18 只读透传：模块 / 卷别 / 引用次数 / 题源在 extensions 回显命名空间里，
-                # 看板原样带出，由前端「先读根部、读不到再读 extensions」。
-                "extensions": item.get("extensions") or {},
-            }
-            for item in recent
-        ],
     }
 
 

@@ -25,14 +25,6 @@ TYPE_BY_CODE = {
     "proof": "proof",
 }
 CHOICE_TYPES = ("single_choice", "multiple_choice")
-# 题源五类（4B 口径）：real_exam=高考等正式考试、mock=模拟考、
-# school_exam=期中/期末/月考/周测/开学考、competition=竞赛、self_made=不挂卷；
-# 由 ``stem_exams → exams.exam_type_id`` 现算，不落字段。
-SOURCE_KINDS = ("real_exam", "mock", "school_exam", "competition", "self_made")
-SOURCE_KIND_PRIORITY = ("competition", "real_exam", "mock", "school_exam")
-COMPETITION_TYPE_CODE = "competition"
-MOCK_TYPE_CODE = "mock"
-SCHOOL_EXAM_TYPE_CODES = ("midterm", "final", "monthly", "weekly_test", "opening_exam")
 IMAGE_ROLES = {"stem": "stem", "option": "option", "solution": "solution", "answer": "solution"}
 _ANSWER_SPLIT = re.compile(r"[,，\s]+")
 
@@ -118,14 +110,6 @@ def _names(conn: sqlite3.Connection) -> dict[str, dict[int, str]]:
     return {"exam_type": load("dict_exam_types"), "grade": load("dict_grades"),
             "subject": load("dict_subjects"), "org": load("dict_exam_orgs"),
             "region": load("dim_regions")}
-
-
-def source_scope(conn: sqlite3.Connection) -> dict[str, Any]:
-    """题源判定要用的考试类型字典：单表读，比较在 Python 层做。"""
-    by_code = {str(row["code"]): int(row["id"])
-               for row in _fetch(conn, "SELECT id, code FROM dict_exam_types")}
-    return {"exam_types": by_code,
-            "exam_types_by_id": {value: key for key, value in by_code.items()}}
 
 
 # ------------------------------------------------------------------ 题干层
@@ -250,29 +234,6 @@ def _exams_of(conn: sqlite3.Connection, stem_id: str) -> list[tuple[Any, Any]]:
             if int(item["exam_id"]) in rows]
 
 
-def _exam_kind(scope: dict[str, Any], exam: Any) -> str:
-    """单张卷的题源分类（4B 口径）：只按考试类型分，类型码认不出的一律算真题。"""
-    code = scope["exam_types_by_id"].get(int(exam["exam_type_id"]), "")
-    if code == COMPETITION_TYPE_CODE:
-        return "competition"
-    if code == MOCK_TYPE_CODE:
-        return "mock"
-    if code in SCHOOL_EXAM_TYPE_CODES:
-        return "school_exam"
-    return "real_exam"
-
-
-def source_kind_of(conn: sqlite3.Connection, stem_id: str, *,
-                   scope: dict[str, Any] | None = None) -> str:
-    """题源类型：自编 = 不挂卷；一题多卷时按竞赛 > 真题 > 模拟 > 校考取一类。"""
-    links = _exams_of(conn, stem_id)
-    if not links:
-        return "self_made"
-    scope = scope or source_scope(conn)
-    kinds = {_exam_kind(scope, exam) for _, exam in links}
-    return next((kind for kind in SOURCE_KIND_PRIORITY if kind in kinds), "real_exam")
-
-
 # 契约 source.school_id / school_ids 只认字典号：形状同 app/core/question_contract_source.py
 # 的 _SCHOOL_ID_RE，数组上限 24。dim_schools.code 存的就是字典里的那个号。
 _SCHOOL_ID_RE = re.compile(r"^sch_[A-Za-z0-9_-]{4,40}$")
@@ -293,12 +254,12 @@ def _school_code(row: Any) -> str:
 
 
 def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
-                       names: dict[str, dict[int, str]], kind: str) -> dict[str, Any]:
+                       names: dict[str, dict[int, str]]) -> dict[str, Any]:
     """一张卷 → 契约来源对象：卷名 / 题号 / 年 / 类型 / 主体 / 学校（名 + 字典号）/ 地区。"""
     schools = _schools_of_exam(conn, int(exam["id"]))
     # 卷名以库里存的为准；老数据 name 为空才退原文件名，绝不再按元数据现拼。
     title = str(_value(exam, "name") or _value(exam, "file_name") or "").strip()
-    source: dict[str, Any] = {"kind": kind}
+    source: dict[str, Any] = {}
     if title:
         source["paper_title"] = title
     if link["question_no"]:
@@ -309,6 +270,7 @@ def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
     org_name = names["org"].get(int(_value(exam, "exam_org_id") or 0), "")
     if org_name:
         source["exam_org_name"] = org_name
+        source["body"] = org_name
     for key in ("month", "mock_round"):
         if exam[key] is not None:
             source[key] = int(exam[key])
@@ -338,32 +300,31 @@ def _source_from_exam(conn: sqlite3.Connection, link: Any, exam: Any,
 
 
 def _source(conn: sqlite3.Connection, question_id: str, stem_id: str,
-            names: dict[str, dict[int, str]], scope: dict[str, Any],
-            ) -> tuple[dict | None, str]:
-    """主来源：快照优先回放，缺了从 ``stem_exams → exams`` 现场还原；返回 (来源, 题源)。"""
+            names: dict[str, dict[int, str]]) -> dict[str, Any] | None:
+    """契约单值 source：直接取 ``stem_exams`` 的第一条真关系；老库没有关系行才回退快照。"""
     links = _exams_of(conn, stem_id)
-    kind = source_kind_of(conn, stem_id, scope=scope) if links else "self_made"
+    if links:
+        link, exam = links[0]
+        return _source_from_exam(conn, link, exam, names)
     stored = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCE_NS)
     if not (isinstance(stored, dict) and stored):
         items = compat_ext.namespace_value(conn, question_id, compat_ext.SOURCES_NS)
         stored = (next((item for item in items if isinstance(item, dict) and item), None)
                   if isinstance(items, list) else None)
     if isinstance(stored, dict) and stored:
-        return stored, kind
-    if not links:
-        return None, kind
-    link, exam = links[0]
-    return _source_from_exam(conn, link, exam, names, kind), kind
+        # 旧快照里可能残留已移除的题源类型标签（kind），读回时丢掉。
+        cleaned = {key: value for key, value in stored.items() if key != "kind"}
+        return cleaned or None
+    return None
 
 
 def sources_of(conn: sqlite3.Connection, stem_id: str) -> list[dict[str, Any]]:
-    """一题挂的全部原卷（``stem_exams`` 逐行）：给「一题多卷」列表用，不走快照。"""
+    """一题挂的全部原卷（``stem_exams`` 逐行，全部平等，没有主次之分）。"""
     links = _exams_of(conn, stem_id)
     if not links:
         return []
-    names, scope = _names(conn), source_scope(conn)
-    kind = source_kind_of(conn, stem_id, scope=scope)
-    return [_source_from_exam(conn, link, exam, names, kind) for link, exam in links]
+    names = _names(conn)
+    return [_source_from_exam(conn, link, exam, names) for link, exam in links]
 
 
 # ------------------------------------------------------------------ 装配
@@ -400,8 +361,8 @@ def _images(conn: sqlite3.Connection, question_id: str, stem_id: str) -> list[di
 
 def _assemble_one(conn: sqlite3.Connection, row: Any, *, stem_row: Any,
                   types: dict[int, str], difficulties: dict[int, str],
-                  modules: dict[int, tuple[str, str]], names: dict[str, dict[int, str]],
-                  scope: dict[str, Any]) -> dict[str, Any] | None:
+                  modules: dict[int, tuple[str, str]],
+                  names: dict[str, dict[int, str]]) -> dict[str, Any] | None:
     question_id = str(row["id"])
     stem_id = str(_value(stem_row, "id") or _value(row, "stem_id") or stem_id_for(question_id))
     options = _options(conn, stem_id)
@@ -463,13 +424,13 @@ def _assemble_one(conn: sqlite3.Connection, row: Any, *, stem_row: Any,
     grade_entry = extensions.get(compat_ext.EXT_GRADE_KEY)
     if isinstance(grade_entry, dict) and grade_entry.get("grade"):
         document["grade"] = str(grade_entry["grade"])
-    source, source_kind = _source(conn, question_id, stem_id, names, scope)
+    source = _source(conn, question_id, stem_id, names)
     if source:
         document["source"] = source
     compat_ext.put_engine_meta(
         extensions, module_name=module[1] if module else "",
         module_code=module[0] if module else "", module_id=module_id,
-        usage_count=usage_count, source_kind=source_kind,
+        usage_count=usage_count,
     )
     document["extensions"] = extensions
     document["meta"] = {"created_at": str(_value(row, "created_at") or ""),
@@ -491,7 +452,7 @@ def assemble(conn: sqlite3.Connection, rows: Iterable[Any], *,
     tables = lookups(conn)
     types = codes or tables["type_code"]
     stem_rows = _load_stems(conn, [str(_value(row, "stem_id") or "") for row in items])
-    names, scope = _names(conn), source_scope(conn)
+    names = _names(conn)
     documents: list[dict[str, Any]] = []
     for row in items:
         question_id = str(row["id"])
@@ -504,11 +465,10 @@ def assemble(conn: sqlite3.Connection, rows: Iterable[Any], *,
         documents.append(_assemble_one(
             conn, row, stem_row=stem_row, types=types,
             difficulties=tables["difficulty_code"], modules=tables["modules"],
-            names=names, scope=scope,
+            names=names,
         ))
     return documents
 
 
-__all__ = ["CHOICE_TYPES", "SOURCE_KINDS", "TYPE_BY_CODE", "assemble", "has_stems",
-           "lookups", "source_kind_of", "source_scope", "sources_of", "stem_id_for",
-           "type_of"]
+__all__ = ["CHOICE_TYPES", "TYPE_BY_CODE", "assemble", "has_stems",
+           "lookups", "sources_of", "stem_id_for", "type_of"]
