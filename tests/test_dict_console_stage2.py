@@ -607,7 +607,7 @@ class ConsoleRouteTest(unittest.TestCase):
             bank_engine.service, "console_row", side_effect=dao_console.ConsoleLookupError("无")
         ):
             with self.assertRaises(HTTPException) as ctx2:
-                bank_engine.engine_dict_row("dict_subjects", 999)
+                bank_engine.engine_dict_update("dict_subjects", 999, {"name": "x"})
         self.assertEqual(ctx2.exception.status_code, 404)
 
     def test_routes_registered_in_host(self) -> None:
@@ -626,9 +626,10 @@ class ConsoleRouteTest(unittest.TestCase):
             "/api/bank/engine/dict/import",
             "/api/bank/engine/dict/{table}",
             "/api/bank/engine/dict/{table}/{row_id}",
-            "/api/bank/engine/dict/{table}/{row_id}/references",
         ):
             self.assertIn(path, paths)
+        self.assertNotIn("/api/bank/engine/dict/{table}/{row_id}/references", paths,
+                         "只读引用清单接口已随无前端入口功能退役")
 
     def test_write_routes_require_token(self) -> None:
         from backend import routes as bank_engine

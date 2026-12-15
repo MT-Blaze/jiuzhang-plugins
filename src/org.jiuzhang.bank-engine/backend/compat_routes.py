@@ -177,61 +177,6 @@ def bank_questions(
     }
 
 
-@router.get("/api/bank/plugins/{plugin_id}/topics", summary="大纲树懒展开：不给 parent 取所选版本的册层")
-def bank_topics(
-    plugin_id: str,
-    parent_id: str = Query("", max_length=20),
-    q: str = Query("", max_length=100),
-    textbook_id: str = Query("", max_length=32),
-) -> dict[str, Any]:
-    _require_active(plugin_id)
-    scope = textbook_id.strip()
-    if not scope:
-        try:
-            scope = compat_state.active_textbook_id(compat_api.textbooks())
-        except BankError:
-            scope = ""
-    try:
-        items = compat_api.topics(parent_id=parent_id, search=q, textbook_id=scope)
-    except BankNotFound as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"items": items, "total": len(items), "parent_id": parent_id, "textbook_id": scope}
-
-
-@router.get(
-    "/api/bank/plugins/{plugin_id}/topics/{topic_id}/notes",
-    summary="考点节点的教研笔记（方法/易错点）",
-)
-def bank_topic_notes(plugin_id: str, topic_id: str) -> dict[str, Any]:
-    _require_active(plugin_id)
-    try:
-        return compat_api.topic_notes(topic_id)
-    except BankNotFound as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
-@router.get("/api/bank/plugins/{plugin_id}/review", summary="待审队列：按灌库标记筛题并给分组计数")
-def bank_review(
-    plugin_id: str,
-    flag: str = Query("", max_length=32),
-    page: int = Query(1, ge=1, le=10000),
-    page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
-) -> dict[str, Any]:
-    _require_active(plugin_id)
-    items, total = _guard(lambda: compat_api.list_questions(
-        flag=flag or "any", page=page, page_size=page_size
-    ), conflict=400)
-    summary = _guard(lambda: compat_api.review_summary())
-    return {
-        "items": items,
-        "total": total,
-        "page": page,
-        "page_size": page_size,
-        "total_pages": max(1, (total + page_size - 1) // page_size),
-        "summary": summary,
-    }
-
-
 @router.patch(
     "/api/bank/plugins/{plugin_id}/questions/{question_id}",
     summary="按题回写可审字段并清除审核标记（人工审核页专用）",
@@ -258,52 +203,6 @@ def bank_update_question(
 def bank_question(plugin_id: str, question_id: str) -> dict[str, Any]:
     _require_active(plugin_id)
     return _guard(lambda: compat_api.get_question(question_id))
-
-
-@router.get(
-    "/api/bank/plugins/{plugin_id}/questions/{question_id}/sources",
-    summary="一题挂的全部原卷（一题多卷，各自带原卷题号）",
-)
-def bank_question_sources(plugin_id: str, question_id: str) -> dict[str, Any]:
-    _require_active(plugin_id)
-    return _guard(lambda: compat_api.question_sources(question_id))
-
-
-@router.delete(
-    "/api/bank/plugins/{plugin_id}/questions/{question_id}",
-    summary="按题号删除一道题（录题插件删题经宿主写入）",
-    dependencies=[Depends(require_write_token)],
-)
-def bank_delete_question(plugin_id: str, question_id: str) -> dict[str, Any]:
-    _require_active(plugin_id)
-    result = _guard(lambda: compat_api.delete_question(question_id))
-    try:
-        compat_state.remove(question_id)
-    except compat_state.BasketError:
-        pass
-    return result
-
-
-@router.post(
-    "/api/bank/plugins/{plugin_id}/questions",
-    status_code=201,
-    summary="新增一道题（录题插件经宿主写入）",
-    dependencies=[Depends(require_write_token)],
-)
-def bank_create_question(
-    plugin_id: str, payload: dict[str, Any] = Body(...)
-) -> dict[str, Any]:
-    _require_active(plugin_id)
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
-    question = payload.get("question")
-    if not isinstance(question, dict):
-        raise HTTPException(status_code=400, detail="缺少 question 对象")
-    # 录题接口不认调用方 ID（契约 z3）；服务层保留显式 ID，供导入/迁移等内部写入。
-    question = {key: value for key, value in question.items() if key != "id"}
-    return _guard(lambda: compat_api.create_question(
-        question, sources=payload.get("sources")
-    ))
 
 
 @router.get("/api/bank/export", summary="导出当前工作区题库为标准 .json（可再导入回来）")
@@ -347,39 +246,6 @@ def bank_import(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     return {"plugin_id": plugin_id, **report}
 
 
-@router.get("/api/bank/plugins/{plugin_id}/random", summary="按筛选条件随机取一题")
-def bank_random(
-    plugin_id: str,
-    grade: str = Query("", max_length=32),
-    difficulty: str = Query("", max_length=32),
-    type: str = Query("", max_length=32),
-    # v18 只读透传：模块（id 或 name/code）与题源五类，筛选在 compat_query 里做。
-    module: str = Query("", max_length=64),
-    module_id: int | None = Query(default=None, ge=1),
-    source_kind: str = Query("", max_length=32),
-    chapter: str = Query("", max_length=64),
-    textbook: str = Query("", max_length=64),
-    topic: str = Query("", max_length=20),
-    q: str = Query("", max_length=100),
-) -> dict[str, Any]:
-    _require_active(plugin_id)
-    question = _guard(lambda: compat_api.random_question(
-        grade=grade,
-        difficulty=difficulty,
-        question_type=type,
-        module=module,
-        module_id=module_id,
-        source_kind=source_kind,
-        chapter=chapter,
-        textbook=textbook,
-        topic=topic,
-        search=q,
-    ))
-    if question is None:
-        raise HTTPException(status_code=404, detail="当前筛选条件下没有题目")
-    return question
-
-
 # ---- 题篮：宿主托管的跨插件选题集合 ----
 
 @router.get("/api/basket", summary="读题篮；expand=true 时附带题目全文")
@@ -406,42 +272,6 @@ def read_basket(expand: bool = Query(False)) -> dict[str, Any]:
         "total": len(enriched),
         "missing": len(items) - len(enriched),
     }
-
-
-@router.post(
-    "/api/basket",
-    summary="向题篮加题（批量）；默认追加，mode=replace 时整体替换",
-    dependencies=[Depends(require_write_token)],
-)
-def write_basket(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
-    if not isinstance(payload, dict):
-        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
-    plugin_id = payload.get("plugin_id")
-    ids = payload.get("ids")
-    if isinstance(payload.get("id"), str):
-        ids = [payload["id"]]
-    if not isinstance(ids, list) or not ids:
-        raise HTTPException(status_code=400, detail="ids 必须是非空数组")
-    if len(ids) > compat_state.MAX_BASKET:
-        raise HTTPException(status_code=400, detail=f"一次最多加 {compat_state.MAX_BASKET} 题")
-    if not isinstance(plugin_id, str):
-        raise HTTPException(status_code=400, detail="缺少 plugin_id")
-
-    found = _guard(lambda: compat_api.get_many(ids))
-    if len(found) != len({item for item in ids if isinstance(item, str)}):
-        raise HTTPException(status_code=400, detail="有题目不在该题库中，题篮未写入")
-
-    mode = str(payload.get("mode") or "append")
-    try:
-        if mode == "replace":
-            items = compat_state.replace(
-                [{"question_id": item["id"], "plugin_id": plugin_id} for item in found]
-            )
-        else:
-            items = compat_state.add(plugin_id, [item["id"] for item in found])
-    except compat_state.BasketError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"items": items, "total": len(items)}
 
 
 @router.delete(

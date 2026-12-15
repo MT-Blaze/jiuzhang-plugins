@@ -63,6 +63,3 @@ def strip_furniture(text: str) -> str:
     return "\n".join(kept)
 
 
-def is_question_head(line: str) -> bool:
-    """行首是不是主问题题号；小问「（1）」不算。"""
-    return bool(HEAD_NUM_RE.match(str(line or "")))

@@ -224,23 +224,3 @@ def bank_rows_for_candidates() -> list[dict[str, Any]]:
     return bank_rows_snapshot()
 
 
-def question_flags(question_id: str) -> list[str]:
-    with _session() as conn:
-        _document(conn, question_id)
-        return compat_ext.flags_of(conn, question_id)
-
-
-def set_question_flags(question_id: str, flags: list[str]) -> list[str]:
-    """合并打进新标记（不清旧标记）；未知标记直接拒。"""
-    unknown = [item for item in flags if item not in compat_ext.REVIEW_FLAGS]
-    if unknown:
-        raise ValueError(f"未知审核标记：{', '.join(map(repr, unknown))}")
-    with _session() as conn:
-        _document(conn, question_id)
-        current = compat_ext.flags_of(conn, question_id)
-        merged = list(dict.fromkeys([*current, *flags]))
-        compat_ext.replace_namespace(
-            conn, question_id, compat_ext.EXT_MIGRATION_KEY, {"flags": merged}
-        )
-        conn.commit()
-    return merged

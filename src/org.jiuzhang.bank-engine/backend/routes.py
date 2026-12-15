@@ -212,20 +212,6 @@ def engine_dict_list(
     }
 
 
-@router.get(
-    "/api/bank/engine/dict/{table}/{row_id}/references",
-    summary="查某行被哪些子表引用（删除防呆预览）",
-)
-def engine_dict_references(table: str, row_id: int) -> dict[str, Any]:
-    hits = _guard(lambda: service.console_references(table, row_id))
-    return {"references": [asdict(hit) for hit in hits]}
-
-
-@router.get("/api/bank/engine/dict/{table}/{row_id}", summary="读单行字典")
-def engine_dict_row(table: str, row_id: int) -> dict[str, Any]:
-    return asdict(_guard(lambda: service.console_row(table, row_id)))
-
-
 @router.post(
     "/api/bank/engine/dict/{table}",
     summary="新增一行字典",

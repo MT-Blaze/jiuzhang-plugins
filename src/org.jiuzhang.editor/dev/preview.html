@@ -123,7 +123,6 @@
     if (method === "pending.meta_history") return { history: {} };
     if (method === "meta.tags") return { tags: [{ name: "函数", scene_weight: 1 }, { name: "导数", scene_weight: 0 }] };
     if (method === "meta.schools" || method === "meta.scenes" || method === "meta.exam_types") return { items: [] };
-    if (method === "bank.topics") return { items: [] };
     if (method === "draft.load") return { value: null };
     if (method === "draft.save") return { ok: true };
     if (method === "ui.params.set") {

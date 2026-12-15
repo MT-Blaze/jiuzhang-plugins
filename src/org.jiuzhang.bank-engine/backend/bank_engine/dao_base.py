@@ -92,20 +92,6 @@ def dictionary_codes(conn: sqlite3.Connection) -> dict[str, dict[int, str]]:
     }
 
 
-def dictionary_names(conn: sqlite3.Connection) -> dict[str, dict[int, str]]:
-    def load(table: str) -> dict[int, str]:
-        return {int(row["id"]): str(row["name"]) for row in conn.execute(
-            "SELECT id, name FROM " + table)}
-
-    return {
-        "subjects": load("dict_subjects"),
-        "grades": load("dict_grades"),
-        "question_types": load("dict_question_types"),
-        "difficulties": load("dict_difficulties"),
-        "qualities": load("dict_question_qualities"),
-    }
-
-
 def load_knowledge_points(
     conn: sqlite3.Connection, ids: Iterable[int]
 ) -> dict[int, KnowledgePoint]:

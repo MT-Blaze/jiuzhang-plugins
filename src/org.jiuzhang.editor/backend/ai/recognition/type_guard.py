@@ -111,28 +111,6 @@ def title_says_multi(stem: Any) -> bool:
     return any(marker in text for marker in MULTI_TITLE_MARKERS)
 
 
-def decide_choice_type(kind: Any, stem: Any, answer: Any,
-                       options: Any = ()) -> tuple[str, str, bool]:
-    """选择题的题型双重判定：标题优先，答案字母数兜底。
-
-    返回（最终题型, 判据, 是否与入参冲突）；判据取值 title / answer_letters /
-    context。入参不是选择题时原样返回 context——填空/解答题的答案里出现
-    A–H 不能被当成选项字母。
-    """
-    current = str(kind or "")
-    if current not in CHOICE_TYPES:
-        return current, "context", False
-    del options  # 结构性判据（选项 >= 2）在调用方已保证；这里只看标题与答案。
-    letters = _choice_letters(answer)
-    if title_says_multi(stem):
-        return "multiple_choice", "title", current != "multiple_choice"
-    if len(letters) >= 2:
-        return "multiple_choice", "answer_letters", current != "multiple_choice"
-    if len(letters) == 1:
-        return "single_choice", "answer_letters", current != "single_choice"
-    return current, "context", False
-
-
 def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str | None, str]:
     """返回 ``(合法 code, "")`` 或 ``(None, 人话原因)``；绝不再按结构猜题型。"""
     text = str(raw or "").strip()

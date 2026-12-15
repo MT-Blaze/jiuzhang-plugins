@@ -481,18 +481,6 @@ def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any
     return str(solution or "").strip(), answer_field, "fallback", note, figures_list
 
 
-def _parse_solve_content(content: str) -> tuple[str, str, str, str, list[Any]]:
-    """兼容旧调用：模型输出 → (解析正文, 答案, 答案来源, note, 原始 figures)。"""
-    document = _solve_document_of(content)
-    if document is None:
-        text = str(content or "").strip()
-        body, from_tail = _split_answer_line(text)
-        if from_tail:
-            return body, from_tail, "solution", "", []
-        return body, "", "fallback", "", []
-    return _solve_parts(document)
-
-
 def _solve_retry_prompt(code: str, detail: str) -> str:
     label = "题型判定" if code == "TYPE_NEEDS_REVIEW" else "答案复核"
     return (

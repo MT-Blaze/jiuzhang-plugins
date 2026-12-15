@@ -117,7 +117,7 @@ additionalProperties = false
 [[contributes.commands]]
 id = "org.jiuzhang.action.input.save_question"
 title = "保存当前题目"
-description = "把当前题的源码与辅助栏元数据组装成 2.0 结构写入题库（新题走 bank.create，编辑态走 bank.update 且保住既有多来源）；写库且会回流刷新各端，必须在执行前确认。"
+description = "把当前题的源码与辅助栏元数据组装成 2.0 结构写入题库（新题走 bank.engine_create，编辑态走 bank.update 且保住既有多来源）；写库且会回流刷新各端，必须在执行前确认。"
 requires_user = true
 returns = "{question_id, created}"
 

@@ -161,21 +161,6 @@ def _unique_records(records: list[dict[str, Any]],
     return seen
 
 
-_LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+")
-
-
-def _text_answer(text: str) -> str:
-    """填空/短答案里的纯 LaTeX 补上行内公式定界符，展示口径与题干一致。
-
-    逐字口径（2026-12-11）：答案页写入不再调用本函数，原页文字原样落库；
-    保留函数本身，待主公确认清洗口径后再决定去留。
-    """
-    value = str(text or "").strip()
-    if value and "$" not in value and _LATEX_CMD_RE.search(value):
-        return "$" + value + "$"
-    return value
-
-
 def _solution_like(text: str) -> bool:
     """解答/证明题的答案正文判据：够长或带解题过程特征，按解析处理。"""
     if len(text) >= 60:

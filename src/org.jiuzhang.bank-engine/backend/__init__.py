@@ -74,9 +74,6 @@ class BankEngineService:
     def list_questions(self, **filters: Any) -> Any:
         return compat_api.list_questions(**filters)
 
-    def random_question(self, **filters: Any) -> Any:
-        return compat_api.random_question(**filters)
-
     def stats(self) -> Any:
         return compat_api.stats()
 
@@ -164,12 +161,6 @@ class BankEngineService:
 
     def textbook_id_for(self, legacy_id: str) -> Any:
         return compat_api.textbook_id_for(legacy_id)
-
-    def topics(self, **filters: Any) -> Any:
-        return compat_api.topics(**filters)
-
-    def topic_notes(self, topic_id: str) -> Any:
-        return compat_api.topic_notes(topic_id)
 
     def export_documents(self) -> Any:
         return compat_api.export_documents()

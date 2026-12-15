@@ -41,14 +41,11 @@ __all__ = [
     "merge_questions",
     "metadata",
     "question_sources",
-    "random_question",
     "review_summary",
     "set_metadata",
     "stats",
     "textbook_id_for",
     "textbooks",
-    "topics",
-    "topic_notes",
     "update_question",
     "upsert_school",
 ]
@@ -67,23 +64,8 @@ def textbook_id_for(legacy_id: str) -> int | None:
     return compat_outline.textbook_id_for(legacy_id)
 
 
-def topics(*, parent_id: str = "", search: str = "",
-           textbook_id: str = "") -> list[dict[str, Any]]:
-    return compat_outline.topics(
-        parent_id=parent_id, search=search, textbook_id=textbook_id
-    )
-
-
-def topic_notes(topic_id: str) -> dict[str, Any]:
-    return compat_outline.topic_notes(topic_id)
-
-
 def list_questions(**filters: Any) -> tuple[list[dict[str, Any]], int]:
     return compat_query.list_questions(**filters)
-
-
-def random_question(**filters: Any) -> dict[str, Any] | None:
-    return compat_query.random_question(**filters)
 
 
 def export_documents() -> list[dict[str, Any]]:

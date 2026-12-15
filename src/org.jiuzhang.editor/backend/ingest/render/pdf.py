@@ -238,29 +238,6 @@ def pdf_page_count(data: bytes, on_crash: Any = None) -> tuple[int, str]:
         job.close()
 
 
-def pdf_page_digest(data: bytes, page_no: int, on_crash: Any = None
-                    ) -> dict[str, Any] | None:
-    """一页 PDF → 纯数据快照（尺寸/文字行/字符/图片框），在子进程里取。
-
-    主进程拿快照做公式坐标判断，再也不用把 PDFium 页面对象留在自己手里；
-    子进程崩了就交 None 并记 pdf_crash，这一题退空坐标，别的题照跑。
-    """
-    if _pdfium is None:
-        return None
-    try:
-        job = run_pdf_job("page_digest", data, extra={"page": int(page_no)})
-    except PdfCrash as crash:
-        _report_crash(crash, on_crash)
-        return None
-    try:
-        payload = job.payload
-        if not isinstance(payload, dict) or int(payload.get("page") or 0) < 1:
-            return None
-        return payload
-    finally:
-        job.close()
-
-
 def _png_from_bitmap(bitmap: Any, raw: bytes | None = None) -> bytes:
     """PDFium 位图 → 纯标准库 PNG 字节（RGB，无依赖 Pillow）。
 

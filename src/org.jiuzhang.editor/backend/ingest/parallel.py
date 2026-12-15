@@ -105,11 +105,6 @@ def engines_local(layout_engine: Any, recognize_engine: Any) -> bool:
     return _layout_local(layout_engine) or _recognize_local(recognize_engine)
 
 
-def resolve_workers(value: Any, layout_engine: Any, recognize_engine: Any) -> int:
-    """请求档 × 引擎落点 → 实际解析池并发数。"""
-    return workers_for(value, local=engines_local(layout_engine, recognize_engine))
-
-
 class ParseGate:
     """解析池闸门：按档位限流，云端与本地走同一套排队规则。
 

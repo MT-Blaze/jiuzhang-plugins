@@ -274,19 +274,6 @@ _warm_pending: dict[str, bool] = {}
 MAX_CANDIDATES = bankscan.MAX_CANDIDATES
 
 
-def _group_counts(groups: Any) -> tuple[int, int]:
-    """按 ``reason`` 拆出「批内重复」与「主库已有」的条数（只数 drop，不数保留者）。"""
-    batch_count = 0
-    bank_count = 0
-    for group in groups or []:
-        drops = group.get("drop") or []
-        if str(group.get("reason") or "") == "batch":
-            batch_count += len(drops)
-        else:
-            bank_count += len(drops)
-    return batch_count, bank_count
-
-
 def _scan_view(stored: dict[str, Any], *, strip_generation: bool) -> dict[str, Any]:
     """缓存行 / 库行 → 对外注解：剥掉内部键，failed 一律如实带 code + retryable。"""
     out = dict(stored)

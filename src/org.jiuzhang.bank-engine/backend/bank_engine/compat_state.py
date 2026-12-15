@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from jzo_plugin_sdk import state as sdk_state
 
@@ -56,30 +56,6 @@ def list_items() -> list[dict[str, Any]]:
         return _read()["items"]
 
 
-def add(plugin_id: str, question_ids: Iterable[str]) -> list[dict[str, Any]]:
-    wanted: list[str] = []
-    for question_id in question_ids:
-        if (isinstance(question_id, str) and question_id.startswith("q_")
-                and question_id not in wanted):
-            wanted.append(question_id)
-    if not wanted:
-        raise BasketError("至少给一个合法的题目 ID")
-    with _lock:
-        items = _read()["items"]
-        existing = {item["question_id"] for item in items}
-        for question_id in wanted:
-            if question_id in existing:
-                continue
-            if len(items) >= MAX_BASKET:
-                raise BasketError(f"题篮最多 {MAX_BASKET} 题，请先移除一些题目。")
-            items.append({
-                "question_id": question_id, "plugin_id": plugin_id, "added_at": now_iso(),
-            })
-            existing.add(question_id)
-        _write(items)
-        return items
-
-
 def remove(question_id: str) -> list[dict[str, Any]]:
     with _lock:
         items = _read()["items"]
@@ -94,29 +70,6 @@ def clear() -> list[dict[str, Any]]:
     with _lock:
         _write([])
         return []
-
-
-def replace(items: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    cleaned: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for item in items:
-        question_id = item.get("question_id")
-        plugin_id = item.get("plugin_id")
-        if not isinstance(question_id, str) or not isinstance(plugin_id, str):
-            continue
-        if question_id in seen:
-            continue
-        seen.add(question_id)
-        cleaned.append({
-            "question_id": question_id,
-            "plugin_id": plugin_id,
-            "added_at": item.get("added_at") or now_iso(),
-        })
-        if len(cleaned) >= MAX_BASKET:
-            break
-    with _lock:
-        _write(cleaned)
-        return cleaned
 
 
 def _workspaces_path() -> Path:
@@ -144,10 +97,8 @@ __all__ = [
     "LOCAL_TZ",
     "MAX_BASKET",
     "active_textbook_id",
-    "add",
     "clear",
     "list_items",
     "now_iso",
     "remove",
-    "replace",
 ]

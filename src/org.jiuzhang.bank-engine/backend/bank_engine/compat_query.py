@@ -256,27 +256,6 @@ def list_questions(
         return compat_doc.assemble(conn, rows), total
 
 
-def random_question(**filters: Any) -> dict[str, Any] | None:
-    with _session() as conn:
-        if not compat_doc.has_stems(conn):
-            return None
-        where, params = _build_where(
-            conn,
-            grade=filters.get("grade", ""), difficulty=filters.get("difficulty", ""),
-            question_type=filters.get("question_type", ""),
-            module=filters.get("module", ""), module_id=filters.get("module_id"),
-            source_kind=filters.get("source_kind", ""),
-            chapter=filters.get("chapter", ""), textbook=filters.get("textbook", ""),
-            topic=filters.get("topic", ""), search=filters.get("search", ""), flag="",
-        )
-        row = conn.execute(
-            "SELECT q.* FROM " + JOIN + " WHERE " + " AND ".join(where)
-            + " ORDER BY RANDOM() LIMIT 1",
-            params,
-        ).fetchone()
-        return compat_doc.assemble(conn, [row])[0] if row is not None else None
-
-
 def export_documents() -> list[dict[str, Any]]:
     documents: list[dict[str, Any]] = []
     page = 1

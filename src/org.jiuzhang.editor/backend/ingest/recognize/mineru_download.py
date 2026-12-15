@@ -235,11 +235,6 @@ def pick_package(blob: bytes) -> tuple[str, dict[str, bytes]]:
     return markdown, images
 
 
-def pick_markdown(blob: bytes) -> str:
-    """结果包 → 整卷 Markdown：优先 ``full.md``，没有就取第一个 .md。"""
-    return pick_package(blob)[0]
-
-
 def _stage(callback: Callable[[dict[str, Any]], None] | None,
            payload: dict[str, Any]) -> None:
     if callback is None:
