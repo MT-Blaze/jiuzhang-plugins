@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from ...ai.recognition import fields as ai_fields
 from ...ai.recognition import type_guard
 from ...pending import assets
 
@@ -60,6 +61,7 @@ def context_of(item: dict[str, Any]) -> dict[str, Any]:
         "type": str(document.get("type") or ""),
         "stem": str(document.get("stem") or "")[:6000],
         "question_no": str((document.get("source") or {}).get("question_no") or ""),
+        "difficulty": str(document.get("difficulty") or ""),
     }
 
 
@@ -99,7 +101,7 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
     只是被读下来），其余（解题等）与认不出的 → `ai_solved`（保守，见
     `answer_extract.source_for_task`）。
     """
-    from ..service import DEFAULT_DIFFICULTY, _document
+    from ..service import _document
 
     options = []
     for option in (question.get("options") or []):
@@ -126,6 +128,7 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
         str(question.get("solution") or ""),
         str(question.get("question_no")
             or (base.get("source") or {}).get("question_no") or ""),
+        difficulty=ai_fields.normalize_difficulty(question.get("difficulty")),
     )
     # _document 只认选项正文；纯图选项的 image_ids 在它之后按标号挂回去。
     ai_options = {str(option.get("key") or "").upper(): option
@@ -137,9 +140,25 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
     # _document 按选项/空位反推题型；AI 已给出合法五型时必须原样保留，
     # 否则 proof 会被降成 solution、multiple_choice 会被答案字母数改成单选。
     document["type"] = kind
-    difficulty = str(question.get("difficulty") or "").upper()
-    if difficulty:
-        document["difficulty"] = difficulty or DEFAULT_DIFFICULTY
+    module_code = str(question.get("module_code") or "").strip()
+    if module_code:
+        extensions = document.setdefault("extensions", {})
+        editor = extensions.setdefault("org.jiuzhang.editor", {})
+        if isinstance(editor, dict):
+            editor["module_code"] = module_code
+    knowledge_ids = question.get("knowledge_point_ids")
+    if isinstance(knowledge_ids, list):
+        ids = [str(item).strip() for item in knowledge_ids if str(item or "").strip()][:8]
+        if ids:
+            taxonomy = document.setdefault("taxonomy", {})
+            if isinstance(taxonomy, dict):
+                taxonomy["knowledge_point_ids"] = ids
+                names = question.get("knowledge_names")
+                if isinstance(names, dict):
+                    kept = {key: str(value) for key, value in names.items()
+                            if key in ids and str(value or "").strip()}
+                    if kept:
+                        taxonomy["knowledge_names"] = kept
     source = dict(base.get("source") or {})
     if question.get("question_no"):
         source["question_no"] = str(question["question_no"])

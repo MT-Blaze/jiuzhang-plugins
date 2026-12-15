@@ -35,6 +35,13 @@
     return ext && typeof ext === "object" ? ext : {};
   }
 
+  /** 缺值/坏值兜底中性档 L3；精简测试只给单档字典时退回该档。 */
+  function fallbackDifficulty() {
+    if (global.JzoEditorRules) return global.JzoEditorRules.fallbackDifficulty(DIFFICULTY_VALUES);
+    if (DIFFICULTY_VALUES.indexOf("L3") >= 0) return "L3";
+    return DIFFICULTY_VALUES[0] || "";
+  }
+
   /** 元数据默认值：从真题结构里摘出辅助栏表单要预填的那一小组字段。 */
   function defaultsOf(item) {
     var question = item.question || {};
@@ -44,7 +51,7 @@
     return {
       type: TYPE_VALUES.indexOf(question.type) >= 0 ? question.type : "",
       // 字典没到时不拿 L1 顶掉原题难度（L5 会被悄悄降级）；有 code 就原样保留。
-      difficulty: String(question.difficulty || "").trim() || DIFFICULTY_VALUES[0] || "",
+      difficulty: String(question.difficulty || "").trim() || fallbackDifficulty(),
       grade: trunc(question.grade, 20),
       paper_title: trunc(source.paper_title, 120),
       question_no: trunc(source.question_no, 20),

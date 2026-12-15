@@ -79,6 +79,12 @@
   border-color: #c9a227;
 }
 
+/* AI 识别给出的模块用淡蓝底边，与自动带出/手动指定区分开；文案里同样写了「AI识别」。 */
+.ed-q-meta-v[data-module-source="ai"] {
+  border-color: #b7c7df;
+  background: #f2f6fc;
+}
+
 .ed-q-meta-v:hover,
 .ed-q-meta-v:focus-visible {
   border-color: var(--accent);

@@ -38,6 +38,10 @@
     var writeBackSourceText = deps.writeBackSourceText;
     var mergeStemSource = deps.mergeStemSource;
     var mergeSolutionSource = deps.mergeSolutionSource;
+    var writeMeta = deps.writeMeta;
+    var refreshQMeta = deps.refreshQMeta;
+    // 元数据候选/写回的纯函数住在兄弟文件；旧测试只加载本文件时自动跳过。
+    var aiMeta = global.JzoEditorAiMeta || null;
 
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
@@ -60,7 +64,6 @@
     var editingId = "";
     var poolStatus = Object.create(null);  // 账号 id → { state: idle|busy|ok|fail, detail }
     var askChoice = null;      // 覆盖确认窗正在等的那次裁决
-    var batchBusy = false;
 
     // ---------------------------------------------------------------- 通用
 
@@ -133,7 +136,8 @@
       var current = item.question && typeof item.question === "object" ? item.question : {};
       var next = Object.assign({}, current);
       var ocr = mode !== "solve";
-      if (ocr && TYPE_VALUES.indexOf(incoming.type) >= 0) {
+      // 识别与解析都可能改判题型（解析先判题型再解题），合法五型都同步到当前题。
+      if (TYPE_VALUES.indexOf(incoming.type) >= 0) {
         next.type = incoming.type;
       }
       var images = [];
@@ -265,6 +269,7 @@
         item.question = nextQuestion;
       }
       carryFigureMeta(item, result, mode);
+      item.aiMetaPending = applyAiMeta(index, result);
       item.source = merged;
       item.aiSource = merged;
       item.parsed = null;
@@ -276,6 +281,21 @@
       return true;
     }
 
+    /** 模型回传的题型/难度/模块/知识点落进元数据草稿；先同步 item.question 兜底。 */
+    function applyAiMeta(index, result) {
+      var item = state.items[index];
+      if (!aiMeta || !item || !result || !result.question) return Promise.resolve(null);
+      var limit = (coreState && coreState.POINT_LIMIT) || 8;
+      return aiMeta.writeBack(item, result.question, {
+        writeMeta: writeMeta,
+        refreshQMeta: refreshQMeta,
+        metaFor: metaFor
+      }, limit, index).then(function (patch) {
+        if (patch && typeof refreshRow === "function") refreshRow(index);
+        return patch;
+      }, function () { return null; });
+    }
+
     /**
      * 静默存回待审池（终极军令 任务三）：识别/解析成功后不再让老师手动点【存为待审】。
      * 只写中转站，不碰主库；校验不过就如实失败，绝不把半截题塞进池子。
@@ -285,35 +305,38 @@
       if (!item || typeof documentFor !== "function" || typeof metaFor !== "function") {
         return Promise.reject(new Error("宿主没有提供待审池写入通道"));
       }
-      var built = documentFor(item, metaFor(item));
-      if (built.problems.length) {
-        return Promise.reject(new Error("还存不进待审池：" + built.problems.slice(0, 3).join("；")));
-      }
-      var payload = {
-        questions: [{ pending_id: item.pendingId || "", question: built.doc }]
-      };
-      if (item.figureAssets && item.figureAssets.length) {
-        payload.questions[0].assets = item.figureAssets;
-      }
-      if (item.batchId) payload.batch_id = item.batchId;
-      return hostCall("pending.save_draft", payload).then(function (result) {
-        var ids = (result && Array.isArray(result.saved_ids)) ? result.saved_ids : [];
-        var saved = result && Array.isArray(result.saved_assets)
-          ? result.saved_assets[0] : null;
-        if (!item.pendingId && ids[0]) item.pendingId = ids[0];
-        // 后端把配图字节写进 pending_assets/ 并换了真实地址：正文与题图条目
-        // 一起换掉，老师保存后立刻能看见图，不必等重新拉池子。
-        applySavedAssetUris(item, built, saved && saved.assets);
-        item.figureAssets = [];
-        item.dirty = false;
-        // 中栏源码里的 asset:// 也要跟着换掉，否则老师看到的是占位而不是刚落的图。
-        if (typeof writeBackSourceText === "function") {
-          writeBackSourceText(item, index, "stem");
+      // 等 AI 元数据先落草稿，再组装保存文档，否则刚识别的难度/模块会漏存。
+      return Promise.resolve(item.aiMetaPending).catch(function () { return null; }).then(function () {
+        var built = documentFor(item, metaFor(item));
+        if (built.problems.length) {
+          return Promise.reject(new Error("还存不进待审池：" + built.problems.slice(0, 3).join("；")));
         }
-        // AI 落地的这一份就是新基线：接下来老师再改答案，才比得出「改过」。
-        global.JzoEditorDocMerge.rememberSaved(item, built.doc);
-        if (typeof refreshRow === "function") refreshRow(index);
-        return result;
+        var payload = {
+          questions: [{ pending_id: item.pendingId || "", question: built.doc }]
+        };
+        if (item.figureAssets && item.figureAssets.length) {
+          payload.questions[0].assets = item.figureAssets;
+        }
+        if (item.batchId) payload.batch_id = item.batchId;
+        return hostCall("pending.save_draft", payload).then(function (result) {
+          var ids = (result && Array.isArray(result.saved_ids)) ? result.saved_ids : [];
+          var saved = result && Array.isArray(result.saved_assets)
+            ? result.saved_assets[0] : null;
+          if (!item.pendingId && ids[0]) item.pendingId = ids[0];
+          // 后端把配图字节写进 pending_assets/ 并换了真实地址：正文与题图条目
+          // 一起换掉，老师保存后立刻能看见图，不必等重新拉池子。
+          applySavedAssetUris(item, built, saved && saved.assets);
+          item.figureAssets = [];
+          item.dirty = false;
+          // 中栏源码里的 asset:// 也要跟着换掉，否则老师看到的是占位而不是刚落的图。
+          if (typeof writeBackSourceText === "function") {
+            writeBackSourceText(item, index, "stem");
+          }
+          // AI 落地的这一份就是新基线：接下来老师再改答案，才比得出「改过」。
+          global.JzoEditorDocMerge.rememberSaved(item, built.doc);
+          if (typeof refreshRow === "function") refreshRow(index);
+          return result;
+        });
       });
     }
 
@@ -363,11 +386,24 @@
         noStem.detail = "";
         return Promise.reject(noStem);
       }
-      return hostCall("ai.recognize", {
-        images: images,
-        context: context,
-        task: task
-      }, AI_TIMEOUT_MS).then(function (result) {
+      function contextWithMeta() {
+        if (!aiMeta) return Promise.resolve(context);
+        var modules = typeof deps.modules === "function" ? deps.modules() : [];
+        var loader = deps.loadKnowledgeCandidates;
+        var points = typeof loader === "function"
+          ? Promise.resolve(loader(context.stem)).catch(function () { return []; })
+          : Promise.resolve([]);
+        return Promise.resolve(points).then(function (rows) {
+          return aiMeta.buildContext(context, state.items[index], modules, rows, metaFor);
+        });
+      }
+      return contextWithMeta().then(function (full) {
+        return hostCall("ai.recognize", {
+          images: images,
+          context: full,
+          task: task
+        }, AI_TIMEOUT_MS);
+      }).then(function (result) {
         if (!result || result.ok !== true) {
           var failure = new Error((result && result.detail) || "模型没有回话");
           failure.detail = String((result && result.detail) || "");
@@ -418,9 +454,13 @@
           button.setAttribute("title", shortError(error) + "（详见底部报错诊断）");
         }
         if (error && error.needsReview) {
-          toast("第 " + (index + 1) + " 题题型待人工确认，已保留在待审", "info");
-          dockWarn("第 " + (index + 1) + " 题 AI " + verb + "未写库：题型无法确认，"
-            + "请在待审里手动选择题型后再存。", errorDetail(error));
+          var copy = aiMeta ? aiMeta.reviewCopy(index, verb, error) : {
+            toast: "第 " + (index + 1) + " 题待人工复核，已保留在待审",
+            dock: "第 " + (index + 1) + " 题 AI " + verb + "未写库：结果未通过复核，"
+              + "请在待审里人工确认后再存。"
+          };
+          toast(copy.toast, "info");
+          dockWarn(copy.dock, errorDetail(error));
         } else {
           toast("第 " + (index + 1) + " 题" + verb + "失败，详见报错诊断", "error");
           dockWarn("第 " + (index + 1) + " 题 AI " + verb + "失败：" + shortError(error), errorDetail(error));
@@ -438,98 +478,13 @@
 
     // ---------------------------------------------------------------- 批量识别
 
-    function report(payload) {
-      publish("editor.batch_review", Object.assign({ action: "ai_batch", from: "canvas" }, payload));
-    }
-
-    function startBatch(targets, overwriteHuman, mode) {
-      batchBusy = true;
-      var task = mode === "solve" ? "solve" : "ocr";
-      var verb = task === "solve" ? "解析" : "识别";
-      var stats = { total: targets.length, applied: 0, skipped: 0, failed: 0 };
-      var firstError = "";
-      var position = 0;
-
-      function step() {
-        if (position >= targets.length) {
-          batchBusy = false;
-          report({
-            phase: "done", mode: task, total: stats.total, applied: stats.applied,
-            skipped: stats.skipped, failed: stats.failed, message: firstError
-          });
-          // 批量只弹一枚总气泡；逐题失败详情已经在报错诊断里。
-          toast("批量 AI " + verb + "完成：成功 " + stats.applied + " · 跳过 "
-            + stats.skipped + " · 失败 " + stats.failed, stats.failed ? "error" : "ok");
-          if (firstError) dockWarn("AI 批量" + verb + "有题目失败，完整原因见报错诊断。", firstError);
-          return;
-        }
-        var index = targets[position];
-        position += 1;
-        if (!overwriteHuman && hasHumanEdits(state.items[index])) {
-          stats.skipped += 1;
-          report({ phase: "progress", index: position, total: stats.total });
-          step();
-          return;
-        }
-        report({ phase: "progress", index: position, total: stats.total });
-        callRecognize(index, task).then(function (result) {
-          if (!applyResult(index, result, task)) throw new Error("模型没有产出正文");
-          return stashQuietly(index);
-        }).then(function () {
-          stats.applied += 1;
-          step();
-        }, function (error) {
-          stats.failed += 1;
-          if (!firstError) firstError = "第 " + (index + 1) + " 题：" + errorDetail(error);
-          step();
-        });
-      }
-      step();
-    }
-
-    function runBatch(mode) {
-      if (batchBusy) return;
-      var task = mode === "solve" ? "solve" : "ocr";
-      var verb = task === "solve" ? "解析" : "识别";
-      if (!state.items.length) {
-        report({ phase: "done", mode: task, total: 0, applied: 0, skipped: 0, failed: 0,
-          message: "这一批还没有题目可" + verb });
-        return;
-      }
-      var targets = [];
-      state.items.forEach(function (item, index) {
-        if (task === "solve") {
-          var parsed = parsedOf(item);
-          if (String(parsed.stem || "").trim()) targets.push(index);
-        } else if (imagesOf(item).length) {
-          targets.push(index);
-        }
-      });
-      if (!targets.length) {
-        report({ phase: "done", mode: task, total: 0, applied: 0, skipped: 0, failed: 0,
-          message: task === "solve"
-            ? "这一批还没有题干可解析：先识别或手输题干"
-            : "这一批没有题图可识别：先框选切题或挂上原卷页图" });
-        toast("批量 AI " + verb + "没有可处理的题目", "error");
-        dockWarn("批量 AI " + verb + "没有可处理的题目。");
-        return;
-      }
-      var human = targets.filter(function (index) { return hasHumanEdits(state.items[index]); });
-      if (!human.length) { startBatch(targets, false, task); return; }
-      askOverwrite("这批里有 " + human.length + " 道题检测到人工修改。要连同它们一起覆盖，还是跳过？",
-        function (choice) {
-          if (choice === "cancel") {
-            report({ phase: "done", mode: task, total: targets.length, applied: 0,
-              skipped: 0, failed: 0, message: "" });
-            return;
-          }
-          startBatch(targets, choice === "overwrite", task);
-        });
-    }
-
-    function runBatchSolve() {
-      runBatch("solve");
-    }
+    // 批量队列住在兄弟文件 ui_ai_copilot_batch.js；旧测试不加载它时退化成空入口。
+    var batchApi = global.JzoEditorAiBatch ? global.JzoEditorAiBatch.create({
+      state: state, publish: publish, toast: toast, dockWarn: dockWarn,
+      parsedOf: parsedOf, imagesOf: imagesOf, hasHumanEdits: hasHumanEdits,
+      askOverwrite: askOverwrite, callRecognize: callRecognize,
+      applyResult: applyResult, stashQuietly: stashQuietly, errorDetail: errorDetail
+    }) : { runBatch: function () {}, runBatchSolve: function () {} };
 
     // ---------------------------------------------------------------- 配置中心
 
@@ -1013,8 +968,8 @@
       hasHumanEdits: hasHumanEdits,
       onBatchReport: onBatchReport,
       openConfig: openConfig,
-      runBatch: runBatch,
-      runBatchSolve: runBatchSolve,
+      runBatch: batchApi.runBatch,
+      runBatchSolve: batchApi.runBatchSolve,
       runSingle: runSingle,
       wireCanvas: wireCanvas,
       wirePanel: wirePanel,

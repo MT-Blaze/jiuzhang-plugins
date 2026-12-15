@@ -39,8 +39,8 @@
     var pluginId = deps.pluginId || "";
     var toast = deps.toast || function () {};
 
-    // 模块来源只认两个值：auto（知识点自动带出）/ manual（老师手改）。
-    var MODULE_SOURCE_LABELS = { auto: "自动带出", manual: "手动指定" };
+    // 模块来源只认三个值：auto（知识点自动带出）/ manual（老师手改）/ ai（AI 识别给出）。
+    var MODULE_SOURCE_LABELS = { auto: "自动带出", manual: "手动指定", ai: "AI识别" };
     // 知识点 code → 已挂模块 code 数组：引擎搜索一次记住，之后本页不再问。
     var moduleCache = {};
     var modulePending = {};
@@ -152,14 +152,16 @@
     function applyAutoModule(item, index) {
       var meta = metaFor ? metaFor(item, {}) : {};
       var source = text(meta.module_source);
-      if (source === "manual") return;
+      // AI 认出的模块与老师手选同级保护，不随知识点自动重算被改掉。
+      if (source === "manual" || source === "ai") return;
       var current = text(meta.module_code);
       if (current && source !== "auto") return;
       var ids = pointIdsOf(meta);
       if (!ids.length) return;
       commonModuleCode(ids, pointNamesOf(meta)).then(function (code) {
         var latest = metaFor ? metaFor(item, {}) : {};
-        if (text(latest.module_source) === "manual") return;
+        var latestSource = text(latest.module_source);
+        if (latestSource === "manual" || latestSource === "ai") return;
         if (text(latest.module_code) !== current) return;
         if (code === current) return;
         if (!writeMeta) return;

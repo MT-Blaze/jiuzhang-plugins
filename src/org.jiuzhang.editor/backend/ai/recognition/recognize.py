@@ -26,7 +26,7 @@ from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
 from ...ingest.intake import tables
-from . import figures, type_guard
+from . import fields, figures, type_guard
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +62,9 @@ SYSTEM_PROMPT = (
 - "answer": 原图里印出的答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果）；图里没有答案就留空串
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
-- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（拿不准就 "L2"）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（按题目真实难度客观判定：L1 基础识记、L2 常规应用、L3 中等综合、L4 较难综合、L5 压轴/新定义；拿不准给空串）
+- "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
+- "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
 - "figures": 题干/选项/解析里的图片清单，没有图就给空数组。每一项：
   {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
@@ -93,12 +95,20 @@ SYSTEM_PROMPT = (
 """
 )
 
-SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责补答案与解析，不改题干、不改选项。
-只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题，你只负责判定题型、补答案与解析；不改题干、不改选项。
+先判题型、再按题型解题并复核答案；只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
-- "solution": 完整解析正文：推导步骤，公式用 $...$；正文里不要用文字描述替代图；
-- "answer": 最终答案（选择题把正确字母按字母序写成连续串，多选写连续字母如 AD；
-  只有一个正确才写一个字母；填空题写最终值，解答题写最终结果）；
+- "type": "single_choice" | "multiple_choice" | "fill_blank" | "solution" | "proof"（先从题干文字、设问方式与选项结构独立判定，禁止用答案字母个数反推）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（按题目真实难度客观判定：L1 基础识记、L2 常规应用、L3 中等综合、L4 较难综合、L5 压轴/新定义；拿不准给空串）
+- "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
+- "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
+- "option_checks": 选择题必须输出数组并逐个覆盖每个选项：{"key":"A","verdict":"true"|"false","reason":"具体依据"}；
+  非选择题给空数组。verdict=true 要写出成立的计算/推导/性质依据；verdict=false 要写出不成立的具体反例或验证；
+  reason 禁止写「答案就是 A」「故选 A」「与答案一致」「该项正确」这类空话或循环论证，必须写清可核验的具体理由；
+- "answer": 最终答案，必须由逐项复核推出且与 option_checks 完全一致：
+  单选只能 1 个字母（恰有 1 个 true）；多选只能写必然成立的选项、至少 2 个字母，字母集合必须等于 verdict=true 的集合；
+  填空写最终值；解答/证明写最终结论；
+- "solution": 完整解析正文：先说明题型判断依据，再按题型推导步骤，公式用 $...$；正文里不要用文字描述替代图；
 - "figures": 解析里要用到的图片清单，没有就给空数组。每一项：
   {"id":"F1","role":"solution","option_key":"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
@@ -123,12 +133,68 @@ SOLVE_SYSTEM_PROMPT = r"""你是数学解题助手。老师已经录好一道题
 - 不要用 Markdown 竖线表，也不要写 \begin{tabular} 等环境；单元格公式仍用 $...$；
 - 每行单元格个数保持一致；原图是合并单元格时，内容写在那一行最左的格里，其余格留空。
 铁律：
-1. 数学事实必须正确；题干已给答案时以其为准，只补推导，不另造答案。
-2. 不得编造题干里没有的条件、数值或图形；信息不足就在解析里说明。
-3. 解析不能为空；答案只写在最后一行，且必须与解析正文推导出的结论一致。
-4. 选择题可能有不止一个正确选项：不要默认只有一个，也不要因为题目常见就只写一个；
-   以你逐项判断的结果为准，把所有正确字母写全。
+1. 数学事实必须正确；题干里的旧答案不作为依据，必须从头独立推导、逐项验证，绝不照抄旧答案。
+2. 不得编造题干里没有的条件、数值或图形；信息不足就在解析里说明，无法确定答案就留空，绝不猜一个答案。
+3. 解析不能为空；答案只写在最后一行，且必须与解析正文推导出的结论、option_checks 的逐项结论一致。
+4. 选择题严禁循环论证：多选只在每个选中项都被独立证明成立、其余项都能给出反例时才选；
+   同一道题里若既像单选又像多选，先按题干文字与选项结构定题型；拿不准就把 type 留空串让系统交人工复核。
 """
+
+
+def _module_brief(value: Any) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        code = _raw_text(item.get("code") or item.get("module_code")
+                          or item.get("id"), 64)
+        if not code or code.casefold() in seen:
+            continue
+        seen.add(code.casefold())
+        rows.append({"code": code, "name": _raw_text(item.get("name"), 80)})
+    return rows
+
+
+def _knowledge_brief(value: Any) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        point_id = _raw_text(item.get("id") or item.get("point_id")
+                             or item.get("code"), 64)
+        code = _raw_text(item.get("code") or item.get("id")
+                         or item.get("point_id"), 64)
+        name = _raw_text(item.get("name"), 80)
+        if not point_id or not (code or name) or point_id.casefold() in seen:
+            continue
+        seen.add(point_id.casefold())
+        rows.append({"id": point_id, "code": code, "name": name})
+    return rows
+
+
+def _candidates_of(context: dict[str, Any] | None) -> dict[str, Any]:
+    ctx = context if isinstance(context, dict) else {}
+    modules = _module_brief(ctx.get("modules") or ctx.get("module_options"))
+    points = _knowledge_brief(
+        ctx.get("knowledge_points") or ctx.get("knowledge_options"))
+    result: dict[str, Any] = {}
+    if modules:
+        result["modules"] = modules
+    if points:
+        result["knowledge_points"] = points
+    return result
+
+
+def _candidate_context(context: dict[str, Any] | None) -> dict[str, Any]:
+    """字段归一用的上下文：只带候选字典，不混入旧题目答案/题型。"""
+    ctx = context if isinstance(context, dict) else {}
+    result = _candidates_of(ctx)
+    difficulty = fields.valid_difficulty(ctx.get("difficulty"))
+    if difficulty:
+        result["difficulty"] = difficulty
+    return result
 
 
 def _mark_answer(question: dict[str, Any], task: str) -> dict[str, Any]:
@@ -296,11 +362,11 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         solution = solution.get("content") or solution.get("final") or ""
 
     question_no = _raw_text(document.get("question_no") or context.get("question_no"), 20)
-    difficulty = _raw_text(document.get("difficulty"), 4).upper()
-    if difficulty not in DIFFICULTIES:
-        difficulty = _raw_text(context.get("difficulty"), 4).upper()
-    if difficulty not in DIFFICULTIES:
-        difficulty = "L2"
+    normalized_fields = fields.normalize_ai_fields(document, context, warnings)
+    difficulty = normalized_fields["difficulty"]
+    module_code = normalized_fields["module_code"]
+    knowledge_ids = normalized_fields["knowledge_point_ids"]
+    knowledge_names = normalized_fields["knowledge_names"]
 
     cleaned = question_text.clean_recognized_text(stem, kind, "题干")
     warnings.extend(cleaned["warnings"])
@@ -323,6 +389,11 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         "question_no": question_no,
         "difficulty": difficulty,
     }
+    if module_code:
+        question["module_code"] = module_code
+    if knowledge_ids:
+        question["knowledge_point_ids"] = knowledge_ids
+        question["knowledge_names"] = knowledge_names
     if figure_list:
         figures.apply(question, figure_list, images or [], warnings, figure_assets)
     # 兜底：题干/选项/解析里的表格一律落地成 tabular（幂等，前一步已换过的不变）。
@@ -339,13 +410,18 @@ def _context_question(context: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(option, dict):
             continue
         content = _raw_text(option.get("content"), 2000)
-        if not content:
+        image_ids = option.get("image_ids")
+        if not content and not image_ids:
             continue
         key = _raw_text(option.get("key"), 4) or OPTION_KEYS[min(index, len(OPTION_KEYS) - 1)]
-        options.append({"key": key, "content": content})
-    if kind not in ("single_choice", "multiple_choice"):
+        item = {"key": key, "content": content}
+        if isinstance(image_ids, list) and image_ids:
+            item["image_ids"] = [str(value) for value in image_ids if str(value or "").strip()]
+        options.append(item)
+    # 旧题型可能把选择题误录成 solution：选项是解题时判题型的证据，不能因旧题型丢掉。
+    if len(options) < 2:
         options = []
-    difficulty = _raw_text((context or {}).get("difficulty"), 4).upper()
+    difficulty = fields.valid_difficulty((context or {}).get("difficulty"))
     return {
         "type": kind,
         "stem": _raw_text((context or {}).get("stem"), 8000),
@@ -353,7 +429,7 @@ def _context_question(context: dict[str, Any]) -> dict[str, Any]:
         "answer": _raw_text((context or {}).get("answer"), 2000),
         "solution": _raw_text((context or {}).get("solution"), 8000),
         "question_no": _raw_text((context or {}).get("question_no"), 20),
-        "difficulty": difficulty if difficulty in DIFFICULTIES else "L2",
+        "difficulty": difficulty or fields.NEUTRAL_DIFFICULTY,
     }
 
 
@@ -372,52 +448,69 @@ def _split_answer_line(text: str) -> tuple[str, str]:
     return str(text or "").strip(), ""
 
 
-def _parse_solve_content(content: str) -> tuple[str, str, str, str, list[Any]]:
-    """模型输出 → (解析正文, 答案, 答案来源, note, 原始 figures)。
-
-    JSON 契约里有 solution / answer / figures；模型若仍按旧契约只吐
-    「正文 + 末尾答案行」，也照样能读，figures 为空。答案来源只有两种：
-    solution（末尾答案行）与 fallback（模型 answer 字段），调用方把后者如实标出去。
-    """
+def _solve_document_of(content: str) -> dict[str, Any] | None:
+    """解题输出 → 原始字段对象；非 JSON 文本套进旧契约，缺 type 由门禁交人工。"""
     text = str(content or "").strip()
-    document: dict[str, Any] | None = None
     fenced = _strip_fences(text)
     if fenced.lstrip().startswith("{"):
         try:
             loaded = wire.loads(fenced)
         except (TypeError, ValueError):
-            loaded = None
-        if isinstance(loaded, dict):
-            document = loaded
-    if document is not None:
-        solution = document.get("solution")
-        if solution is None:
-            solution = document.get("analysis")
-        if isinstance(solution, dict):
-            solution = solution.get("content") or solution.get("final") or ""
-        raw_figures = document.get("figures")
-        figures_list = raw_figures if isinstance(raw_figures, list) else []
-        body, from_tail = _split_answer_line(str(solution or ""))
-        note = _raw_text(document.get("note"), 200)
-        if from_tail:
-            return body, from_tail, "solution", note, figures_list
-        return (str(solution or "").strip(),
-                type_guard.answer_text(document.get("answer")).strip(),
-                "fallback", note, figures_list)
+            return None
+        return loaded if isinstance(loaded, dict) else None
     body, from_tail = _split_answer_line(text)
+    return {"solution": body, "answer": from_tail,
+            "_answer_from_tail": bool(from_tail)}
+
+
+def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any]]:
+    solution = document.get("solution")
+    if solution is None:
+        solution = document.get("analysis")
+    if isinstance(solution, dict):
+        solution = solution.get("content") or solution.get("final") or ""
+    raw_figures = document.get("figures")
+    figures_list = raw_figures if isinstance(raw_figures, list) else []
+    body, from_tail = _split_answer_line(str(solution or ""))
+    note = _raw_text(document.get("note"), 200)
+    answer_field = type_guard.answer_text(document.get("answer")).strip()
     if from_tail:
-        return body, from_tail, "solution", "", []
-    return body, "", "fallback", "", []
+        return body, from_tail, "solution", note, figures_list
+    if document.get("_answer_from_tail") and answer_field:
+        return str(solution or "").strip(), answer_field, "solution", note, figures_list
+    return str(solution or "").strip(), answer_field, "fallback", note, figures_list
+
+
+def _parse_solve_content(content: str) -> tuple[str, str, str, str, list[Any]]:
+    """兼容旧调用：模型输出 → (解析正文, 答案, 答案来源, note, 原始 figures)。"""
+    document = _solve_document_of(content)
+    if document is None:
+        text = str(content or "").strip()
+        body, from_tail = _split_answer_line(text)
+        if from_tail:
+            return body, from_tail, "solution", "", []
+        return body, "", "fallback", "", []
+    return _solve_parts(document)
+
+
+def _solve_retry_prompt(code: str, detail: str) -> str:
+    label = "题型判定" if code == "TYPE_NEEDS_REVIEW" else "答案复核"
+    return (
+        "\n上一轮未通过%s：%s。\n请重新按字段输出一个 JSON 对象：先独立判定 type（题干文字、设问、"
+        "选项结构），再逐项验证 option_checks（覆盖每个选项，写具体依据/反例，禁止循环论证），"
+        "answer 必须等于 verdict=true 的选项且与题型匹配（单选恰 1 个、多选至少 2 个必然成立项），"
+        "solution 末尾写「答案：<答案>」。"
+        % (label, detail)
+    )
 
 
 async def solve(context: dict[str, Any] | None = None,
                 images: list[str] | None = None) -> dict[str, Any]:
-    """【解析本题】：只补答案与解析，题干与选项原样保留。
+    """【解析本题】：先判题型，再按题型补答案与解析，题干与选项原样保留。
 
-    题图是可选的：有图才允许模型在解析里复用图里真实看得见的图（figures 只能
-    role=solution）；没图就纯文字解题，figures 必须为空——绝不凭空生成原卷解析图。
-    答案与解析来自同一份输出——解析正文末尾的「答案：」行是唯一答案来源，
-    抽不到才回退模型 answer 字段（answer_source=fallback），两者不会互相矛盾。
+    不把旧题型和旧答案交给模型，避免照着旧结论自圆其说；模型输出必须过题型
+    白名单与选择题逐项复核门禁（单选恰 1 项、多选至少 2 项且答案字母与
+    verdict=true 集合完全一致），不通过先纠错重试一次，仍不通过就交人工复核。
     """
     question = _context_question(context or {})
     if not question["stem"]:
@@ -426,7 +519,7 @@ async def solve(context: dict[str, Any] | None = None,
     if not binding.is_configured:
         return {
             "ok": False,
-            "detail": "「解题」还没指派可用的模型：先在【API 配置】里填账号、指派任务并保存。",
+            "detail": "「解题」还没指派可用的模型：先在【API 配置】填账号、指派任务并保存。",
         }
     source_images: list[str] = []
     for uri in (images or [])[:MAX_IMAGES]:
@@ -434,13 +527,15 @@ async def solve(context: dict[str, Any] | None = None,
         if not data_url:
             return {"ok": False, "detail": f"题图没读出来：{reason}"}
         source_images.append(data_url)
-    # 不把录入的题型交给模型：第 9–12 题正是被录成 single_choice 的多选题，
-    # 把 type 一起发过去，模型会照着「本题为单选题」自圆其说，只肯写一个字母。
-    payload = {
+    candidate_ctx = _candidate_context(context or {})
+    payload: dict[str, Any] = {
         "stem": question["stem"],
         "options": question["options"],
-        "answer": question["answer"],
     }
+    if candidate_ctx.get("modules"):
+        payload["module_candidates"] = candidate_ctx["modules"]
+    if candidate_ctx.get("knowledge_points"):
+        payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
     client = OpenAICompatibleProvider(
         api_key=binding.api_key,
         base_url=binding.base_url,
@@ -463,16 +558,29 @@ async def solve(context: dict[str, Any] | None = None,
     content = ""
     attempts = 0
     started = time.monotonic()
-    for attempt in range(2):
-        attempts = attempt + 1
+    result: dict[str, Any] = {}
+    retry_suffix = ""
+    trunc_retry_used = False
+    verify_retry_used = False
+    reasoning_difficulty = fields.valid_difficulty((context or {}).get("difficulty")) or "L1"
+    document: dict[str, Any] | None = None
+    kind = ""
+    answer_text = ""
+    answer_source = "fallback"
+    note_text = ""
+    raw_figures: list[Any] = []
+    solution_body = ""
+    for _ in range(4):
+        attempts += 1
         try:
             result = await client.chat_completion(
                 system_prompt=SOLVE_SYSTEM_PROMPT,
-                user_message=user_message + (SOLVE_RETRY_SUFFIX if attempt else ""),
+                user_message=user_message + retry_suffix,
                 temperature=0.1,
                 max_tokens=SOLVE_MAX_TOKENS,
                 images=source_images,
                 task=binding.task,
+                reasoning_difficulty=reasoning_difficulty,
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
@@ -481,86 +589,130 @@ async def solve(context: dict[str, Any] | None = None,
         usage["completion_tokens"] += int(used.get("completion_tokens") or 0)
         finish_reason = str(result.get("finish_reason") or "").strip().lower()
         content = str(result.get("content") or "")
-        if finish_reason in TRUNCATED_FINISH_REASONS and attempt == 0:
+        if finish_reason in TRUNCATED_FINISH_REASONS:
+            if not trunc_retry_used:
+                trunc_retry_used = True
+                retry_suffix = SOLVE_RETRY_SUFFIX
+                logger.warning(
+                    "solve 输出被截断，按缩减提示重试一次：model=%s finish_reason=%s usage=%s",
+                    binding.model, finish_reason, usage,
+                )
+                continue
+            elapsed_ms = int((time.monotonic() - started) * 1000)
             logger.warning(
-                "solve 输出被截断，按缩减提示重试一次：model=%s finish_reason=%s usage=%s",
-                binding.model, finish_reason, usage,
+                "solve 连续两次被截断：model=%s finish_reason=%s usage=%s elapsed_ms=%d",
+                binding.model, finish_reason, usage, elapsed_ms,
+            )
+            return {
+                "ok": False,
+                "code": "truncated",
+                "detail": "模型输出被截断（finish_reason=%s，已重试一次仍截断）：解析太长，"
+                          "建议拆成小问，或换输出上限更大的模型。" % (finish_reason or "length"),
+                "finish_reason": finish_reason,
+                "usage": usage,
+                "attempts": attempts,
+            }
+
+        document = _solve_document_of(content)
+        gate_code = ""
+        gate_detail = ""
+        if document is None:
+            gate_code = "ANSWER_NEEDS_REVIEW"
+            gate_detail = "模型返回的 JSON 无法解析，不能当作完整答卷落库"
+        else:
+            solution_body, answer_text, answer_source, note_text, raw_figures = (
+                _solve_parts(document))
+            solution_body = _clean_text(solution_body, 8000)
+            answer_text = _clean_text(answer_text, 2000)
+            if not solution_body:
+                gate_code = "ANSWER_NEEDS_REVIEW"
+                gate_detail = "模型没给出解析正文"
+            elif not answer_text:
+                gate_code = "ANSWER_NEEDS_REVIEW"
+                gate_detail = "模型没给出答案（末尾「答案：」行与 answer 字段都为空）"
+            else:
+                kind, reason = type_guard.resolve_type(
+                    document.get("type"), options=question["options"],
+                    answer=answer_text)
+                if kind is None:
+                    gate_code = "TYPE_NEEDS_REVIEW"
+                    gate_detail = reason
+                else:
+                    passed, gate_code, gate_detail, _selected = (
+                        type_guard.verify_choice_answer(
+                            kind, question["stem"], question["options"],
+                            answer_text, document.get("option_checks")))
+                    if passed:
+                        break
+        if not verify_retry_used:
+            verify_retry_used = True
+            retry_suffix = _solve_retry_prompt(gate_code, gate_detail)
+            logger.warning(
+                "solve 未过门禁，纠错重试一次：code=%s detail=%s model=%s",
+                gate_code, gate_detail, binding.model,
             )
             continue
-        break
-    elapsed_ms = int((time.monotonic() - started) * 1000)
-    if finish_reason in TRUNCATED_FINISH_REASONS:
-        # 连续两次截断：如实失败并留下 code，绝不把半截解析当成功写库。
+        elapsed_ms = int((time.monotonic() - started) * 1000)
         logger.warning(
-            "solve 连续两次被截断：model=%s finish_reason=%s usage=%s elapsed_ms=%d",
-            binding.model, finish_reason, usage, elapsed_ms,
+            "solve 门禁未过：code=%s detail=%s model=%s usage=%s elapsed_ms=%d",
+            gate_code, gate_detail, binding.model, usage, elapsed_ms,
         )
         return {
             "ok": False,
-            "code": "truncated",
-            "detail": "模型输出被截断（finish_reason=%s，已重试一次仍截断）：解析太长，"
-                      "建议拆成小问，或换输出上限更大的模型。" % (finish_reason or "length"),
+            "code": gate_code or "ANSWER_NEEDS_REVIEW",
+            "needs_review": True,
+            "detail": "%s。本题保留在待审，请人工核对题型与答案后再存。" % gate_detail,
             "finish_reason": finish_reason,
             "usage": usage,
             "attempts": attempts,
+            "elapsed_ms": elapsed_ms,
         }
 
-    solution_body, answer_text, answer_source, note_text, raw_figures = _parse_solve_content(content)
-    solution_body = _clean_text(solution_body, 8000)
-    answer_text = _clean_text(answer_text, 2000)
-    if not solution_body:
-        return {"ok": False, "detail": "模型没给出解析正文；题干可能不完整，补全后再试。"}
-    if not answer_text:
-        head = content.lstrip()[:1]
-        detail = ("模型返回的 JSON 不完整（很可能被截断），末尾也没有「答案：」行："
-                  if head == "{" else "模型没在解析末尾写「答案：…」行：")
-        logger.warning(
-            "solve 没拿到答案：model=%s finish_reason=%s usage=%s",
-            binding.model, finish_reason, usage,
-        )
-        return {
-            "ok": False,
-            "code": "no_answer",
-            "detail": detail + content[:500],
-            "finish_reason": finish_reason,
-            "usage": usage,
-            "attempts": attempts,
-        }
+    if document is None or not kind:
+        return {"ok": False, "detail": "模型没给出可用的解题结果。"}
+    elapsed_ms = int((time.monotonic() - started) * 1000)
+    warnings: list[str] = []
+    normalized = fields.normalize_ai_fields(document, candidate_ctx, warnings)
     polished = question_text.clean_recognized_text(solution_body, "", "解析")
     solution_text = polished["text"]
     figure_assets: list[dict[str, Any]] = []
     figure_warnings: list[str] = []
-    # 就算 figures 是空的也走一遍：解析里若只剩孤零零的 {{fig:F1}}，要显性换成
-    # 「未定义」说明，绝不让占位符漏进文本区。
     solver_doc: dict[str, Any] = {"solution": solution_text, "images": []}
     figures.apply(solver_doc, raw_figures, source_images, figure_warnings,
                   figure_assets, only_role="solution")
     solution_text = str(solver_doc.get("solution") or "")
     if solver_doc.get("images"):
         question["images"] = solver_doc["images"]
-    # 题型双重判定：题干标题优先，答案字母数兜底；只动选择题，填空/解答题的答案不参与。
-    kind, type_source, type_conflict = type_guard.decide_choice_type(
-        question["type"], question["stem"], answer_text, question["options"])
+    old_kind = question["type"]
+    type_source = "ai"
+    type_conflict = old_kind in QUESTION_TYPES and old_kind != kind
     if type_conflict:
         logger.warning(
-            "题型冲突，以判据为准：model=%s raw=%s final=%s source=%s stem=%s",
-            binding.model, question["type"], kind, type_source, question["stem"][:60],
+            "题型由 AI 复核改判：model=%s raw=%s final=%s stem=%s",
+            binding.model, old_kind, kind, question["stem"][:60],
         )
     question["type"] = kind
     question["answer"] = answer_text
     question["solution"] = solution_text
+    question["difficulty"] = normalized["difficulty"]
+    if normalized["module_code"]:
+        question["module_code"] = normalized["module_code"]
+    if normalized["knowledge_point_ids"]:
+        question["knowledge_point_ids"] = normalized["knowledge_point_ids"]
+        question["knowledge_names"] = normalized["knowledge_names"]
     # 解析表格兜底成 tabular：题干/选项照原样，重复转换无害。
     tables.convert_fields(question)
     _mark_answer(question, "solve")
     note = _raw_text(note_text, 200)
-    warnings = list(polished["warnings"]) + figure_warnings
+    warnings = list(polished["warnings"]) + list(warnings) + figure_warnings
     if warnings:
         note = "；".join(([note] if note else []) + warnings)
     logger.info(
         "solve ok model=%s attempts=%d finish_reason=%s answer_source=%s type=%s "
-        "type_source=%s prompt_tokens=%d completion_tokens=%d elapsed_ms=%d",
+        "type_source=%s difficulty=%s prompt_tokens=%d completion_tokens=%d elapsed_ms=%d",
         binding.model, attempts, finish_reason, answer_source, kind, type_source,
-        usage["prompt_tokens"], usage["completion_tokens"], elapsed_ms,
+        normalized["difficulty"], usage["prompt_tokens"], usage["completion_tokens"],
+        elapsed_ms,
     )
     return {
         "ok": True,
@@ -609,11 +761,27 @@ async def recognize(
     if not source_images:
         return {"ok": False, "detail": "这道题没有题图可识别：先框选切题或挂上原卷页图。"}
 
-    payload = dict(context or {})
+    raw_context = context if isinstance(context, dict) else {}
+    candidate_ctx = _candidates_of(raw_context)
+    # 旧题型/旧答案/旧难度不进模型上下文，避免先入为主；只给题干、选项、题号与候选字典。
+    payload: dict[str, Any] = {}
+    for key in ("stem", "options", "question_no"):
+        if raw_context.get(key) not in (None, "", []):
+            payload[key] = raw_context.get(key)
+    if candidate_ctx.get("modules"):
+        payload["module_candidates"] = candidate_ctx["modules"]
+    if candidate_ctx.get("knowledge_points"):
+        payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
     if len(wire.dumps(payload, ensure_ascii=False)) > MAX_CONTEXT_CHARS:
-        payload = {"type": payload.get("type"), "stem": str(payload.get("stem") or "")[:6000]}
+        payload = {"stem": str(raw_context.get("stem") or "")[:6000]}
+        if candidate_ctx.get("modules"):
+            payload["module_candidates"] = candidate_ctx["modules"]
+        if candidate_ctx.get("knowledge_points"):
+            payload["knowledge_candidates"] = candidate_ctx["knowledge_points"]
+    normalize_context = _candidate_context(raw_context)
+    reasoning_difficulty = fields.valid_difficulty(raw_context.get("difficulty")) or "L1"
     base_message = (
-        "已有信息（可能为空，仅作对照；以图为准）：\n"
+        "已有信息（可能为空，仅作对照；以图为准；题型/难度/模块/知识点请独立判断）：\n"
         + wire.dumps(payload, ensure_ascii=False)
         + "\n本次输入共 %d 张图，按发送顺序从 0 编号；第 0 张是本题题目截图。"
           "figures 的 bbox 一律以 image_index 指定的那张图为基准，未写 image_index 默认第 0 张。"
@@ -639,6 +807,7 @@ async def recognize(
                 images=source_images,
                 task=binding.task,
                 spot=spot,
+                reasoning_difficulty=reasoning_difficulty,
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
@@ -657,7 +826,7 @@ async def recognize(
         figure_assets: list[dict[str, Any]] = []
         try:
             question = normalize_question(
-                document, payload, warnings, images=source_images,
+                document, normalize_context, warnings, images=source_images,
                 figure_assets=figure_assets)
         except type_guard.TypeUnresolved as exc:
             if attempt == 0:

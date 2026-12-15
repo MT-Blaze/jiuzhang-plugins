@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 
 from jzo_plugin_sdk import wire
 from .. import providers
+from . import reasoning
 from . import usage as ai_usage
 from .provider import AIProvider
 
@@ -35,6 +36,41 @@ def _timeout_from_env() -> int:
 
 
 AI_TIMEOUT = _timeout_from_env()
+
+
+def build_chat_payload(
+    target_model: str,
+    system_prompt: str,
+    user_part: dict[str, Any],
+    temperature: float,
+    max_tokens: int | None = None,
+    stream: bool = False,
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | dict[str, Any] | None = None,
+    *,
+    base_url: str = "",
+    reasoning_difficulty: str = "",
+) -> dict[str, Any]:
+    """纯函数拼 chat/completions 请求体；思考档位只按供应商登记阶梯发字段。"""
+    payload: dict[str, Any] = {
+        "model": target_model,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            user_part,
+        ],
+        "temperature": temperature,
+    }
+    if max_tokens is not None:
+        payload["max_tokens"] = max_tokens
+    if stream:
+        payload["stream"] = True
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = tool_choice or "auto"
+    if reasoning_difficulty:
+        payload.update(reasoning.payload_fields(
+            base_url, target_model, reasoning_difficulty))
+    return payload
 
 
 def _log_usage(task: str, model: str, usage: Any, started: float,
@@ -94,6 +130,7 @@ class OpenAICompatibleProvider(AIProvider):
         task: str = "",
         note: str = "",
         spot: str = "",
+        reasoning_difficulty: str = "",
     ) -> dict[str, Any]:
         """调用大模型完成对话。
 
@@ -111,6 +148,8 @@ class OpenAICompatibleProvider(AIProvider):
                 只用于运行日志标签——三种解析调用靠它区分。
             note: 追加进日志尾部的说明（如「旧注册表回退」）；「账号 @ 端点」总在它前面。
             spot: 这次调用的定位（「第 3 页」/「第 5 题」），紧跟标签打在日志里。
+            reasoning_difficulty: 题目难度 L1–L5；按供应商实际思考档位阶梯映射后
+                写入请求体（不认识的供应商不发专属参数）。
 
         Returns:
             {
@@ -158,21 +197,11 @@ class OpenAICompatibleProvider(AIProvider):
             user_part: Any = {"role": "user", "content": content}
         else:
             user_part = {"role": "user", "content": user_message}
-        payload: dict[str, Any] = {
-            "model": target_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                user_part,
-            ],
-            "temperature": temperature,
-        }
-        if max_tokens is not None:
-            payload["max_tokens"] = max_tokens
-        if stream:
-            payload["stream"] = True
-        if tools:
-            payload["tools"] = tools
-            payload["tool_choice"] = tool_choice or "auto"
+        payload = build_chat_payload(
+            target_model, system_prompt, user_part, temperature,
+            max_tokens=max_tokens, stream=stream, tools=tools,
+            tool_choice=tool_choice, base_url=self._base_url,
+            reasoning_difficulty=reasoning_difficulty)
 
         data = wire.dumps(payload).encode("utf-8")
 
@@ -276,6 +305,8 @@ async def chat_completion(
     images: list[str] | None = None,
     task: str = "",
     note: str = "",
+    spot: str = "",
+    reasoning_difficulty: str = "",
 ) -> dict[str, Any]:
     """向后兼容的模块级函数，委托给当前活跃 Provider。"""
     return await get_client().chat_completion(
@@ -290,6 +321,8 @@ async def chat_completion(
         images=images,
         task=task,
         note=note,
+        spot=spot,
+        reasoning_difficulty=reasoning_difficulty,
     )
 
 

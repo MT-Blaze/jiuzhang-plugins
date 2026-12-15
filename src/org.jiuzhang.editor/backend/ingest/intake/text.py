@@ -41,8 +41,8 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_FILES = 20
 # 单张图片的上限（OCR 走网络，再大也没意义）。
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-# 难度只能先给一个默认档：机器不许替老师判断题目难不难。
-DEFAULT_DIFFICULTY = "L2"
+# 难度只能先给一个中性默认档（L3），不偏易也不偏难；机器不替老师判难度。
+DEFAULT_DIFFICULTY = "L3"
 
 TEXT_SUFFIXES = (".tex", ".md", ".markdown", ".txt", ".text")
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp")
@@ -206,7 +206,8 @@ def _strip_multi_marks(text: str) -> str:
 
 def _document(stem: str, options: list[dict[str, str]], answer_text: str,
               blanks: int, solution: str = "", question_no: str = "",
-              warnings: list[str] | None = None, section: str = "") -> dict[str, Any]:
+              warnings: list[str] | None = None, section: str = "",
+              difficulty: str = "") -> dict[str, Any]:
     """按解析结果拼一道**契约口径**的题目文档。
 
     ``section`` 是整卷扫描时跟踪到的大题题型（权威判据）；空串才退回按选项/
@@ -285,7 +286,10 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         polished = question_text.clean_recognized_text(option["content"], "", label)
         option["content"] = polished["text"]
         warnings.extend(polished["warnings"])
-    document: dict[str, Any] = {"stem": stem, "difficulty": DEFAULT_DIFFICULTY}
+    level = str(difficulty or "").strip().upper()
+    if level not in ("L1", "L2", "L3", "L4", "L5"):
+        level = DEFAULT_DIFFICULTY
+    document: dict[str, Any] = {"stem": stem, "difficulty": level}
     if clean_options:
         document["type"] = kind
         document["options"] = clean_options

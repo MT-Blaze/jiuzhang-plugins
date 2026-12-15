@@ -401,6 +401,31 @@
   var scheduleRender = uiColumns.scheduleRender;
   var syncScroll = uiColumns.syncScroll;
 
+  // AI 识别用的知识点候选：整本字典按 200 一页拉一次并行缓存（真实字典约 347 条），
+  // 真正发给模型的由 ui_ai_copilot_meta.js 按题干只挑最多 12 条，避免白烧 token。
+  var knowledgeDictionary = null;
+  function loadKnowledgeCandidates() {
+    if (knowledgeDictionary) return knowledgeDictionary;
+    function loadPage(offset, acc) {
+      return hostCall("bank.engine_knowledge", { q: "", limit: 200, offset: offset })
+        .then(function (result) {
+          var items = result && Array.isArray(result.items) ? result.items : [];
+          var merged = acc.concat(items);
+          var total = Number(result && result.total) || 0;
+          if (items.length && merged.length < total && acc.length < 2000) {
+            return loadPage(offset + items.length, merged);
+          }
+          return merged;
+        });
+    }
+    knowledgeDictionary = loadPage(0, []);
+    knowledgeDictionary.catch(function () { knowledgeDictionary = null; });
+    return knowledgeDictionary;
+  }
+  function engineModules() {
+    return (coreState.panel.engineMeta && coreState.panel.engineMeta.modules) || coreState.MODULE_FALLBACK;
+  }
+
   // 终极军令 任务一/三：API 配置中心 + 单题/批量识别。独立一整块，可整块下架。
   var uiAiCopilot = window.JzoEditorAiCopilot.create({
     bindSwitcher: uiModal.bindSwitcher, setSwitcher: uiModal.setSwitcher,
@@ -418,13 +443,17 @@
     mergeSolutionSource: coreExamSource.mergeSolutionSource,
     mergeStemSource: coreExamSource.mergeStemSource,
     metaFor: metaFor,
+    loadKnowledgeCandidates: loadKnowledgeCandidates,
+    modules: engineModules,
     openModal: openModal,
     openView: uiModal.openView, closeView: uiModal.closeView,
     parsedOf: uiColumns.parsedOf,
     publish: publish,
+    refreshQMeta: uiColumns.refreshQMeta,
     refreshRow: uiColumns.refreshRow,
     toast: toast,
     writeBackSourceText: uiColumns.writeBackSourceText,
+    writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
   });
 
   // 收集筐宽度改为跟文件名自适应，两栏之间的手动分栏拖动已停用（ui_batch_split.js 不加载）。

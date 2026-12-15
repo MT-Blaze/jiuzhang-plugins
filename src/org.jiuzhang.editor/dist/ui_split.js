@@ -30,7 +30,7 @@
         schema_version: "2.0",
         type: "solution",
         stem: "（框选切题：已从原卷第 " + pageNo + " 页框出，请在此录入题干与答案）",
-        difficulty: "L2",
+        difficulty: "L3",
         images: [{ id: assetId, role: "stem", uri: "/static/uploads/" + assetId + ".png" }]
       };
     }

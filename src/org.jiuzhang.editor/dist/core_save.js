@@ -52,12 +52,19 @@
     return String(value).trim();
   }
 
+  /** 缺值/坏值兜底中性档 L3；精简测试只给单档字典时退回该档。 */
+  function fallbackDifficulty() {
+    if (global.JzoEditorRules) return global.JzoEditorRules.fallbackDifficulty(DIFFICULTY_VALUES);
+    if (DIFFICULTY_VALUES.indexOf("L3") >= 0) return "L3";
+    return DIFFICULTY_VALUES[0] || "";
+  }
+
   /** 难度 code 只按 dict_difficulties 校验；字典未到时先原样保留，别把 L5 改成 L1。 */
   function difficultyCode(value) {
     var code = String(value == null ? "" : value).trim().slice(0, 8);
-    if (!code) return DIFFICULTY_VALUES[0] || "";
+    if (!code) return fallbackDifficulty();
     if (!DIFFICULTY_VALUES.length || DIFFICULTY_VALUES.indexOf(code) >= 0) return code;
-    return DIFFICULTY_VALUES[0] || "";
+    return fallbackDifficulty();
   }
 
   // ---------- 3.0 两层字段：题干引用 / 问法 / 小问序号 / 模块 ----------
@@ -317,7 +324,7 @@
     var engine = {
       type: doc.type,
       stem: doc.stem,
-      difficulty: doc.difficulty || DIFFICULTY_VALUES[0] || "",
+      difficulty: difficultyCode(doc.difficulty),
       quality: String(meta.quality || "NORMAL"),
       subject: subject || String(batch.subject || "数学"),
       grade: grade || String(batch.grade || doc.grade || ""),

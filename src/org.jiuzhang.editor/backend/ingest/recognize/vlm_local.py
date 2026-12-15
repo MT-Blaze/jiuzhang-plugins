@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from jzo_plugin_sdk import wire
 from jzo_plugin_sdk.content import vlm_notation
+from ...ai.recognition import fields as ai_fields
 from ...ai.recognition import type_guard
 from ..intake import tables
 from . import shared as recognize_shared
@@ -42,7 +43,7 @@ QUESTION_PROMPT = (
 - "answer": 原图里印出的答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果）；图里没有答案就留空串
 - "solution": 原图里印出的解析正文（不含「答案：」三个字）；图里没有解析就留空串
 - "question_no": 原卷题号（图上看不清就留空串）
-- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（拿不准就 "L2"）
+- "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（按题目真实难度客观判定：L1 基础识记、L2 常规应用、L3 中等综合、L4 较难综合、L5 压轴/新定义；拿不准给空串）
 表格写法（必须严格照做）：
 - 题干、选项、解析里出现表格时，一律输出 HTML 表格：<table><tr><td>…</td><td>…</td></tr>…</table>；
 - 不要用 Markdown 竖线表（| a | b |），也不要写 \begin{tabular} 等环境；
@@ -198,6 +199,7 @@ def _typed_question(question: dict[str, Any]) -> tuple[dict[str, Any] | None, st
         return None, reason
     typed = dict(question)
     typed["type"] = kind
+    typed["difficulty"] = ai_fields.normalize_difficulty(question.get("difficulty"))
     return typed, ""
 
 

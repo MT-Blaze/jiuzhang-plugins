@@ -15,8 +15,13 @@
     var collapseMetaSection = deps.collapseMetaSection || function () {};
     var panel = coreState.panel;
     // 录题偏好里的「预设难度」：识别没给难度时兜底；
-    // 再没有就取字典第一档（不是写死的 L1），字典未到时保持空。 
+    // 再没有就取中性档 L3（不是写死的 L1），字典未到时保持空。
     var presetDifficulty = deps.presetDifficulty || function () { return ""; };
+    function fallbackDifficulty() {
+      if (global.JzoEditorRules) return global.JzoEditorRules.fallbackDifficulty(DIFFICULTY_VALUES);
+      if (DIFFICULTY_VALUES.indexOf("L3") >= 0) return "L3";
+      return DIFFICULTY_VALUES[0] || "";
+    }
     var panelSay = deps.panelSay;
     var queueMetaSave = deps.queueMetaSave;
     var renderAi = deps.renderAi;
@@ -98,7 +103,7 @@
     var d = (sel && sel.defaults) || {};
     return {
       type: d.type || "",
-      difficulty: d.difficulty || presetDifficulty() || DIFFICULTY_VALUES[0] || "",
+      difficulty: d.difficulty || presetDifficulty() || fallbackDifficulty(),
       grade: d.grade || "",
       textbook: d.textbook || "",
       chapter: d.chapter || "",
@@ -334,7 +339,7 @@
     }
     if (panelTypeEl) panelTypeEl.value = merged.type || sel.ai_type || "single_choice";
     if (panelDifficultyEl) {
-      panelDifficultyEl.value = merged.difficulty || presetDifficulty() || DIFFICULTY_VALUES[0] || "";
+      panelDifficultyEl.value = merged.difficulty || presetDifficulty() || fallbackDifficulty();
     }
     if (panelQuestionNoEl) panelQuestionNoEl.value = merged.question_no || "";
     // 旧题没有 stem_key/模块/问法：读回时补默认值（模块留空等老师选，小问序号按 1）。
