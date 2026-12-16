@@ -1,9 +1,10 @@
-"""答案页整页识别：先按现有数据判页角色，再把整页交云端，按题号 join 回填。
+"""答案页回填：内容只取 MinerU 返回的整卷 Markdown 答案区，AI 只判段落归属。
 
-判页只用已有数据（不先上 AI）：页文本里的「参考答案 / 答案与解析 / 试题解析」
-标题、密集的「题号＋选项字母」速查表、切题时被题号链门禁跳过的页、以及有 OCR
-行却没有题块的页。识别阶段按页角色分批（速查表页 / 解析页），绝不把题干页混进
-同一批；云端只回「题号 → 答案」纯 JSON，图里没有就不返回，绝不编造。
+MinerU 整卷结果（``route["whole_markdown"]``）已经包含整份试卷含答案页的原文。
+本模块不再看页图、不调用视觉模型：答案区原文先按题号规则解析（intake/solutions），
+规则漏掉/拒收的题，才把答案区段落带 id 交给文本模型，只让它判断「哪一段属于
+哪一道题的答案或解析」；模型只回 ``id → 题号/角色``，正文一律逐字取 MinerU
+原文，绝不接受模型改写、补写或推导。没有 MinerU 返回结果的批次不做答案页回填。
 
 回填与校验在 answer_join：题目清单是唯一锚点，对不上就丢、缺答案就留空并记
 体检问题；已有合法答案不覆盖。
@@ -11,29 +12,21 @@
 
 from __future__ import annotations
 
-import base64
 import re
-import time
 from typing import Any
 
 from jzo_plugin_sdk import wire
 
 from ..ai.platform import center as ai_center
 from ..ai.platform.client import OpenAICompatibleProvider
-from ..pending import assets, service
+from ..pending import service
 from . import answer_join
-from .intake import math_format
+from .intake import solutions
 
-__all__ = ["backfill", "detect_answer_pages", "recognize_page_batch"]
+__all__ = ["backfill", "detect_answer_pages"]
 
-MAX_PAGES_PER_CALL = 4
-MAX_IMAGE_BYTES = 8 * 1024 * 1024
-REQUEST_TIMEOUT = 180
-# 答案页现在同时返回 answer + solution，单页长解析比旧版更容易撞到上限；
-# 调高的是输出上限，模型按原页内容实际输出，不会平白多烧 token。
-MAX_TOKENS = 8000
-_MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-         ".webp": "image/webp"}
+REQUEST_TIMEOUT = 120
+ATTRIBUTION_MAX_TOKENS = 8000
 
 _TITLE_WORDS = ("参考答案", "答案与解析", "答案及解析", "参考答案与试题解析",
                 "试题解析", "答案详解", "数学答案")
@@ -42,34 +35,20 @@ _PAIR_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[.．、:：]?\s*([A-H])(?![A-Za-z])"
 _SINGLE_NO_RE = re.compile(r"\d{1,2}")
 _SINGLE_LETTER_RE = re.compile(r"[A-H]")
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
+_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
+_MARKER_RE = re.compile(r"【(?:答案|分析|解析|解答|点评|详解)】")
 
-ANSWER_PROMPT = r"""你是试卷答案页转录助手。下面给你同一份试卷的答案页图片，按原卷页序排列。
-只做逐字转录：原页印了什么就照抄什么，不改写、不修正、不补全、不润色、不自己解题。
+ATTRIBUTION_PROMPT = r"""你是试卷答案区归属判定助手。给你题目清单与 MinerU 从原卷答案区
+返回的原文段落（每段有 id）。你只做一件事：判断每个段落属于哪一道题的答案或解析。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。格式：
-{"answers":[{"no":1,"answer":"A","solution":""},{"no":6,"answer":"(1) 2","solution":"解：..."}]}
+{"assignments":[{"id":3,"no":12,"role":"answer"},{"id":4,"no":12,"role":"solution"}]}
 规则：
-- no 是原卷题号（整数），必须与答案页上印的题号一致。
-- answer 只照抄答案页上该题印出的答案或结论；解析里没有单列答案就留空字符串 ""。
-- solution 只照抄答案页上该题印出的解析/解答正文；原页没有解析就留空字符串 ""。
-- 某题只印了【答案】、下面没有紧接着的【详解】/【解析】时，solution 必须留空 ""；
-  严禁把下一题或别题的解析挪给本题，也不许自己推导补写。
-- 选择题的 answer 只写选项字母（如 "A" 或 "AB"），不要写选项内容；不要用选项内容反推字母。
-- 填空题的 answer 写原页印出的答案文本；解答题把原页的解答正文放进 solution。
-- answer 和 solution 都必须是原页文字，保持公式、符号、顺序原样；看不清就不输出那一条。
-- 所有数学公式必须转录成标准 LaTeX，不要用纯文本数学或 Unicode 符号凑合：
-  分式写 \frac{...}{...} 或 \dfrac{...}{...}（不要写 a/b）；根号写 \sqrt{...}
-  （不要写 √(...)）；不等号写 \geqslant / \leqslant / \gt / \lt（不要写 ≥、≤）；
-  集合运算写 \cup / \cap / \complement_{U}A（不要写 ∪、∁）；上下标写 ^{...} / _{...}。
-  公式表达方式按 LaTeX 规范，文字、符号含义与顺序仍照原页。
-- 每个 $...$ 必须成对并包住一条完整公式，花括号与 \left / \right 必须配对：
-  不得在 \{...\} 集合花括号中间、尤其「或」字两侧把一条公式拆成两个 $...$；
-  「或」可写在公式外，或写成 \text{或} 放在完整花括号内，但整条集合式只能有一个 $...$。
-- 答案页可能是「题号 1 2 3…」加「答案 A B C…」的速查表，也可能是逐题「17. 解：…」，
-  两种都要读；速查表通常只有 answer，solution 留空。
-- 图里没有的题不要输出；绝不编造、绝不自己解题、绝不按顺序补题号、绝不补写原页没有的解析。
-- 同一题在多张图重复出现时，保留第一次出现的完整内容；两段内容不同就保留第一次。
-- 如果某张图不是答案页（只有题干和选项、没有印答案），不要为它返回任何条目。
-- 只输出纯 JSON，不要任何别的内容。"""
+- role 只能是 answer（答案）、solution（解析/详解）或 ignore（重复印出的题干、
+  选项、标题、图片、表格、页眉页脚、速查表以及与答案解析无关的内容）。
+- 答案区常把题干重复印一遍：以题号开头重复题目内容的段落，role 必须写 ignore。
+- 段落里同时有【答案】和【解析】的，按所在题号输出一条，role 写 solution。
+- 严禁改写、补写、推导或输出任何正文内容；你只输出 id、no、role。
+- 不确定的段落输出 ignore，不要硬配题号。"""
 
 
 def _page_no(entry: dict[str, Any]) -> int:
@@ -188,8 +167,9 @@ def detect_answer_pages(page_images: list[dict[str, Any]],
                         ) -> list[dict[str, Any]]:
     """现有数据判答案页：逐页打分，返回 {page, name, role, score, reasons}。
 
-    题干页承载着题块，哪怕页脚印着「参考答案」也不算答案页——绝不把题干页
-    混进答案批。没有文本也没有切题跳过记录的页一律不选，宁缺毋滥。
+    只用于给 route 记录本批哪些页是答案页；答案内容一律取 MinerU 原文。
+    题干页承载着题块，哪怕页脚印着「参考答案」也不算答案页。没有文本也没有
+    切题跳过记录的页一律不选，宁缺毋滥。
     """
     item_pages: set[int] = set()
     for item in items or []:
@@ -241,8 +221,6 @@ def detect_answer_pages(page_images: list[dict[str, Any]],
         if dense:
             score += 1
             reasons.append("文字密度高")
-        # 只有「有行无题块」或「密度高」这类弱信号时宁可不动：答案页必须至少
-        # 有一条强证据（标题 / 速查表 / 切题时被判为答案页），绝不靠猜。
         strong = bool(title) or table >= 3 or bool(skipped_reason)
         if not strong or score < 2 or (not text.strip() and not skipped_reason):
             continue
@@ -263,47 +241,6 @@ def _client(binding: Any) -> OpenAICompatibleProvider:
         label=binding.name)
 
 
-_SHRINK_EDGE = 2200
-
-
-def _shrink(raw: bytes, mime: str) -> tuple[bytes, str]:
-    """页图超长边就缩到 2200 再发：原图动辄 3000x5000，四张一起送会撑爆请求。
-
-    Pillow 不在时原样发（不因缩图失败丢页）；缩图只改分辨率，不改内容。
-    """
-    try:
-        import io
-
-        from PIL import Image
-
-        with Image.open(io.BytesIO(raw)) as image:
-            if max(image.size) <= _SHRINK_EDGE:
-                return raw, mime
-            image = image.convert("RGB")
-            image.thumbnail((_SHRINK_EDGE, _SHRINK_EDGE))
-            buffer = io.BytesIO()
-            image.save(buffer, format="JPEG", quality=88)
-            return buffer.getvalue(), "image/jpeg"
-    except Exception:  # noqa: BLE001 - 缩图失败就发原图，绝不因此丢页
-        return raw, mime
-
-
-def _image_data_url(name: str) -> str:
-    text = str(name or "").strip()
-    if not text:
-        return ""
-    try:
-        raw = assets.asset_path(text).read_bytes()
-    except Exception:  # noqa: BLE001 - 页图不在就不出网
-        return ""
-    if not raw or len(raw) > MAX_IMAGE_BYTES:
-        return ""
-    suffix = ("." + text.rsplit(".", 1)[-1].lower()) if "." in text else ""
-    mime = _MIME.get(suffix, "image/png")
-    raw, mime = _shrink(raw, mime)
-    return "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
-
-
 def _unwrap(content: str) -> str:
     text = str(content or "").strip()
     fence = _FENCE_RE.search(text)
@@ -313,141 +250,144 @@ def _unwrap(content: str) -> str:
     return text[start:end + 1] if start >= 0 and end > start else text
 
 
-def _parse_answers(content: str) -> list[dict[str, Any]]:
-    """模型输出 → [{no, answer, solution}]；解析不出就空，绝不猜。
+def _paragraphs(tail: str) -> list[str]:
+    """MinerU 答案区原文 → 空行分隔的段落清单；段落 id 即下标，正文一字不改。"""
+    return [part.strip() for part in re.split(r"\n\s*\n+", str(tail or ""))
+            if part.strip()]
 
-    answer 与 solution 都按原页逐字接收，只去掉模型包在外面的空白；两个字段
-    都为空才丢弃。解析字段允许为空（速查表通常只有答案），不拿答案去补解析。
-    """
-    text = _unwrap(content)
-    if not text:
-        return []
-    try:
-        document = wire.loads(text)
-    except (TypeError, ValueError):
-        return []
-    raw = document.get("answers") if isinstance(document, dict) else document
-    if not isinstance(raw, list):
-        return []
-    answers: list[dict[str, Any]] = []
-    for entry in raw:
+
+def _prompt_paragraphs(paragraphs: list[str]) -> list[dict[str, Any]]:
+    """送模型判归属的段落：纯图片/表格不送，id 仍是原文段落下标。"""
+    out: list[dict[str, Any]] = []
+    for index, text in enumerate(paragraphs):
+        if _IMAGE_RE.fullmatch(text) or text.startswith("<table"):
+            continue
+        out.append({"id": index, "text": text})
+    return out
+
+
+def _question_list(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in items or []:
+        document = item.get("question") if isinstance(item, dict) else None
+        if not isinstance(document, dict):
+            continue
+        number = answer_join.document_no(document)
+        if number is None:
+            continue
+        stem = re.sub(r"\s+", " ", str(document.get("stem") or "")).strip()
+        out.append({"no": number, "type": str(document.get("type") or ""),
+                    "stem": stem[:200]})
+    return out
+
+
+def _kind_of(items: list[dict[str, Any]]) -> dict[int, str]:
+    mapping = {"single_choice": "choice", "multiple_choice": "choice",
+               "fill_blank": "fill", "solution": "solution", "proof": "solution"}
+    kinds: dict[int, str] = {}
+    for item in items or []:
+        document = item.get("question") if isinstance(item, dict) else None
+        if not isinstance(document, dict):
+            continue
+        number = answer_join.document_no(document)
+        if number is not None:
+            kinds[number] = mapping.get(str(document.get("type") or ""), "")
+    return kinds
+
+
+def _parts_from_mineru(text: str, role: str, kind: str) -> tuple[str, str]:
+    """段落原文 → (答案, 解析)；只按标记切分或按模型给的 role 归类，绝不改写正文。"""
+    body = str(text or "").strip()
+    if not body:
+        return "", ""
+    if _MARKER_RE.search(body):
+        return solutions._sections_of(body, kind)
+    if role == "answer":
+        return body, ""
+    if role == "solution":
+        return "", body
+    return "", ""
+
+
+def _merge_ai_assignments(paragraphs: list[str], assignments: Any,
+                          gaps: set[int], kinds: dict[int, str]
+                          ) -> dict[int, dict[str, Any]]:
+    """模型只回 (id, no, role)；正文逐字从 MinerU 段落取，只填缺口题。"""
+    rows: list[tuple[int, int, str]] = []
+    seen: set[int] = set()
+    for entry in assignments if isinstance(assignments, list) else []:
         if not isinstance(entry, dict):
             continue
         try:
-            number = int(entry.get("no"))
+            pid, no = int(entry.get("id")), int(entry.get("no"))
         except (TypeError, ValueError):
             continue
-        answer = str(entry.get("answer") or "").strip()
-        solution = str(entry.get("solution") or "").strip()
-        if number <= 0 or (not answer and not solution):
+        role = str(entry.get("role") or "").strip().lower()
+        if pid < 0 or pid >= len(paragraphs) or pid in seen:
             continue
-        answers.append({"no": number, "answer": answer, "solution": solution})
-    return answers
-
-
-def _page_label(chunk: list[dict[str, Any]]) -> str:
-    numbers = [str(page.get("page")) for page in chunk]
-    return "、".join(numbers)
-
-
-MALFORMED_MATH_NOTE = (
-    "\n注意：上次输出的数学公式格式不合规。所有数学公式必须用标准 LaTeX"
-    "（\\frac、\\sqrt、\\cup、\\complement 等），不要用 a/b、√(...)、≥、≤、∪、∁；"
-    "每个 $...$ 必须成对并包住一条完整公式，花括号与 \\left/\\right 必须配对，"
-    "不得在集合花括号或「或」字两侧拆开 $。请重新输出完整 JSON。"
-)
-
-
-async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
-                     stats: dict[str, Any], notes: list[str],
-                     depth: int = 0, retry: int = 0) -> list[dict[str, Any]]:
-    """一次多图请求；输出被截断就一分为二重发，单页仍截断则整页弃用。
-
-    返回的公式若定界/花括号/\\left\\right 不配对或仍是纯文本写法，同一批图重试一次；
-    重试后仍不合规的交给 answer_join 的门禁拒收，绝不让坏公式落库。
-    """
-    images: list[str] = []
-    used: list[dict[str, Any]] = []
-    for page in chunk:
-        data_url = _image_data_url(str(page.get("name") or ""))
-        if not data_url:
-            notes.append("第 %s 页图读不到，未送云端" % page.get("page"))
+        if no not in gaps or role not in ("answer", "solution"):
             continue
-        images.append(data_url)
-        used.append(page)
-    if not images:
-        return []
+        # 题干重复段兜底：题号开头的整段题干即使模型误标也不收进解析。
+        text = paragraphs[pid].strip()
+        if role == "solution" and not _MARKER_RE.search(text) and re.match(
+                r"^\s*(?:#{1,6}\s*)?\d{1,3}\s*[.．、:：]?\s+\S", text) and (
+                "（" in text or "(" in text or "A." in text or "A．" in text):
+            continue
+        seen.add(pid)
+        rows.append((pid, no, role))
+    grouped: dict[int, dict[str, list[str]]] = {}
+    for pid, no, role in sorted(rows, key=lambda row: row[0]):
+        answer, solution = _parts_from_mineru(
+            paragraphs[pid], role, kinds.get(no, ""))
+        bucket = grouped.setdefault(no, {"answer": [], "solution": []})
+        if answer:
+            bucket["answer"].append(answer)
+        if solution:
+            bucket["solution"].append(solution)
+    out: dict[int, dict[str, Any]] = {}
+    for no, bucket in grouped.items():
+        answer = " ".join(part for part in bucket["answer"] if part).strip()
+        solution = "\n".join(part for part in bucket["solution"] if part).strip()
+        if answer or solution:
+            out[no] = {"no": no, "answer": answer, "solution": solution}
+    return out
+
+
+async def _attribute_with_ai(tail: str, items: list[dict[str, Any]],
+                             gaps: set[int], client: Any,
+                             stats: dict[str, Any], notes: list[str]
+                             ) -> dict[int, dict[str, Any]]:
+    """把 MinerU 答案区段落交文本模型判归属；模型只回 id→题号/角色。"""
+    paragraphs = _paragraphs(tail)
+    candidates = _prompt_paragraphs(paragraphs)
+    if not paragraphs or not candidates:
+        return {}
+    payload = {"questions": _question_list(items), "paragraphs": candidates}
     stats["calls"] += 1
-    user_message = "共 %d 张答案页图片，请逐字转录每题的答案与解析，只输出 JSON。" % len(images)
-    if retry:
-        user_message += MALFORMED_MATH_NOTE
     try:
         result = await client.chat_completion(
-            system_prompt=ANSWER_PROMPT,
-            user_message=user_message,
-            # 答案页整页识别是独立角色：task 与逐题识别分开，定位写页号。
-            temperature=0.0, max_tokens=MAX_TOKENS, images=images,
-            task="answer_page", spot="第 %s 页" % _page_label(used))
-    except Exception as exc:  # noqa: BLE001 - 单批失败只影响这批
-        notes.append("答案页（第 %s 页）识别失败：%s" % (_page_label(used), str(exc)[:200]))
-        return []
+            system_prompt=ATTRIBUTION_PROMPT,
+            user_message=wire.dumps(payload, ensure_ascii=False),
+            temperature=0.0, max_tokens=ATTRIBUTION_MAX_TOKENS,
+            task="answer_page", spot="答案区归属")
+    except Exception as exc:  # noqa: BLE001 - 归属失败只影响缺口题
+        notes.append("答案区归属判定失败：%s" % str(exc)[:200])
+        return {}
     usage = result.get("usage") if isinstance(result, dict) else None
     if isinstance(usage, dict):
         stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
         stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
     finish = str((result or {}).get("finish_reason") or "").strip().lower()
-    content = str((result or {}).get("content") or "")
-    if finish in ("length", "max_tokens") and len(used) > 1 and depth < 2:
-        middle = len(used) // 2
-        first = await _ask_chunk(client, used[:middle], stats, notes, depth + 1, retry)
-        second = await _ask_chunk(client, used[middle:], stats, notes, depth + 1, retry)
-        return first + second
     if finish in ("length", "max_tokens"):
-        notes.append("答案页（第 %s 页）输出被截断，未采用" % _page_label(used))
-        return []
-    answers = _parse_answers(content)
-    if not answers:
-        notes.append("答案页（第 %s 页）没返回可解析的答案 JSON" % _page_label(used))
-    malformed = any(
-        math_format.math_format_reasons(answer.get("answer"))
-        or math_format.math_format_reasons(answer.get("solution"))
-        for answer in answers
-    )
-    if malformed and retry == 0:
-        notes.append("答案页（第 %s 页）公式格式不合规，重试一次" % _page_label(used))
-        again = await _ask_chunk(client, used, stats, notes, depth, 1)
-        if again:
-            answers = again
-    for answer in answers:
-        answer["page"] = used[0].get("page")
-    return answers
-
-
-async def recognize_page_batch(pages: list[dict[str, Any]], *,
-                               client: Any = None,
-                               binding: Any = None) -> dict[str, Any]:
-    """只送答案页（角色已在判页时筛过），按页序分批；返回答案、调用数与 token。"""
-    started = time.monotonic()
-    if client is None:
-        client = _client(binding)
-    ordered = sorted([page for page in (pages or []) if isinstance(page, dict)],
-                     key=lambda page: int(page.get("page") or 0))
-    stats: dict[str, Any] = {"calls": 0, "prompt_tokens": 0,
-                             "completion_tokens": 0}
-    notes: list[str] = []
-    answers: list[dict[str, Any]] = []
-    for start in range(0, len(ordered), MAX_PAGES_PER_CALL):
-        chunk = ordered[start:start + MAX_PAGES_PER_CALL]
-        answers.extend(await _ask_chunk(client, chunk, stats, notes))
-    return {
-        "ok": bool(answers),
-        "answers": answers,
-        "calls": int(stats["calls"]),
-        "prompt_tokens": int(stats["prompt_tokens"]),
-        "completion_tokens": int(stats["completion_tokens"]),
-        "elapsed_ms": int((time.monotonic() - started) * 1000),
-        "notes": notes,
-    }
+        notes.append("答案区归属判定输出被截断，未采用")
+        return {}
+    try:
+        document = wire.loads(_unwrap(str((result or {}).get("content") or "")))
+    except (TypeError, ValueError):
+        notes.append("答案区归属判定没返回可解析的 JSON")
+        return {}
+    assignments = document.get("assignments") if isinstance(document, dict) else None
+    return _merge_ai_assignments(paragraphs, assignments, gaps, _kind_of(items))
 
 
 def _warn(route: dict[str, Any], reason: str, severity: str = "warn") -> None:
@@ -464,49 +404,118 @@ def _numbers(values: list[int], limit: int = 20) -> str:
     return shown or "无"
 
 
+def _mineru_tail(route: dict[str, Any] | None) -> str:
+    """route 上 MinerU 整卷原文 → 答案区原文；没有 MinerU 返回就空串。"""
+    from .recognize import mineru_whole, whole_text
+
+    markdown = whole_text.stashed(route)
+    if not markdown.strip():
+        return ""
+    _parsed, tail = mineru_whole.split_with_tail_kinds(markdown)
+    return tail
+
+
+def _expected_numbers(items: list[dict[str, Any]]) -> list[int]:
+    numbers: list[int] = []
+    for item in items or []:
+        document = item.get("question") if isinstance(item, dict) else None
+        if isinstance(document, dict):
+            number = answer_join.document_no(document)
+            if number is not None and number not in numbers:
+                numbers.append(number)
+    return sorted(numbers)
+
+
+def _entry_records(entries: dict[int, Any]) -> dict[int, dict[str, Any]]:
+    records: dict[int, dict[str, Any]] = {}
+    for number, entry in entries.items():
+        records[number] = {
+            "no": number,
+            "answer": str(getattr(entry, "answer", "") or "").strip(),
+            "solution": str(getattr(entry, "solution", "") or "").strip(),
+        }
+    return records
+
+
+def _gaps_of(expected: list[int],
+             records: dict[int, dict[str, Any]]) -> list[int]:
+    gaps: list[int] = []
+    for number in expected:
+        record = records.get(number)
+        if record is None:
+            gaps.append(number)
+            continue
+        if not record["answer"] and not record["solution"]:
+            gaps.append(number)
+    return gaps
+
+
 async def backfill(batch_id: str, layout: dict[str, Any] | None,
                    route: dict[str, Any]) -> dict[str, Any]:
-    """整页识别答案页并按题号回填；任何异常都不许拖垮本批识别。"""
+    """按 MinerU 答案区原文回填答案页；任何异常都不许拖垮本批识别。"""
     try:
         return await _run_backfill(batch_id, layout, route)
     except Exception as exc:  # noqa: BLE001 - 答案页只是增强，失败留空
-        _warn(route, "答案页识别异常（%s），未回填" % str(exc)[:200])
+        _warn(route, "答案页回填异常（%s），未回填" % str(exc)[:200])
         return {"handled": False}
 
 
 async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
                         route: dict[str, Any]) -> dict[str, Any]:
-    """backfill 的实体：读页图 → 判页 → 云端整页识别 → join 回填。"""
     try:
         snapshot = service.list_batch_questions(batch_id)
     except Exception:  # noqa: BLE001 - 读不到就当没有答案页，不让整批失败
         return {"handled": False}
     items = snapshot.get("items") or []
     page_images = snapshot.get("page_images") or []
-    if not items or not page_images:
+    if not items:
         return {"handled": False}
     stored_route = snapshot.get("route") if isinstance(snapshot.get("route"), dict) else {}
     pages = detect_answer_pages(page_images, items,
                                 (layout or {}).get("lines_by_page"), stored_route)
-    if not pages:
+    tail = _mineru_tail(route)
+    if not tail.strip():
+        if pages:
+            _warn(route, "答案页 %d 页未回填：本批没有 MinerU 返回的整卷文本"
+                  % len(pages))
         return {"handled": False}
-    binding = ai_center.resolve_task("ocr")
-    if not binding.is_configured:
-        _warn(route, "答案页 %d 页未识别：未指派【视觉识别(OCR)】可用模型，未回填"
-              % len(pages))
-        return {"handled": False, "pages": pages}
-    outcome = await recognize_page_batch(pages, binding=binding)
+    expected = _expected_numbers(items)
+    conflicts: list[str] = []
+    max_no = max(expected) if expected else 99
+    entries = solutions.parse(tail, detailed=True, conflicts=conflicts,
+                              max_no=max_no)
+    records = _entry_records(entries)
+    gaps = _gaps_of(expected, records)
+    stats: dict[str, Any] = {"calls": 0, "prompt_tokens": 0,
+                             "completion_tokens": 0}
+    notes: list[str] = list(conflicts)
+    if gaps:
+        binding = ai_center.resolve_task("solve")
+        if binding.is_configured:
+            attributed = await _attribute_with_ai(
+                tail, items, set(gaps), _client(binding), stats, notes)
+            for number, record in attributed.items():
+                target = records.setdefault(number, {
+                    "no": number, "answer": "", "solution": ""})
+                if not target["answer"] and record["answer"]:
+                    target["answer"] = record["answer"]
+                if not target["solution"] and record["solution"]:
+                    target["solution"] = record["solution"]
+        else:
+            notes.append("答案区归属判定未执行：未指派可用的文本模型（解题）")
     cost = {
+        "source": "mineru",
         "pages": [page["page"] for page in pages],
         "roles": {page["page"]: page["role"] for page in pages},
-        "calls": outcome["calls"],
-        "prompt_tokens": outcome["prompt_tokens"],
-        "completion_tokens": outcome["completion_tokens"],
-        "elapsed_ms": outcome["elapsed_ms"],
-        "answered": len(outcome["answers"]),
+        "calls": int(stats["calls"]),
+        "prompt_tokens": int(stats["prompt_tokens"]),
+        "completion_tokens": int(stats["completion_tokens"]),
+        "answered": sum(1 for record in records.values()
+                        if record["answer"] or record["solution"]),
     }
-    if not outcome["ok"]:
-        for note in outcome["notes"]:
+    payload = [record for _number, record in sorted(records.items())]
+    if not payload:
+        for note in notes:
             _warn(route, note)
         route["answer_pages"] = cost
         return {"handled": False, "pages": pages, "cost": cost}
@@ -515,10 +524,8 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
     except Exception:  # noqa: BLE001 - 刷新失败就用手上的这一份
         fresh = items
     warnings: list[str] = []
-    # 先修错位解析：answer 里的长解析移进 solution 并清空，再按题号补答案，
-    # 避免新答案覆盖掉那段解析正文。
     repaired = answer_join.repair_misplaced_solutions(fresh, warnings)
-    plan_data = answer_join.plan(fresh, outcome["answers"], warnings)
+    plan_data = answer_join.plan(fresh, payload, warnings)
     applied = answer_join.apply(fresh, plan_data, warnings)
     unique: list[dict[str, Any]] = []
     seen: set[int] = set()
@@ -541,7 +548,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
         "rejected": plan_data["rejected"],
         "skipped": plan_data["skipped"],
         "repaired": [number for number in repaired_numbers if number is not None],
-        "notes": outcome["notes"],
+        "notes": notes,
     })
     route["answer_pages"] = cost
     if unique:
@@ -555,11 +562,10 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
             _warn(route, "答案页回填写回失败（%s），补好的 %d 题未落库"
                   % (exc, len(unique)), severity="error")
             return {"handled": True, "pages": pages, "cost": cost}
-    summary = ("答案页整页识别：%d 页、%d 次调用、补 %d 题（第 %s 题）"
-               % (len(pages), outcome["calls"], len(filled_numbers),
-                  _numbers(filled_numbers)))
+    summary = ("答案页回填（MinerU 原文）：补 %d 题（第 %s 题）"
+               % (len(filled_numbers), _numbers(filled_numbers)))
     if plan_data["missing_answer_numbers"]:
-        summary += "；答案页没覆盖第 %s 题" % _numbers(plan_data["missing_answer_numbers"])
+        summary += "；答案区没覆盖第 %s 题" % _numbers(plan_data["missing_answer_numbers"])
     if plan_data["dropped"]:
         summary += "；对不上题号丢弃 %d 条" % len(plan_data["dropped"])
     if plan_data["rejected"]:
