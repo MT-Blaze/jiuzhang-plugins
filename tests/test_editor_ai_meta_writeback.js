@@ -156,7 +156,7 @@ const NO_ANSWER_SOURCE = String.raw`\begin{question}
 \end{solution}
 `;
 
-check("待审草稿允许空答案且合并时摘掉根 module_code", function () {
+check("空答案/空解析可保存入库且合并时摘掉根 module_code", function () {
   const item = {
     key: "k9", source: NO_ANSWER_SOURCE,
     question: { type: "solution", stem: "占位", options: [], images: [], extensions: {} },
@@ -168,12 +168,8 @@ check("待审草稿允许空答案且合并时摘掉根 module_code", function (
   const doc = global.JzoEditorDocMerge.mergeDoc(
     item.question, built.coreSave.questionFromParsed(item, parsed, meta));
   assert.strictEqual(doc.type, "single_choice");
-  const strict = built.coreSave.validateForSave(doc, parsed, meta, { creating: false });
-  assert.ok(strict.some((line) => line.includes("请填写答案字母")),
-    "正式保存仍要拦下没答案的选择题");
-  const draftProblems = built.coreSave.validateForSave(doc, parsed, meta,
-    { creating: false, allowEmptyAnswer: true });
-  assert.deepStrictEqual(draftProblems, [], "待审草稿允许空答案");
+  const problems = built.coreSave.validateForSave(doc, parsed, meta, { creating: false });
+  assert.deepStrictEqual(problems, [], "答案与解析都空也允许保存入库");
   const merged = global.JzoEditorDocMerge.mergeDoc(
     { module_code: "sequence", extensions: {} }, doc);
   assert.strictEqual(merged.module_code, undefined, "根上不允许 module_code");

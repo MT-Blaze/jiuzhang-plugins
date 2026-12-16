@@ -179,11 +179,18 @@ def _document(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
     return documents[0] if documents else _empty_document(question_id)
 
 
+def _drop_empty_solution(document: dict[str, Any]) -> dict[str, Any]:
+    """解析为空时不带 solution 键：契约只收非空解析（minimum=1），空解析按「没有解析」落库。"""
+    if not str(document.get("solution") or "").strip():
+        document.pop("solution", None)
+    return document
+
+
 def create_question(document: Any, *, sources: Any = None) -> dict[str, Any]:
     if not isinstance(document, dict):
         raise sdk_questions.QuestionValidationError(["(root): 请求体必须是 JSON 对象"])
     prepared = sdk_questions.prepare_new_question(document)
-    prepared = dict(sdk_docs.intake_document(prepared))
+    prepared = _drop_empty_solution(dict(sdk_docs.intake_document(prepared)))
     sdk_questions.validate_question(prepared)
     extra_sources = sdk_docs.normalize_sources(sources)
     meta = _meta_of(prepared, status="published", revision=1)
@@ -270,7 +277,8 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 document["answer"] = {"kind": "text", "content": body, "final": body[:2000]}
             else:
                 document.pop("answer", None)
-        document = dict(sdk_docs.intake_document(document, baseline=current))
+        document = _drop_empty_solution(
+            dict(sdk_docs.intake_document(document, baseline=current)))
         sdk_questions.validate_question(document)
 
         clear = patch.get("clear_flags")
@@ -419,6 +427,7 @@ def _replace_in(
         "revision": int(current["meta"].get("revision") or 1) + 1,
         "updated_at": sdk_questions.now_iso(),
     }
+    _drop_empty_solution(document)
     sdk_questions.validate_question(document)
     question = _prepare(conn, document, subject_code=_subject_code_of(conn, question_id),
                         sources=sources)

@@ -262,7 +262,7 @@
   }
 
   /** 当前题 → 契约里的题目文档（在旧文档上覆盖源码解析 + 表单元数据），顺带把该说的话说了。 */
-  function documentFor(item, meta, creating, base, options) {
+  function documentFor(item, meta, creating, base) {
     var parsed = parseExamSource(item.source);
     // 重建的那一半也得拿旧文档当素材：配图、扩展、原卷两格都从底里取，
     // 否则 extensions 是对象子树，会整棵被「当前题没带扩展」的空重建覆盖掉。
@@ -273,8 +273,7 @@
     return {
       doc: doc,
       parsed: parsed,
-      problems: validateForSave(doc, parsed, meta || {},
-        Object.assign({ creating: Boolean(creating) }, options || {}))
+      problems: validateForSave(doc, parsed, meta || {}, { creating: Boolean(creating) })
     };
   }
 

@@ -11,7 +11,8 @@
 3. **抽不出来** —— 留空。解析首行不是答案，长短不是判据，绝不猜。
 
 解答 / 证明题**一条都不抽**：这两类的「答案」就是解析本身，`answer` 就该空着。
-所以保存闸门对它们只要求「解析非空」，不要求答案非空。
+2026-12-16 起保存与入库都允许答案、解析为空（原卷/识别结果可能没印答案），
+保存闸门只校验已经填写的答案字母与选项、题型是否相符。
 
 来源标记只有三档（与本模块的 :data:`ANSWER_FROM_VALUES` 同源）：`original` 原卷/
 答案页直接给的、`solution` 从解析里抽的、`ai_solved` AI 自己算的；
@@ -26,7 +27,7 @@
 - :func:`split_answer_markers` —— `answer` 里混进 `【解析】` 这类标记时，
   从标记处整体搬到 `solution` 开头（不丢字），`answer` 只留标记前的干净值；
 - :func:`save_gate_problems` —— 与插件前端 `validateForSave` 同一把尺子的 Python 侧，
-  给测试与存量复审用：答案与解析全空才拦，有解析就放过。
+  给测试与存量复审用：答案与解析都允许为空，只校验已填答案字母与选项是否相符。
 
 本模块只用标准库与 ``jzo_plugin_sdk.content`` 门面（作答位口径与底座同一份）：
 不 import ``app``、不连库、不联网，纯函数好断言。
@@ -479,7 +480,8 @@ def split_answer_markers(document: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def save_gate_problems(document: dict[str, Any]) -> list[str]:
-    """保存闸门（Python 侧）：有答案**或**有解析就放过，两头都空才拦。"""
+    """保存闸门（Python 侧）：答案与解析都允许为空（2026-12-16 口径），
+    只校验已填答案字母与选项、题型是否相符。"""
     if not isinstance(document, dict):
         return ["题目文档必须是对象"]
     problems: list[str] = []
@@ -497,8 +499,4 @@ def save_gate_problems(document: dict[str, Any]) -> list[str]:
                 problems.append("单选题答案只能有一个字母")
             if kind == "multiple_choice" and len(keys) < 2:
                 problems.append("多选题答案至少两个字母")
-    if not answer_is_empty(document) or solution_text(document):
-        return problems
-    problems.append("请填写答案字母（例：B 或 AC）" if kind in CHOICE_TYPES else "请填写答案")
-    problems.append("答案与解析不能都空着（只有解析也能存）")
     return problems

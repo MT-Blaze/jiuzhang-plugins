@@ -250,10 +250,9 @@ def create_question(
     schema_version: str | None = None,
     created_at: str | None = None,
     manage_transaction: bool = True,
-    allow_missing_answer: bool = False,
 ) -> CreatedQuestion:
     """先 upsert 题干层（stems / stem_options / stem_exams），再写问法层（questions 与从表）。"""
-    validate_question(conn, question, allow_missing_answer=allow_missing_answer)
+    validate_question(conn, question)
     question_id = question_id or new_question_id()
     stem_id = stem_id_for(question_id, getattr(question, "stem_key", None))
     now = now_iso()
@@ -317,7 +316,6 @@ def replace_question(
     author: str | None,
     schema_version: str | None,
     manage_transaction: bool = True,
-    allow_missing_answer: bool = False,
     replace_knowledge_points: bool = True,
     replace_sources: bool = True,
 ) -> None:
@@ -326,7 +324,7 @@ def replace_question(
     调用方没在文档里提知识点时必须传 ``False``，否则编辑一次题干就会
     把老师挂好的知识点删空。导入与整档替换仍默认全量重建。
     """
-    validate_question(conn, question, allow_missing_answer=allow_missing_answer)
+    validate_question(conn, question)
     row = conn.execute(
         "SELECT stem_id FROM questions WHERE id = ?", (question_id,)
     ).fetchone()

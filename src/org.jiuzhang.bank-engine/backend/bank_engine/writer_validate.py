@@ -52,9 +52,8 @@ def validate_exam(conn: sqlite3.Connection, exam: Any, subject_id: int,
             problems.append("试卷里的学校不存在：" + str(school_id))
 
 
-def validate_question(conn: sqlite3.Connection, question: Any, *,
-                      allow_missing_answer: bool = False) -> None:
-    """写给两层模型的前置校验；``allow_missing_answer`` 只给历史库批量导入用。"""
+def validate_question(conn: sqlite3.Connection, question: Any) -> None:
+    """写给两层模型的前置校验；答案允许为空（2026-12-16：原卷可能没印答案，保存/入库不拦）。"""
     problems: list[str] = []
     text = stem_text(question)
     if not text:
@@ -96,17 +95,8 @@ def validate_question(conn: sqlite3.Connection, question: Any, *,
             problems.append("选项标号 " + option.label + " 重复")
         labels.append(option.label)
     code = format_code(conn, format_id(question))
-    if code in CHOICE_CODES:
-        if len(question.options) < 2:
-            problems.append("选择题至少要有两个选项")
-        missing = not str(question.answer or "").strip()
-        if not any(option.is_correct for option in question.options) \
-                and not (allow_missing_answer and missing):
-            problems.append("选择题至少要标一个正确选项")
-        if missing and not allow_missing_answer:
-            problems.append("选择题答案不能为空")
-    elif not allow_missing_answer and not str(question.answer or "").strip():
-        problems.append("答案不能为空")
+    if code in CHOICE_CODES and len(question.options) < 2:
+        problems.append("选择题至少要有两个选项")
     exam_links = getattr(question, "exams", ()) or ()
     exams = [exam for exam, _name in exam_links if exam is not None]
     if not exam_links and question.exam is not None:

@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.bank_engine import builder, models, service
+from backend.bank_engine import builder, compat_api, models, runtime, service
 from backend.bank_engine import paths as engine_paths
 from backend.bank_engine.seeding import EXPECTED_COUNTS
 from backend.bank_engine.writer import EntryRejected
@@ -486,6 +486,43 @@ class EngineEntryWriteTest(unittest.TestCase):
             ).fetchone()
             self.assertEqual((tag["namespace"], tag["field_value"]), ("标签", "集合"))
 
+    def test_missing_answer_and_solution_are_allowed(self) -> None:
+        """2026-12-16：答案与解析为空也允许保存入库（原卷/识别结果可能没印答案）。"""
+        choice = self._document()
+        choice["stem"] = "已知集合 $A=\\{1,2\\}$，下列结论正确的是（　　）。"
+        choice.pop("answer")
+        choice.pop("solution")
+        choice["source"] = {
+            "paper_title": "空答案联调卷", "exam_type": "开学考",
+            "exam_level": "学校统考", "exam_org_name": "空答案联调卷",
+            "year": 2026, "question_no": "1",
+        }
+        created = service.create_question(choice, db_path=self.db_path)
+
+        blank = self._document()
+        blank["type"] = "fill_blank"
+        blank["stem"] = "集合 $A=\\{1,2\\}$ 的元素个数为 ______。"
+        blank["options"] = []
+        blank["answer"] = {"kind": "expression", "content": "", "final": ""}
+        blank["solution"] = ""
+        blank["source"] = dict(choice["source"], question_no="2")
+        created_blank = service.create_question(blank, db_path=self.db_path)
+
+        with sqlite3.connect(self.db_path) as conn:
+            for question_id in (created.id, created_blank.id):
+                self.assertIsNone(conn.execute(
+                    "SELECT 1 FROM question_answers WHERE question_id = ?", (question_id,)
+                ).fetchone())
+                self.assertIsNone(conn.execute(
+                    "SELECT 1 FROM question_solutions WHERE question_id = ?", (question_id,)
+                ).fetchone())
+            options = conn.execute(
+                "SELECT so.is_correct FROM stem_options so "
+                "JOIN questions q ON q.stem_id = so.stem_id "
+                "WHERE q.id = ? ORDER BY so.option_label", (created.id,)
+            ).fetchall()
+            self.assertEqual([row[0] for row in options], [0, 0])
+
     def test_unknown_dimension_code_is_rejected_before_any_write(self) -> None:
         document = self._document()
         document["knowledge_point_ids"] = ["math_missing"]
@@ -496,6 +533,57 @@ class EngineEntryWriteTest(unittest.TestCase):
         with sqlite3.connect(self.db_path) as conn:
             after = conn.execute("SELECT COUNT(*) FROM questions").fetchone()[0]
         self.assertEqual(before, after, "解析失败必须一题不落")
+
+
+class CompatEmptySolutionTest(unittest.TestCase):
+    """compat 通道（入库/编辑）答案与解析为空都能落库（2026-12-16 口径）。"""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="engine-empty-"))
+        runtime.configure(
+            plugin_dir=PLUGIN_ROOT,
+            workspace_data_dir=self.tmp,
+            workspace_id="empty-answer-test",
+            root_data_dir=self.tmp,
+        )
+        self.addCleanup(runtime.reset)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        builder.build_engine(schema=SCHEMA)
+        self.db_path = runtime.workspace_data_dir() / "banks" / "org.jiuzhang.bank-engine.v2.db"
+
+    def _doc(self, stem_key: str, qtype: str, **extra: object) -> dict:
+        doc: dict = {
+            "schema_version": "3.1", "type": qtype, "stem_key": stem_key,
+            "prompt": "", "ordinal": 1,
+            "stem": "已知集合 $A=\\{1,2\\}$，判断下列结论。",
+            "difficulty": "L2",
+            "meta": {"status": "published"},
+        }
+        doc.update(extra)
+        return doc
+
+    def test_create_and_update_without_answer_or_solution(self) -> None:
+        choice = compat_api.create_question(self._doc(
+            "s_emptyans0001", "single_choice",
+            options=[{"key": "A", "content": "$1\\in A$"},
+                     {"key": "B", "content": "$1\\notin A$"}],
+        ))
+        updated = compat_api.update_question(choice["id"], {"solution": ""})
+        self.assertNotIn("solution", updated)
+        blank = compat_api.create_question(self._doc(
+            "s_emptyans0002", "fill_blank",
+            answer={"kind": "expression", "content": "", "final": ""},
+            solution="",
+        ))
+        self.assertNotIn("solution", blank)
+        with sqlite3.connect(self.db_path) as conn:
+            for question_id in (choice["id"], blank["id"]):
+                self.assertIsNone(conn.execute(
+                    "SELECT 1 FROM question_answers WHERE question_id = ?", (question_id,)
+                ).fetchone())
+                self.assertIsNone(conn.execute(
+                    "SELECT 1 FROM question_solutions WHERE question_id = ?", (question_id,)
+                ).fetchone())
 
 
 class EngineSourceHygieneTest(unittest.TestCase):

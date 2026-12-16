@@ -279,14 +279,14 @@ def import_questions(documents: Iterable[Any], *, mode: str = "upsert") -> dict[
                     doc_taxonomy = doc_taxonomy if isinstance(doc_taxonomy, dict) else {}
                     writer.replace_question(
                         conn, document["id"], question, **meta,
-                        manage_transaction=False, allow_missing_answer=True,
+                        manage_transaction=False,
                         replace_knowledge_points="knowledge_point_ids" in doc_taxonomy,
                     )
                 else:
                     writer.create_question(
                         conn, question, question_id=document["id"], **meta,
                         created_at=_clean(raw_meta.get("created_at"), 40) or None,
-                        manage_transaction=False, allow_missing_answer=True,
+                        manage_transaction=False,
                     )
                 existing.add(document["id"])
                 _store_snapshots(conn, document["id"], document, None)

@@ -233,7 +233,7 @@
     var letters = lettersFrom(parsed.answer, type);
     if (isChoice) {
       // 自动切题先出选项、答案留给老师补：空 choice_keys 过不了契约（至少一项），
-      // 这种时候干脆不带 answer——保存前的 validateForSave 仍会拦下没答案的题。
+      // 这种时候干脆不带 answer——保存/入库允许空答案，等老师补或由 AI 解析补。
       if (letters.length) {
         doc.answer = { kind: "choice", choice_keys: letters, final: letters.join("") };
       }
@@ -398,9 +398,6 @@
   /** 保存前的最小校验：先把源码认全，再逐条对照契约的硬边界，问题一律用老师看得懂的话说。 */
   function validateForSave(doc, parsed, meta, options) {
     var creating = Boolean(options && options.creating);
-    // 待审池草稿（如原图没印答案的 AI 识题结果）允许答案与解析暂时都空着；
-    // 录题/入库仍按原门槛拦下没答案的题。
-    var allowEmptyAnswer = Boolean(options && options.allowEmptyAnswer);
     var problems = [];
     parsed.errors.forEach(function (text) { problems.push("源码：" + text); });
     if (!doc.stem) problems.push("题干不能为空");
@@ -409,25 +406,19 @@
       problems.push("题库只收单选、多选、填空、解答、证明五类题型，当前判为「" + (doc.type || "未知") + "」");
     }
     var isChoice = doc.type === "single_choice" || doc.type === "multiple_choice";
-    // 有解析就够（2026-12-08 主公裁）：证明/解答题的「答案」就是解析本身，选择题与
-    // 填空题的答案也允许空着——落库那一步由后端从解析里抽，抽不出就留空，绝不拿首行凑。
-    var hasSolution = String(doc.solution == null ? "" : doc.solution).trim().length > 0;
+    // 2026-12-16 口径：答案与解析都允许为空（原卷/识别结果可能没印答案），存待审与
+    // 保存入库一律放行；只在已经填了答案字母时校验它与选项、单/多选题型相符。
     if (isChoice) {
       if (!doc.options || doc.options.length < 2) problems.push("选择题至少要两个选项");
       var keys = (doc.options || []).map(function (option) { return option.key; });
       var letters = (doc.answer && doc.answer.choice_keys) || [];
-      if (!letters.length) {
-        if (!hasSolution && !allowEmptyAnswer) problems.push("请填写答案字母（例：B 或 AC）");
-      } else {
-        letters.forEach(function (letter) {
-          if (keys.indexOf(letter) < 0) problems.push("答案 " + letter + " 没有对应选项");
-        });
+      letters.forEach(function (letter) {
+        if (keys.indexOf(letter) < 0) problems.push("答案 " + letter + " 没有对应选项");
+      });
+      if (letters.length) {
         if (doc.type === "single_choice" && letters.length !== 1) problems.push("单选题答案只能有一个字母");
         if (doc.type === "multiple_choice" && letters.length < 2) problems.push("多选题答案至少两个字母");
       }
-    } else if (!(doc.answer && doc.answer.content)) {
-      // 答案空着不算毛病，只要解析还在；两头都空才说明这道题真的还是空的。
-      if (!hasSolution && !allowEmptyAnswer) problems.push("请填写答案");
     }
     var rawYear = String(meta.year == null ? "" : meta.year).trim();
     if (rawYear && !doc.source) problems.push("年份要写 1900–2100 的四位数");
