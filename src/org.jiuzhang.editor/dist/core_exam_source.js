@@ -68,11 +68,24 @@
   var ANSWER_LINE_END_RE = /[。；;！？!?，,]\s*$/;
   var ANALYSIS_LEAD_RE = /^(?:由|根据|利用|结合|应用|直接|已知|因为|所以|从而|即可|可得|设|令|依题意|由题|赋值|代入|求解)/;
 
+  /**
+   * 答案行的可见长度：LaTeX 命令名、反斜杠转义、花括号、$ 与空白不占版面。
+   * 旧口径直接数源码字符，B-009 第 17 题答案第 (2) 问只有二十来个可见字，
+   * 却因 \complement / \left / \leqslant 等命令把源码撑到 99 字符，被误判进解析。
+   */
+  function visibleLength(text) {
+    return String(text || "")
+      .replace(/\\[A-Za-z]+\*?/g, "")
+      .replace(/\\(.)/g, "$1")
+      .replace(/[{}$\s]+/g, "")
+      .length;
+  }
+
   /** 空行后面的小问行是否还属于答案：明显是整句解析/解释口吻的，宁可留给解析。 */
   function looksLikeAnswerLine(line) {
     var text = String(line || "").trim();
     if (!text || !ANSWER_SUBITEM_RE.test(text)) return false;
-    if (text.length > 80 || ANSWER_LINE_END_RE.test(text)) return false;
+    if (visibleLength(text) > 80 || ANSWER_LINE_END_RE.test(text)) return false;
     if (/【(?:小问|详解|分析|点评)/.test(text)) return false;
     var tail = text.replace(ANSWER_SUBITEM_RE, "").trim();
     return !ANALYSIS_LEAD_RE.test(tail);

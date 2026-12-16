@@ -21,6 +21,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterable
 
+from . import math_format
+
 __all__ = [
     "Verdict",
     "check_answer",
@@ -474,6 +476,7 @@ def _reasons(text: str, document: dict[str, Any], entry_no: int | None,
     noise = _noise_reason(text)
     if noise:
         found.append("公式噪声：" + noise)
+    found.extend(math_format.math_format_reasons(text))
     number = _number_reason(entry_no, document)
     if number:
         found.append(number)

@@ -103,6 +103,19 @@ check("多行答案：全角小问标记同样识别", function () {
   assert.strictEqual(parsed.analysis, "（1）直接由“理想区间”的定义判断即可.");
 });
 
+check("多行答案：第二小问是长 LaTeX 公式仍留在答案（B-009 第 17 题回归）", function () {
+  const parsed = parsedOf(String.raw`答案：(1) $A \cup B = \{x \mid x \geqslant 2\}$
+
+(2) $\complement_{\mathrm{A}}B = \left\{x\mid 2\leqslant x\leqslant 3\text{或} x\geqslant 5\right\}$
+【分析】(1) 根据并集合的运算可得；
+(2) 由补集的运算可得.`);
+  assert.strictEqual(parsed.answer,
+    "(1) $A \\cup B = \\{x \\mid x \\geqslant 2\\}$\n\n"
+    + "(2) $\\complement_{\\mathrm{A}}B = \\left\\{x\\mid 2\\leqslant x\\leqslant 3\\text{或} x\\geqslant 5\\right\\}$");
+  assert.strictEqual(parsed.analysis,
+    "【分析】(1) 根据并集合的运算可得；\n(2) 由补集的运算可得.");
+});
+
 // ---------------------------------------------------------------- 不回归
 
 check("单行答案：答案与解析各归各位", function () {

@@ -22,6 +22,7 @@ from ..ai.platform import center as ai_center
 from ..ai.platform.client import OpenAICompatibleProvider
 from ..pending import assets, service
 from . import answer_join
+from .intake import math_format
 
 __all__ = ["backfill", "detect_answer_pages", "recognize_page_batch"]
 
@@ -55,6 +56,14 @@ ANSWER_PROMPT = r"""你是试卷答案页转录助手。下面给你同一份试
 - 选择题的 answer 只写选项字母（如 "A" 或 "AB"），不要写选项内容；不要用选项内容反推字母。
 - 填空题的 answer 写原页印出的答案文本；解答题把原页的解答正文放进 solution。
 - answer 和 solution 都必须是原页文字，保持公式、符号、顺序原样；看不清就不输出那一条。
+- 所有数学公式必须转录成标准 LaTeX，不要用纯文本数学或 Unicode 符号凑合：
+  分式写 \frac{...}{...} 或 \dfrac{...}{...}（不要写 a/b）；根号写 \sqrt{...}
+  （不要写 √(...)）；不等号写 \geqslant / \leqslant / \gt / \lt（不要写 ≥、≤）；
+  集合运算写 \cup / \cap / \complement_{U}A（不要写 ∪、∁）；上下标写 ^{...} / _{...}。
+  公式表达方式按 LaTeX 规范，文字、符号含义与顺序仍照原页。
+- 每个 $...$ 必须成对并包住一条完整公式，花括号与 \left / \right 必须配对：
+  不得在 \{...\} 集合花括号中间、尤其「或」字两侧把一条公式拆成两个 $...$；
+  「或」可写在公式外，或写成 \text{或} 放在完整花括号内，但整条集合式只能有一个 $...$。
 - 答案页可能是「题号 1 2 3…」加「答案 A B C…」的速查表，也可能是逐题「17. 解：…」，
   两种都要读；速查表通常只有 answer，solution 留空。
 - 图里没有的题不要输出；绝不编造、绝不自己解题、绝不按顺序补题号、绝不补写原页没有的解析。
@@ -341,10 +350,22 @@ def _page_label(chunk: list[dict[str, Any]]) -> str:
     return "、".join(numbers)
 
 
+MALFORMED_MATH_NOTE = (
+    "\n注意：上次输出的数学公式格式不合规。所有数学公式必须用标准 LaTeX"
+    "（\\frac、\\sqrt、\\cup、\\complement 等），不要用 a/b、√(...)、≥、≤、∪、∁；"
+    "每个 $...$ 必须成对并包住一条完整公式，花括号与 \\left/\\right 必须配对，"
+    "不得在集合花括号或「或」字两侧拆开 $。请重新输出完整 JSON。"
+)
+
+
 async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
                      stats: dict[str, Any], notes: list[str],
-                     depth: int = 0) -> list[dict[str, Any]]:
-    """一次多图请求；输出被截断就一分为二重发，单页仍截断则整页弃用。"""
+                     depth: int = 0, retry: int = 0) -> list[dict[str, Any]]:
+    """一次多图请求；输出被截断就一分为二重发，单页仍截断则整页弃用。
+
+    返回的公式若定界/花括号/\\left\\right 不配对或仍是纯文本写法，同一批图重试一次；
+    重试后仍不合规的交给 answer_join 的门禁拒收，绝不让坏公式落库。
+    """
     images: list[str] = []
     used: list[dict[str, Any]] = []
     for page in chunk:
@@ -357,10 +378,13 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     if not images:
         return []
     stats["calls"] += 1
+    user_message = "共 %d 张答案页图片，请逐字转录每题的答案与解析，只输出 JSON。" % len(images)
+    if retry:
+        user_message += MALFORMED_MATH_NOTE
     try:
         result = await client.chat_completion(
             system_prompt=ANSWER_PROMPT,
-            user_message="共 %d 张答案页图片，请逐字转录每题的答案与解析，只输出 JSON。" % len(images),
+            user_message=user_message,
             # 答案页整页识别是独立角色：task 与逐题识别分开，定位写页号。
             temperature=0.0, max_tokens=MAX_TOKENS, images=images,
             task="answer_page", spot="第 %s 页" % _page_label(used))
@@ -375,8 +399,8 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     content = str((result or {}).get("content") or "")
     if finish in ("length", "max_tokens") and len(used) > 1 and depth < 2:
         middle = len(used) // 2
-        first = await _ask_chunk(client, used[:middle], stats, notes, depth + 1)
-        second = await _ask_chunk(client, used[middle:], stats, notes, depth + 1)
+        first = await _ask_chunk(client, used[:middle], stats, notes, depth + 1, retry)
+        second = await _ask_chunk(client, used[middle:], stats, notes, depth + 1, retry)
         return first + second
     if finish in ("length", "max_tokens"):
         notes.append("答案页（第 %s 页）输出被截断，未采用" % _page_label(used))
@@ -384,6 +408,16 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     answers = _parse_answers(content)
     if not answers:
         notes.append("答案页（第 %s 页）没返回可解析的答案 JSON" % _page_label(used))
+    malformed = any(
+        math_format.math_format_reasons(answer.get("answer"))
+        or math_format.math_format_reasons(answer.get("solution"))
+        for answer in answers
+    )
+    if malformed and retry == 0:
+        notes.append("答案页（第 %s 页）公式格式不合规，重试一次" % _page_label(used))
+        again = await _ask_chunk(client, used, stats, notes, depth, 1)
+        if again:
+            answers = again
     for answer in answers:
         answer["page"] = used[0].get("page")
     return answers
