@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from jzo_plugin_sdk.content import question_text
+from jzo_plugin_sdk.content import question_text, unit_norm
 
 from . import answer_extract
 from .intake import answer_quality
@@ -173,6 +173,28 @@ def _existing_solution(document: dict[str, Any]) -> str:
     return str(document.get("solution") or "").strip()
 
 
+_SOLUTION_KEY_RE = re.compile(r"[^0-9A-Za-z一-鿿]+")
+_LATEX_COMMAND_RE = re.compile(r"\\[A-Za-z]+")
+
+
+def _solution_key(text: str) -> str:
+    """解析对账用的内容骨架：去掉公式定界、LaTeX 命令名、空白与标点，只留文字数字。"""
+    plain = _LATEX_COMMAND_RE.sub("", str(text or ""))
+    return _SOLUTION_KEY_RE.sub("", plain)
+
+
+def _extends_solution(existing: str, incoming: str) -> bool:
+    """已有解析是否被本次解析完整包含且更短（OCR 尾行截断 → 用更全的一份补全）。"""
+    old, new = _solution_key(existing), _solution_key(incoming)
+    if len(old) < 12 or len(new) <= len(old):
+        return False
+    if new.startswith(old):
+        return True
+    from difflib import SequenceMatcher
+
+    return SequenceMatcher(None, old, new[:len(old)]).ratio() >= 0.9
+
+
 def _build(document: dict[str, Any], number: int, record: dict[str, Any],
            rejected: list[dict[str, Any]],
            warnings: list[str] | None = None) -> dict[str, Any] | None:
@@ -254,13 +276,21 @@ def _build(document: dict[str, Any], number: int, record: dict[str, Any],
         else:
             rejected.append({"no": number, "part": "answer", "answer": answer,
                              "reason": "题型「%s」不接受答案页回填" % (kind or "未知")})
-    if solution and not _existing_solution(document):
-        verdict = answer_quality.check_solution(solution, document, number)
+    existing_solution = _existing_solution(document)
+    solution_extends = bool(solution and existing_solution
+                            and _extends_solution(existing_solution, solution))
+    if solution and (not existing_solution or solution_extends):
+        answer_keys = (write.get("keys") if write.get("kind") == "choice"
+                       else None)
+        verdict = answer_quality.check_solution(solution, document, number,
+                                                answer_keys=answer_keys)
         if not verdict.ok:
             rejected.append({"no": number, "part": "solution", "solution": solution,
                              "reason": "解析质量门禁：%s" % "、".join(verdict.reasons)})
         else:
             write["solution"] = solution
+            if solution_extends:
+                write["solution_extends"] = True
             write.setdefault("kind", "solution")
     if not write.get("answer") and not write.get("solution"):
         return None
@@ -311,7 +341,9 @@ def plan(items: list[dict[str, Any]], records: list[dict[str, Any]],
                                 % number)
             continue
         _item, document = questions[number]
-        if record["solution"] and _existing_solution(document):
+        existing = _existing_solution(document)
+        if record["solution"] and existing and not _extends_solution(
+                existing, record["solution"]):
             warnings.append("第 %d 题已有解析，答案页解析未覆盖" % number)
         built = _build(document, number, record, rejected, warnings)
         if built is not None:
@@ -388,15 +420,21 @@ def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
             solution = ""
         if solution:
             existing = _existing_solution(document)
-            if existing:
+            if existing and not write.get("solution_extends"):
                 warnings.append("第 %d 题已有解析，答案页解析未覆盖" % number)
             else:
+                if existing:
+                    warnings.append("第 %d 题解析已按答案页补全缺失尾部" % number)
                 document["solution"] = question_text.break_solution_sentences(
                     notation.clean(solution))["text"]
                 touched = True
         if touched:
             math_wrap.apply_document(document)
             notation.normalize_document_parens(document)
+            normalized = unit_norm.normalize_question(document)
+            if normalized is not document:
+                document.clear()
+                document.update(normalized)
             changed.append(item)
     return changed
 

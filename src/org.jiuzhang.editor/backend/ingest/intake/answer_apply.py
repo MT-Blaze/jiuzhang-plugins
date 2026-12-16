@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from jzo_plugin_sdk.content import question_parser, question_text
+from jzo_plugin_sdk.content import question_parser, question_text, unit_norm
 
 from ..quality import is_placeholder
 from . import answer_quality
@@ -289,6 +289,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
             new_solution = solution_gate.text
         if not new_solution:
             notation.normalize_document_parens(document)
+            _finalize_units(document)
             return gate
         existing_solution_gate = (
             answer_quality.check_solution(old_solution, document, entry.no)
@@ -309,7 +310,16 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
     math_wrap.apply_document(document)
     # 写回答案/解析的最后一道收口：括号归一（小问标记与数学语境半角）。
     notation.normalize_document_parens(document)
+    _finalize_units(document)
     return gate
+
+
+def _finalize_units(document: dict[str, Any]) -> None:
+    """整卷回填路径的数值＋单位归一（与文字直取路径同一道闸，原地写回）。"""
+    normalized = unit_norm.normalize_question(document)
+    if normalized is not document:
+        document.clear()
+        document.update(normalized)
 
 
 def _write_choice(document: dict[str, Any], keys: list[str]) -> None:

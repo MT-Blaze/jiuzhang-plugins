@@ -434,8 +434,36 @@ def _solution_reason(text: str, entry_no: int | None) -> str:
     return ""
 
 
+# 解析正文里的最终选项结论（「故选：AC」「答案为 D」），用于和已有选择题答案对账。
+_CONCLUSION_RE = re.compile(
+    r"(?:故\s*选|应\s*选|答\s*案\s*(?:为|是)?)\s*[:：]?\s*"
+    r"([A-H](?:[\s,，、/]*[A-H])*)(?![A-Za-z])")
+
+
+def _conclusion_reason(text: str, document: dict[str, Any],
+                       answer_keys: list[str] | None = None) -> str:
+    """选择题解析里写明的最终选项与答案不一致：多半是解析串到别题，拒收。"""
+    if str(document.get("type") or "") not in ("single_choice", "multiple_choice"):
+        return ""
+    if answer_keys is None:
+        answer = document.get("answer")
+        answer_keys = (answer.get("choice_keys")
+                       if isinstance(answer, dict) else []) or []
+    keys = sorted({str(key).strip().upper() for key in answer_keys if str(key).strip()})
+    if not keys:
+        return ""
+    plain = re.sub(r"\\(?:mathrm|text)\s*\{([^{}]*)\}", r"\1", str(text or ""))
+    plain = plain.replace("$", "")
+    for match in _CONCLUSION_RE.finditer(plain):
+        letters = re.sub(r"[^A-H]", "", match.group(1))
+        if letters and sorted(set(letters)) != keys:
+            return "解析结论与答案不一致（解析 %s / 答案 %s）" % (
+                "".join(sorted(set(letters))), "".join(keys))
+    return ""
+
+
 def _reasons(text: str, document: dict[str, Any], entry_no: int | None,
-             is_answer: bool) -> list[str]:
+             is_answer: bool, answer_keys: list[str] | None = None) -> list[str]:
     found: list[str] = []
     if _numeric_fragment_lines(text):
         found.append("分数碎片")
@@ -454,7 +482,8 @@ def _reasons(text: str, document: dict[str, Any], entry_no: int | None,
         if choice:
             found.append(choice)
     else:
-        mismatch = _solution_reason(text, entry_no)
+        mismatch = (_solution_reason(text, entry_no)
+                    or _conclusion_reason(text, document, answer_keys))
         if mismatch:
             found.append(mismatch)
     return found
@@ -476,11 +505,12 @@ def check_answer(text: Any, document: dict[str, Any],
 
 
 def check_solution(text: Any, document: dict[str, Any],
-                   entry_no: int | None = None) -> Verdict:
-    """解析门禁：与答案同一把尺子，另查块头题号是否串到别题。"""
+                   entry_no: int | None = None,
+                   answer_keys: list[str] | None = None) -> Verdict:
+    """解析门禁：与答案同一把尺子，另查块头题号是否串到别题、结论是否与答案一致。"""
     raw = _text_of(text)
     if not raw:
         return Verdict(True, (), "", ())
     repaired, fixed = repair_text(raw, document)
-    reasons = _reasons(repaired, document, entry_no, False)
+    reasons = _reasons(repaired, document, entry_no, False, answer_keys)
     return Verdict(not reasons, tuple(reasons), repaired, tuple(fixed))
