@@ -398,6 +398,9 @@
   /** 保存前的最小校验：先把源码认全，再逐条对照契约的硬边界，问题一律用老师看得懂的话说。 */
   function validateForSave(doc, parsed, meta, options) {
     var creating = Boolean(options && options.creating);
+    // 待审池草稿（如原图没印答案的 AI 识题结果）允许答案与解析暂时都空着；
+    // 录题/入库仍按原门槛拦下没答案的题。
+    var allowEmptyAnswer = Boolean(options && options.allowEmptyAnswer);
     var problems = [];
     parsed.errors.forEach(function (text) { problems.push("源码：" + text); });
     if (!doc.stem) problems.push("题干不能为空");
@@ -414,7 +417,7 @@
       var keys = (doc.options || []).map(function (option) { return option.key; });
       var letters = (doc.answer && doc.answer.choice_keys) || [];
       if (!letters.length) {
-        if (!hasSolution) problems.push("请填写答案字母（例：B 或 AC）");
+        if (!hasSolution && !allowEmptyAnswer) problems.push("请填写答案字母（例：B 或 AC）");
       } else {
         letters.forEach(function (letter) {
           if (keys.indexOf(letter) < 0) problems.push("答案 " + letter + " 没有对应选项");
@@ -424,7 +427,7 @@
       }
     } else if (!(doc.answer && doc.answer.content)) {
       // 答案空着不算毛病，只要解析还在；两头都空才说明这道题真的还是空的。
-      if (!hasSolution) problems.push("请填写答案");
+      if (!hasSolution && !allowEmptyAnswer) problems.push("请填写答案");
     }
     var rawYear = String(meta.year == null ? "" : meta.year).trim();
     if (rawYear && !doc.source) problems.push("年份要写 1900–2100 的四位数");

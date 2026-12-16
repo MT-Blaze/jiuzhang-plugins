@@ -11,6 +11,7 @@
   var DIFFICULTIES = ["L1", "L2", "L3", "L4", "L5"];
   var TYPE_VALUES = ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"];
   var KNOWLEDGE_SEND_LIMIT = 30;
+  var EDITOR_NS = "org.jiuzhang.editor";
 
   function text(value) {
     return value == null ? "" : String(value);
@@ -196,7 +197,19 @@
     var next = Object.assign({}, current);
     if (patch.type) next.type = patch.type;
     if (patch.difficulty) next.difficulty = patch.difficulty;
-    if (patch.module_code) next.module_code = patch.module_code;
+    // 模块住在 extensions.org.jiuzhang.editor：3.1 契约根上没有 module_code，
+    // 写到根上会被后端 Schema 以「不允许的字段」整单拒收（422）。
+    if (patch.module_code) {
+      var extensions = current.extensions && typeof current.extensions === "object"
+        ? Object.assign({}, current.extensions) : {};
+      var editor = extensions[EDITOR_NS] && typeof extensions[EDITOR_NS] === "object"
+        ? Object.assign({}, extensions[EDITOR_NS]) : {};
+      editor.module_code = patch.module_code;
+      if (patch.module_source) editor.module_source = patch.module_source;
+      extensions[EDITOR_NS] = editor;
+      next.extensions = extensions;
+    }
+    if (Object.prototype.hasOwnProperty.call(next, "module_code")) delete next.module_code;
     if (Array.isArray(patch.knowledge_point_ids)) {
       var taxonomy = next.taxonomy && typeof next.taxonomy === "object"
         ? Object.assign({}, next.taxonomy) : {};

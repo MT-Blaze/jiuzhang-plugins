@@ -244,6 +244,24 @@ HANGING.forEach((tex) => {
 assert.strictEqual(rich.repairTex(String.raw`\left\{ x \right 。`), String.raw`\left\{ x \right. 。`,
   "隔空白的悬挂 \\right 也要补");
 
+// 6b. 集合建构式失配（B-009 Q19 真实片段）：OCR 把内层集合竖线写成 \left|，
+// 它跟 \right\} 配对、外层 \left\{ 落单，末尾还挂着一个多余 \right。
+// 整体不平衡时把这种 \left| 降回普通 |，摘掉孤立的空 \right.，整条公式才能渲染。
+const Q19_MISMATCH = String.raw`B = \left\{x\left|\dfrac{-2}{x^2 - ax - 2a^2} \lt 0\right\} = \left\{x\left|(x - 2a)(x + a) \gt 0\right\}, \text{由于}\left(\complement_{\mathbf{R}}A\right)\cap B = \varnothing , \text{则} B\subseteq A,\right`;
+const q19Fixed = rich.repairTex(Q19_MISMATCH);
+assert.strictEqual(q19Fixed,
+  String.raw`B = \left\{x|\dfrac{-2}{x^2 - ax - 2a^2} \lt 0\right\} = \left\{x|(x - 2a)(x + a) \gt 0\right\}, \text{由于}\left(\complement_{\mathbf{R}}A\right)\cap B = \varnothing , \text{则} B\subseteq A,`,
+  "集合竖线 \\left| 失配要降回 |，孤立 \\right 要摘掉：" + q19Fixed);
+calls.length = 0;
+node = rich.mathNode(Q19_MISMATCH, false);
+assert.strictEqual(lastCall().tex, q19Fixed,
+  "送进 JzoMath 的必须是修好的 tex");
+assert(/^<mjx>/.test(node.innerHTML), "修好的公式不许再回退源码");
+assert.strictEqual(rich.repairTex(String.raw`\left\{ x`), String.raw`\left\{ x\right.`,
+  "落单的左定界符末尾补空右定界符");
+assert.strictEqual(rich.repairTex(String.raw`\left\{x\left|a\right\}`), String.raw`\left\{x|a\right\}`,
+  "单段 \left\{…\left|…\right\} 也要平衡");
+
 // 7. 修完仍渲染不了：退回原始源码（带悬挂 \\right），便于一眼看出是数据问题。
 const brokenTex = String.raw`\left\{ \begin{aligned}a&=1\end{aligned}\right`;
 const alwaysFail = global.JzoMath;

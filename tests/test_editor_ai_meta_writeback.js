@@ -143,6 +143,42 @@ const NEW_SOURCE = String.raw`\begin{question}
 \end{solution}
 `;
 
+const NO_ANSWER_SOURCE = String.raw`\begin{question}
+下列元素的全体可以组成集合的是\paren
+\begin{choices}
+\item 人口密度大的国家
+\item 所有美丽的城市
+\end{choices}
+\end{question}
+
+\begin{solution}
+答案：
+\end{solution}
+`;
+
+check("待审草稿允许空答案且合并时摘掉根 module_code", function () {
+  const item = {
+    key: "k9", source: NO_ANSWER_SOURCE,
+    question: { type: "solution", stem: "占位", options: [], images: [], extensions: {} },
+    parsed: null, dirty: false, aiSource: null
+  };
+  const built = buildCoreSave({ items: [item], active: 0 });
+  const parsed = exam.parseExamSource(NO_ANSWER_SOURCE);
+  const meta = { difficulty: "L3", module_code: "set_logic", knowledge_point_ids: [], knowledge_names: {} };
+  const doc = global.JzoEditorDocMerge.mergeDoc(
+    item.question, built.coreSave.questionFromParsed(item, parsed, meta));
+  assert.strictEqual(doc.type, "single_choice");
+  const strict = built.coreSave.validateForSave(doc, parsed, meta, { creating: false });
+  assert.ok(strict.some((line) => line.includes("请填写答案字母")),
+    "正式保存仍要拦下没答案的选择题");
+  const draftProblems = built.coreSave.validateForSave(doc, parsed, meta,
+    { creating: false, allowEmptyAnswer: true });
+  assert.deepStrictEqual(draftProblems, [], "待审草稿允许空答案");
+  const merged = global.JzoEditorDocMerge.mergeDoc(
+    { module_code: "sequence", extensions: {} }, doc);
+  assert.strictEqual(merged.module_code, undefined, "根上不允许 module_code");
+});
+
 function runOcrFlow() {
   const item = {
     key: "k1",
@@ -244,7 +280,10 @@ function runOcrFlow() {
       "当前题没有合法难度时不要凭空塞难度");
     assert.strictEqual(item.question.type, "single_choice");
     assert.strictEqual(item.question.difficulty, "L5");
-    assert.strictEqual(item.question.module_code, "sequence");
+    assert.strictEqual(item.question.module_code, undefined,
+      "根上不许写 module_code（3.1 契约拒收）");
+    assert.strictEqual(
+      item.question.extensions["org.jiuzhang.editor"].module_code, "sequence");
     assert.deepStrictEqual(item.question.taxonomy.knowledge_point_ids, ["kp_2"]);
     const stored = coreState.panel.meta.k1;
     assert.strictEqual(stored.type, "single_choice");
@@ -256,6 +295,7 @@ function runOcrFlow() {
     const doc = payload.questions[0].question;
     assert.strictEqual(doc.type, "single_choice");
     assert.strictEqual(doc.difficulty, "L5");
+    assert.strictEqual(doc.module_code, undefined, "发往待审池的文档根上不能带 module_code");
     assert.strictEqual(doc.extensions["org.jiuzhang.editor"].module_code, "sequence");
     assert.deepStrictEqual(doc.taxonomy.knowledge_point_ids, ["kp_2"]);
     assert.deepStrictEqual(doc.taxonomy.knowledge_names, { kp_2: "等比数列" });
@@ -305,7 +345,9 @@ function checkSolveTypeSync() {
   assert.strictEqual(ok, true);
   assert.strictEqual(item.question.type, "multiple_choice");
   assert.strictEqual(item.question.difficulty, "L4");
-  assert.strictEqual(item.question.module_code, "sequence");
+  assert.strictEqual(item.question.module_code, undefined);
+  assert.strictEqual(
+    item.question.extensions["org.jiuzhang.editor"].module_code, "sequence");
   assert.deepStrictEqual(item.question.taxonomy.knowledge_point_ids, ["kp_2"]);
   assert.ok(item.source.includes("答案：BC"));
 }

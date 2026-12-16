@@ -47,6 +47,9 @@
   /** 在现有文档上覆盖受管字段，而不是用受管字段重建文档：非受管字段逐字保留。 */
   function mergeDoc(base, rebuilt) {
     var doc = base && typeof base === "object" && !Array.isArray(base) ? cloneDoc(base) : {};
+    // 3.1 契约根上没有 module_code（模块住在 extensions.org.jiuzhang.editor）：
+    // 内存里的旧文档若带过这个根键，保存前一律摘掉，免得后端整单 422。
+    if (hasDocKey(doc, "module_code")) delete doc.module_code;
     if (!rebuilt || typeof rebuilt !== "object") return doc;
     OWNED_KEYS.forEach(function (key) {
       if (key === "taxonomy") {
@@ -72,6 +75,7 @@
     Object.keys(rebuilt).forEach(function (key) {
       if (OWNED_KEYS.indexOf(key) < 0) doc[key] = cloneDoc(rebuilt[key]);
     });
+    if (hasDocKey(doc, "module_code")) delete doc.module_code;
     return doc;
   }
 

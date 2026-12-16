@@ -307,7 +307,9 @@
       }
       // 等 AI 元数据先落草稿，再组装保存文档，否则刚识别的难度/模块会漏存。
       return Promise.resolve(item.aiMetaPending).catch(function () { return null; }).then(function () {
-        var built = documentFor(item, metaFor(item));
+        // 待审池是草稿池：原图没印答案时 AI 识题只能空着答案/解析，允许先存待审，
+        // 等老师补答案或点 AI 解析；其他结构性校验照旧。
+        var built = documentFor(item, metaFor(item), false, null, { allowEmptyAnswer: true });
         if (built.problems.length) {
           return Promise.reject(new Error("还存不进待审池：" + built.problems.slice(0, 3).join("；")));
         }

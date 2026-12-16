@@ -38,10 +38,105 @@
    *     都是合法写法，一次都不碰。
    */
   var HANGING_RIGHT_RE = /\\right(?!\.)(?=\s*(?:$|\\\\|&|[。，、；：！？,.;:!?]))/g;
+  // \left / \right 指令（排除 \rightarrow / \leftarrow / \rightleftarrows 等命令名）。
+  var DELIM_CMD_RE = /\\left(?![A-Za-z])|\\right(?![A-Za-z])/g;
+
+  /** 读 \left / \right 之后的定界符（\{ \} | ( ) . 等），返回归一化记号与尾后位置。 */
+  function delimiterAfter(text, start) {
+    var cursor = start;
+    while (cursor < text.length && /\s/.test(text.charAt(cursor))) cursor += 1;
+    if (text.slice(cursor, cursor + 2) === "\\{") return { delim: "{", end: cursor + 2 };
+    if (text.slice(cursor, cursor + 2) === "\\}") return { delim: "}", end: cursor + 2 };
+    var command = /^\\([A-Za-z]+)/.exec(text.slice(cursor));
+    if (command) {
+      var name = command[1];
+      if (name === "lbrace") return { delim: "{", end: cursor + command[0].length };
+      if (name === "rbrace") return { delim: "}", end: cursor + command[0].length };
+      if (name === "vert" || name === "lvert" || name === "rvert") {
+        return { delim: "|", end: cursor + command[0].length };
+      }
+      return { delim: command[0], end: cursor + command[0].length };
+    }
+    var ch = text.charAt(cursor);
+    return { delim: ch, end: ch ? cursor + 1 : cursor };
+  }
+
+  function delimiterTokens(text) {
+    var tokens = [];
+    var pattern = new RegExp(DELIM_CMD_RE.source, "g");
+    var match;
+    while ((match = pattern.exec(text)) !== null) {
+      var info = delimiterAfter(text, pattern.lastIndex);
+      tokens.push({
+        kind: match[0] === "\\left" ? "left" : "right",
+        start: match.index,
+        end: info.end,
+        delim: info.delim,
+      });
+      if (info.end > pattern.lastIndex) pattern.lastIndex = info.end;
+    }
+    return tokens;
+  }
+
+  function pairDelimiters(tokens) {
+    var open = [];
+    var pairs = [];
+    var orphans = [];
+    tokens.forEach(function (token, index) {
+      if (token.kind === "left") { open.push(index); return; }
+      if (open.length) pairs.push([open.pop(), index]);
+      else orphans.push(index);
+    });
+    return { pairs: pairs, unclosed: open, orphans: orphans };
+  }
+
+  /**
+   * 成对修复 \left / \right 失配（OCR 残渣）：
+   *   · 集合建构式 `\{x|…\}` 被写成 `\left\{x\left|…\right\}` 时，内层 \left|
+   *     跟 `\right\}` 配成一对、外层 \left\{ 落单；整体不平衡时把这类 \left|
+   *     降回普通 |，让外层 \left 收回自己的 \right；
+   *   · 多出来的孤立 \right / \right. 直接摘掉（可见定界符保留字符本体）；
+   *   · 仍落单的 \left 在末尾补空右定界符 \right.，至少能渲染而不是外露源码。
+   * 全部只作用于送渲染的副本，绝不回写源码。
+   */
+  function repairBalance(source) {
+    var text = source;
+    for (var pass = 0; pass < 3; pass += 1) {
+      var tokens = delimiterTokens(text);
+      var state = pairDelimiters(tokens);
+      if (!state.unclosed.length && !state.orphans.length) break;
+      var downgrade = state.pairs.filter(function (pair) {
+        var left = tokens[pair[0]], right = tokens[pair[1]];
+        return left.delim === "|" && right.delim !== "|";
+      }).map(function (pair) { return tokens[pair[0]]; });
+      if (!downgrade.length) break;
+      downgrade.sort(function (a, b) { return b.start - a.start; });
+      downgrade.forEach(function (token) {
+        text = text.slice(0, token.start) + "|" + text.slice(token.end);
+      });
+    }
+    var finalTokens = delimiterTokens(text);
+    var finalState = pairDelimiters(finalTokens);
+    finalState.orphans.map(function (index) { return finalTokens[index]; })
+      .sort(function (a, b) { return b.start - a.start; })
+      .forEach(function (token) {
+        var raw = text.slice(token.start, token.end);
+        var kept = token.delim === "." ? "" : raw.replace(/^\\right\s*/, "");
+        text = text.slice(0, token.start) + kept + text.slice(token.end);
+      });
+    if (finalState.unclosed.length) {
+      for (var count = 0; count < finalState.unclosed.length; count += 1) {
+        text += "\\right.";
+      }
+    }
+    return text;
+  }
+
   function repairTex(tex) {
     var source = String(tex == null ? "" : tex);
-    if (source.indexOf("\\right") < 0) return source;
-    return source.replace(HANGING_RIGHT_RE, "\\right.");
+    if (source.indexOf("\\right") < 0 && source.indexOf("\\left") < 0) return source;
+    source = source.replace(HANGING_RIGHT_RE, "\\right.");
+    return repairBalance(source);
   }
 
   function mathNode(tex, display) {

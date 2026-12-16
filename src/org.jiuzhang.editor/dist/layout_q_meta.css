@@ -25,6 +25,8 @@
   font-weight: 400;
 }
 
+/* 动作区已挪出表头悬浮在题卡右上角（见文件下方 .ed-q-meta-acts），
+   这里只排 题号/题型/难度/知识点：放得下就一行，放不下才在容器内换行。 */
 .ed-q-meta-grid {
   display: flex;
   flex: 1 1 auto;
@@ -187,11 +189,12 @@
 
 /* 知识点：每个知识点一颗胶囊，尾巴永远跟一颗空胶囊「+ 知识点」（定稿口径）。 */
 .ed-q-meta-chips {
-  display: inline-flex;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 3px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .ed-q-meta-chip {
@@ -284,13 +287,28 @@
   padding: 0 9px;
 }
 
-/* 动作区贴着表格右缘：AI 两钮沿用 ai_copilot.css 的 .ed-q-meta-ai 样式。 */
+/* 动作区悬浮在题头正下方的题卡右上角（不占表头一行，把横向空间让给题号/知识点/标签）：
+   默认半透明，鼠标悬停或键盘聚焦时浮起显示；移开后自动回到半透明。 */
 .ed-q-meta-acts {
+  position: absolute;
+  top: 100%;
+  right: 18px;
+  z-index: 7;
   display: flex;
-  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
-  margin-left: auto;
+  margin: 2px 0 0;
+  padding: 2px 4px;
+  border-radius: 999px;
+  opacity: 0.22;
+  transition: opacity 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ed-q-meta-acts:hover,
+.ed-q-meta-acts:focus-within {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 2px 8px rgba(17, 17, 17, 0.14);
 }
 
 .ed-q-meta-act {
