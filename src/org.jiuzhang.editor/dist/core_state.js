@@ -54,7 +54,7 @@
     { code: "trigonometry", name: "三角函数与解三角形" },
     { code: "plane_vector", name: "平面向量" },
     { code: "sequence", name: "数列" },
-    { code: "inequality", name: "不等式" },
+    { code: "inequality", name: "等式与不等式" },
     { code: "solid_geometry", name: "立体几何" },
     { code: "analytic_geometry", name: "解析几何" },
     { code: "probability_stats", name: "计数原理与概率统计" },

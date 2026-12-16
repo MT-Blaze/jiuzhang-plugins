@@ -31,10 +31,11 @@ PACKAGE_NAME = __name__.rsplit(".", 3)[0]
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 WORKER_SCRIPT = Path(__file__).with_name("pdf_worker.py")
 
-# 单次子进程的耐心上限：40 页 200dpi 渲染 / 19 块 300dpi 裁图都够用；
+# 单次子进程的耐心上限：整本 200 页 200dpi 渲染 / 19 块 300dpi 裁图都够用；
 # 超时按「崩溃」同款口径记账，绝不无限等。
 JOB_TIMEOUTS = {"pages": 900, "text_health": 300, "page_lines": 300, "crop": 600,
-                "page_pngs": 900, "page_count": 120, "page_digest": 120}
+                "page_pngs": 900, "page_count": 120, "page_digest": 120,
+                "split": 1200}
 
 _OP_LABELS = {
     "pages": "渲染原卷页图",
@@ -44,6 +45,7 @@ _OP_LABELS = {
     "page_pngs": "渲染 OCR 页图",
     "page_count": "读取原卷页数",
     "page_digest": "读取 PDF 文字层",
+    "split": "拆分原卷 PDF",
 }
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

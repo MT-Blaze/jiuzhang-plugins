@@ -2,7 +2,9 @@
 
 扫描卷不再把单题截图各打一个结果包（结果包下载超时曾丢 13/17 题），改为整卷
 一次申请、一个结果包；失败只记一条「识别·MinerU（整卷）」错，绝不自动改走单题
-批送；非 PDF / 超 40 页 / 副本缺失维持单题批送，回退原因写进 route note。
+批送；非 PDF / 副本缺失维持单题批送，回退原因写进 route note。原卷超过单文件
+上限（200 页或 200MB）时先在本地拆成若干子 PDF，同一批并行送云端，回包后在
+本地按原页序拼回一份 Markdown（图片命名加块前缀、版面页码平移回原卷页序）。
 """
 
 from __future__ import annotations
@@ -24,8 +26,11 @@ from .whole_anchor import (HEAD_RE, attach_option_images,
                            attach_solution_images, attach_stem_images,
                            document_of_with_images, region_anchors, repair)
 
-MINERU_WHOLE_WAIT_SECONDS = 900.0
-MAX_WHOLE_PAGES = 40
+MINERU_WHOLE_WAIT_SECONDS = 1800.0
+# MinerU 官方单文件上限 200 页 / 200MB（1000 页是账号每日最高优先级额度，
+# 不是单次上限）：都以内整本一次送；任一超限就在本地拆分后同批并行送、回包拼接。
+MAX_WHOLE_PAGES = 200
+MAX_WHOLE_BYTES = 200 * 1024 * 1024
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
 MISSING_IMAGE_STEP = "整卷识别·缺图"
@@ -33,7 +38,7 @@ MISSING_IMAGE_CODE = "whole_missing_local_crop"
 BACKFILL_STEP = "答案回填"
 PIPELINE_PDF = "PDF整卷→MinerU 云端"
 PIPELINE_WORD = "Word 整卷→MinerU 云端"
-WORD_ETA_TEXT = "预计 3–10 分钟，上限 15 分钟"
+WORD_ETA_TEXT = "预计 3–10 分钟，上限 30 分钟"
 STAGE_LABELS = {
     "apply": "申请上传地址",
     "upload": "上传原文件",
@@ -295,7 +300,7 @@ def split_markdown(markdown: str) -> list[tuple[int, str]]:
 
 
 def decide_pdf(name: str, data: bytes, on_crash: Any = None) -> dict[str, Any]:
-    """按原卷字节判整卷条件：读得出、0 < 页数 ≤40。
+    """按原卷字节判整卷条件：读得出、页数 > 0；超 200 页或 200MB 标 chunked。
 
     切题前预取（whole_prefetch）与批次 decide 共用这一处判据，绝不各判一套；
     判据里不碰批库，预取也就不必等切题、不必读第二遍库。页数在子进程里数：
@@ -305,15 +310,14 @@ def decide_pdf(name: str, data: bytes, on_crash: Any = None) -> dict[str, Any]:
     if pages <= 0:
         return {"ok": False, "reason": "原卷副本读不出（%s）"
                 % (open_error or "PDF 打不开或没有可用页面")}
-    if not 0 < pages <= MAX_WHOLE_PAGES:
-        reason = ("原卷共 %d 页，超过整卷一次送的上限 %d 页" % (pages, MAX_WHOLE_PAGES)
-                  if pages > MAX_WHOLE_PAGES else "原卷没有可用页面")
-        return {"ok": False, "reason": reason}
-    return {"ok": True, "name": str(name or "原卷.pdf"), "data": data, "pages": pages}
+    size = len(bytes(data or b""))
+    chunked = pages > MAX_WHOLE_PAGES or size > MAX_WHOLE_BYTES
+    return {"ok": True, "name": str(name or "原卷.pdf"), "data": data, "pages": pages,
+            "bytes": size, "chunked": chunked}
 
 
 def decide(batch_id: str, on_crash: Any = None) -> dict[str, Any]:
-    """整卷分支条件：批次原卷是 PDF、页数 ≤40、副本读得出。"""
+    """整卷分支条件：批次原卷是 PDF、副本读得出（超限走拆块并行，不再回退）。"""
     from ...pending import assets
     from ...pending.batch import batches
     from ...pending.db import connect
@@ -335,12 +339,110 @@ def decide(batch_id: str, on_crash: Any = None) -> dict[str, Any]:
     return decide_pdf(path.name, data, on_crash=on_crash)
 
 
+def _part_files(decision: dict[str, Any],
+                chunks: list[dict[str, Any]]) -> list[tuple[str, bytes]]:
+    """拆出的子 PDF → 送云文件清单：名字带原卷主语、块序号与页码段。"""
+    stem = str(decision.get("name") or "原卷.pdf").rsplit(".", 1)[0] or "原卷"
+    files: list[tuple[str, bytes]] = []
+    for index, chunk in enumerate(chunks, start=1):
+        name = "%s_part%02d_p%d-%d.pdf" % (
+            stem[:60], index, int(chunk.get("page_start") or 0),
+            int(chunk.get("page_end") or 0))
+        files.append((name, bytes(chunk.get("data") or b"")))
+    return files
+
+
+def _namespace_part(part_no: int, markdown: str, images: Any, layout: Any,
+                    page_offset: int) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
+    """一块结果改成全局命名：图片加块前缀防重名，版面页码平移回原卷页序。"""
+    blobs = images if isinstance(images, dict) else {}
+    mapping: dict[str, str] = {}
+    renamed: dict[str, bytes] = {}
+    for old_path, blob in blobs.items():
+        basename = str(old_path or "").replace("\\", "/").rsplit("/", 1)[-1]
+        if not basename or not isinstance(blob, (bytes, bytearray)):
+            continue
+        new_path = "images/c%d_%s" % (part_no, basename)
+        renamed[new_path] = bytes(blob)
+        mapping[basename] = new_path
+    text = str(markdown or "")
+    if mapping:
+        names = sorted(mapping, key=len, reverse=True)
+        pattern = re.compile(r"(?:images/)?(" + "|".join(re.escape(n) for n in names) + r")")
+        text = pattern.sub(lambda match: mapping.get(match.group(1), match.group(0)), text)
+    merged_layout: list[dict[str, Any]] = []
+    for record in layout if isinstance(layout, list) else []:
+        if not isinstance(record, dict):
+            continue
+        path = str(record.get("path") or record.get("img_path") or "").replace("\\", "/")
+        basename = path.rsplit("/", 1)[-1]
+        new_path = mapping.get(basename, "images/c%d_%s" % (part_no, basename) if basename else path)
+        page_idx = record.get("page_idx")
+        try:
+            shifted = int(page_idx) + int(page_offset) if page_idx is not None else None
+        except (TypeError, ValueError):
+            shifted = page_idx
+        updated = dict(record)
+        updated["path"] = new_path
+        updated["page_idx"] = shifted
+        merged_layout.append(updated)
+    return text, renamed, merged_layout
+
+
+def stitch_outcomes(chunks: list[dict[str, Any]],
+                    outcomes: list[dict[str, Any]]) -> dict[str, Any]:
+    """分块 MinerU 结果按原页序拼成一份整卷结果；任一块失败整份显性失败。"""
+    total = len(chunks)
+    if len(outcomes) != total:
+        return {"ok": False, "detail": "分块结果数量不符：发出 %d 块，收回 %d 块"
+                % (total, len(outcomes))}
+    parts: list[str] = []
+    images: dict[str, bytes] = {}
+    layout: list[dict[str, Any]] = []
+    for index, (chunk, outcome) in enumerate(zip(chunks, outcomes), start=1):
+        data = outcome if isinstance(outcome, dict) else {}
+        first = int(chunk.get("page_start") or 0)
+        last = int(chunk.get("page_end") or 0)
+        if not data.get("ok"):
+            detail = str(data.get("detail") or "接口没返回成功").strip()
+            return {"ok": False,
+                    "detail": "分块识别失败（第 %d/%d 块，第 %d–%d 页）：%s"
+                              % (index, total, first, last, detail)}
+        markdown = str(data.get("markdown") or "")
+        if not markdown.strip():
+            return {"ok": False,
+                    "detail": "分块识别失败（第 %d/%d 块，第 %d–%d 页）：结果包里没有 Markdown"
+                              % (index, total, first, last)}
+        text, part_images, part_layout = _namespace_part(
+            index, markdown, data.get("images"), data.get("layout"), max(0, first - 1))
+        parts.append(text.strip())
+        images.update(part_images)
+        layout.extend(part_layout)
+    return {"ok": True, "markdown": "\n\n".join(parts), "images": images,
+            "layout": layout, "chunks": total,
+            "detail": "MinerU 已识别（分 %d 块拼接）" % total}
+
+
 def send(binding: Any, decision: dict[str, Any],
          on_stage: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
     """原卷整卷发云并等结果：预取线程与正式派发共用这一处，不各写一套。
 
     同步函数，调用方自己决定放 ``asyncio.to_thread`` 还是放预取线程。
+    超限原卷（>200 页或 >200MB）先拆子 PDF，同一批并行送云，回包本地拼接。
     """
+    if decision.get("chunked"):
+        chunks, warnings = page_pdf.split_pdf(
+            bytes(decision.get("data") or b""),
+            max_pages=MAX_WHOLE_PAGES, max_bytes=MAX_WHOLE_BYTES)
+        if not chunks:
+            why = "；".join(str(text) for text in warnings if str(text).strip())
+            return {"ok": False, "detail": "原卷拆分失败：" + (why or "没有拆出任何分块")}
+        outcomes = mineru_extract.extract_batch(
+            _part_files(decision, chunks),
+            binding.base_url, binding.api_key,
+            model=binding.model or "mineru", wait=MINERU_WHOLE_WAIT_SECONDS,
+            on_stage=on_stage)
+        return stitch_outcomes(chunks, outcomes)
     outcomes = mineru_extract.extract_batch(
         [(str(decision.get("name") or "原卷.pdf"), decision["data"])],
         binding.base_url, binding.api_key,
@@ -378,7 +480,7 @@ async def run_word_document(name: str, data: bytes, binding: Any,
     """Word 原文件整卷送 MinerU：原 ``.docx`` 字节直接进 v4 批接口。
 
     只有用户在识别引擎里显式选中 MinerU 才会走到这里；不转 PDF、不数页、
-    不套 40 页上限，失败原因原样回传，由调用方保留占位并显性记账。
+    不按 PDF 页数设上限，失败原因原样回传，由调用方保留占位并显性记账。
     阶段事件走 ``on_snapshot`` 合并心跳，不往普通流水里每 20 秒刷一条。
     """
     route["word_document"] = True  # 明示这不是 PDF 整卷，别让人误读成 PDF 路
@@ -433,9 +535,10 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     pages = int(decision["pages"])
     route["pdf_pages"] = pages
     route["markdown_questions"] = []
-    # 历史 7 页 448–593 秒：按 75 秒/页估，夹在 2–15 分钟之间，只作心理预期不参与超时。
-    estimate = min(900, max(120, pages * 75))
-    eta_text = "预计约 %d 分钟，上限 15 分钟" % int(round(estimate / 60.0))
+    # 历史 7 页 448–593 秒：按 75 秒/页估，夹在 2 分钟与整卷等待预算之间，只作心理预期不参与超时。
+    wait_minutes = int(round(MINERU_WHOLE_WAIT_SECONDS / 60.0))
+    estimate = min(MINERU_WHOLE_WAIT_SECONDS, max(120, pages * 75))
+    eta_text = "预计约 %d 分钟，上限 %d 分钟" % (int(round(estimate / 60.0)), wait_minutes)
     route["eta_text"] = eta_text
 
     def on_stage(event: dict[str, Any]) -> None:
@@ -457,8 +560,13 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
              "整卷已在切题期间发云（%d 页），等云端结果回填..." % pages, 0, total)
         outcome = await prefetched.settle(on_stage)
     else:
-        _say(route, on_progress,
-             "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
+        if decision.get("chunked"):
+            _say(route, on_progress,
+                 "原卷共 %d 页，超过单文件上限：拆分后并行发送至 MinerU 云端解析..." % pages,
+                 0, total)
+        else:
+            _say(route, on_progress,
+                 "已将原卷整卷（%d 页）发送至 MinerU 云端解析..." % pages, 0, total)
         outcome = await asyncio.to_thread(send, binding, decision, on_stage)
     # MinerU 按页计额度，v4 接口不返回 token / 缓存统计：这两段如实写 —，只报耗时与成败。
     ai_usage.record(
@@ -480,6 +588,9 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                       if isinstance(outcome.get("images"), dict) else {})
     package_layout = (outcome.get("layout")
                       if isinstance(outcome.get("layout"), list) else [])
+    chunk_count = int(outcome.get("chunks") or 1)
+    if chunk_count > 1:
+        route["mineru_chunks"] = chunk_count
     parsed, tail = split_with_tail_kinds(markdown)
     # 原文留在批次 route 上：本地切题失败/事后重切都不再让云端清单跟着丢
     # （B-003 曾因密度闸拒切把已回的整卷结果丢掉，题干只能由裁图重认）。

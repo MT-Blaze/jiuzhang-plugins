@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ...pending.assets import write_generated_asset
-from .common import MAX_PAGES, PDF_CROP_DPI, PDF_RENDER_DPI, _entry
+from .common import PDF_CROP_DPI, PDF_RENDER_DPI, _entry
 from .pdf_isolation import PdfCrash, run_pdf_job
 
 try:  # 内置渲染器缺席只该降级，不该让整个模块导入失败。
@@ -219,6 +219,41 @@ def pdf_page_pngs(data: bytes, page_numbers: list[Any], *,
         job.close()
 
 
+def split_pdf(data: bytes, *, max_pages: int = 200,
+              max_bytes: int = 200 * 1024 * 1024,
+              on_crash: Any = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """超限原卷拆成多个子 PDF（每块同时不超过页数/字节上限），在子进程里跑。
+
+    返回 ([{name, data, page_start, page_end, pages}], 警告)。任何一块失败
+    整份交空表并说明原因，绝不返回残缺分块；子进程崩了记 pdf_crash。
+    """
+    if _pdfium is None:
+        return [], ["内置 PDF 渲染器（pypdfium2）没有装上，原卷拆分不了"]
+    try:
+        job = run_pdf_job("split", data, extra={
+            "max_pages": int(max_pages), "max_bytes": int(max_bytes)})
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return [], [crash.note()]
+    try:
+        chunks: list[dict[str, Any]] = []
+        for item in job.payload.get("chunks") or []:
+            try:
+                blob = job.blob(item, "name")
+                chunks.append({
+                    "name": str(item.get("name") or "chunk.pdf"),
+                    "data": blob,
+                    "page_start": int(item.get("page_start") or 0),
+                    "page_end": int(item.get("page_end") or 0),
+                    "pages": int(item.get("pages") or 0),
+                })
+            except Exception:  # noqa: BLE001 - 子文件读不出来整份不送，免得漏页
+                return [], ["拆分后的子文件读不出来"]
+        return chunks, [str(text) for text in (job.payload.get("warnings") or [])]
+    finally:
+        job.close()
+
+
 def pdf_page_count(data: bytes, on_crash: Any = None) -> tuple[int, str]:
     """整份 PDF 的页数（整卷判定用），在子进程里数。
 
@@ -392,16 +427,17 @@ def _pdf_pages_pdftoppm(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
             source = Path(folder) / "source.pdf"
             source.write_bytes(data)
             prefix = Path(folder) / "page"
+            # 不设 -l 上限：原件多少页就出多少页页图（110 页的书不再截成 40 页）。
             command = [exe, "-png", "-r", str(PDF_RENDER_DPI), "-f", "1",
-                       "-l", str(MAX_PAGES), str(source), str(prefix)]
+                       str(source), str(prefix)]
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            subprocess.run(command, check=False, timeout=180, creationflags=flags,
+            subprocess.run(command, check=False, timeout=600, creationflags=flags,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             rendered = sorted(
                 Path(folder).glob("page-*.png"),
                 key=lambda path: int(re.sub(r"\D", "", path.stem) or 0),
             )
-            for index, path in enumerate(rendered[:MAX_PAGES], start=1):
+            for index, path in enumerate(rendered, start=1):
                 raw = path.read_bytes()
                 if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
                     continue

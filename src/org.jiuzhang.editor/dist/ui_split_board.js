@@ -949,7 +949,10 @@
       document.body.style.paddingRight = boardSession.prevBodyPadding || "";
       if (boardSession.prevFocus && boardSession.prevFocus.focus
           && document.contains(boardSession.prevFocus)) {
-        try { boardSession.prevFocus.focus(); } catch (error) { /* 焦点回不去不影响收摊 */ }
+        // 入口按钮多在旧位置：还焦点时绝不能顺带把源码栏滚回去，否则滚动联动会把渲染栏也拽走。
+        try {
+          boardSession.prevFocus.focus({ preventScroll: true });
+        } catch (error) { /* 焦点回不去不影响收摊 */ }
       }
     }
 

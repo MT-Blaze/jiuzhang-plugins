@@ -67,6 +67,10 @@ def main(argv: list[str]) -> int:
         payload = jobs.page_count_raw(data)
     elif operation == "page_digest":
         payload = jobs.page_digest_raw(data, int(job.get("page") or 0), progress)
+    elif operation == "split":
+        payload = jobs.split_pdf_raw(data, out_dir,
+                                     int(job.get("max_pages") or 200),
+                                     int(job.get("max_bytes") or 200 * 1024 * 1024))
     else:
         sys.stderr.write("不认识的 PDF 子进程任务：" + operation + "\n")
         return 2

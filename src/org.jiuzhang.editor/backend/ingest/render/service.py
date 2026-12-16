@@ -30,7 +30,6 @@ from .common import (  # noqa: F401 - 常量沿用旧路径对外
     MARGIN_TOP,
     MARGIN_X,
     MAX_LINES,
-    MAX_PAGES,
     PAGE_HEIGHT,
     PAGE_WIDTH,
     PDF_CROP_DPI,

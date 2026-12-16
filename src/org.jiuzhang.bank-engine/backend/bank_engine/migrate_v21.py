@@ -35,7 +35,7 @@ MODULE_ROWS: tuple[tuple[int, str, str, int, int], ...] = (
     (3, "trigonometry", "三角函数与解三角形", 3, SUBJECT_MATH_ID),
     (4, "plane_vector", "平面向量", 4, SUBJECT_MATH_ID),
     (5, "sequence", "数列", 5, SUBJECT_MATH_ID),
-    (6, "inequality", "不等式", 6, SUBJECT_MATH_ID),
+    (6, "inequality", "等式与不等式", 6, SUBJECT_MATH_ID),
     (7, "solid_geometry", "立体几何", 7, SUBJECT_MATH_ID),
     (8, "analytic_geometry", "解析几何", 8, SUBJECT_MATH_ID),
     (9, "probability_stats", "计数原理与概率统计", 9, SUBJECT_MATH_ID),

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import furniture as page_furniture
-from .common import MAX_PAGES, PDF_CROP_DPI, PDF_RENDER_DPI
+from .common import PDF_CROP_DPI, PDF_RENDER_DPI
 from .pdf import _pdfium, _pdftotext_words, _png_from_bitmap
 from .regions import _ink_rows, _pdf_text_lines, _question_regions
 
@@ -57,12 +57,12 @@ def render_pages_raw(data: bytes, out_dir: Path,
             # 只在这一页真有读不出的字形时才动外部工具：多数 PDF 用不上。
             nonlocal words_by_page
             if words_by_page is None:
-                words_by_page = _pdftotext_words(data, min(total_pages, MAX_PAGES))
+                words_by_page = _pdftotext_words(data, total_pages)
             return words_by_page.get(page_no) or []
 
-        # 先扫全卷的行：跨页页眉页脚只能在全卷视角下判定。
+        # 先扫全卷的行：跨页页眉页脚只能在全卷视角下判定（原件多少页就扫多少页）。
         scanned: list[dict[str, Any]] = []
-        for index in range(min(total_pages, MAX_PAGES)):
+        for index in range(total_pages):
             _mark(progress, index + 1, "text")
             page = document[index]
             try:
@@ -114,8 +114,6 @@ def render_pages_raw(data: bytes, out_dir: Path,
                                 "png": name, "regions": regions})
             except Exception:  # noqa: BLE001 - 单页失败事小，不拖垮整份卷子
                 warnings.append(f"第 {index + 1} 页渲染失败，已跳过")
-        if total_pages > MAX_PAGES:
-            warnings.append(f"只渲染前 {MAX_PAGES} 页（原件共 {total_pages} 页）")
     finally:
         document.close()
     return {"entries": entries, "warnings": warnings}
@@ -139,7 +137,7 @@ def text_health_raw(data: bytes) -> dict[str, Any]:
     max_line_missing = 0
     try:
         total = len(document)
-        for index in range(min(total, MAX_PAGES)):
+        for index in range(total):
             try:
                 page = document[index]
                 try:
@@ -187,7 +185,7 @@ def page_lines_raw(data: bytes) -> dict[str, Any]:
     pages: list[dict[str, Any]] = []
     try:
         total = len(document)
-        for index in range(min(total, MAX_PAGES)):
+        for index in range(total):
             try:
                 page = document[index]
                 try:
@@ -484,6 +482,73 @@ def page_digest_raw(data: bytes, page_no: int,
     return {"page": int(page_no), **snapshot}
 
 
+_MISSING_SPLIT = "内置 PDF 渲染器（pypdfium2）没有装上，原卷拆分不了"
+
+
+def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
+                  max_bytes: int = 200 * 1024 * 1024) -> dict[str, Any]:
+    """超限原卷拆成多个子 PDF：每块同时满足 ≤max_pages 页且 ≤max_bytes 字节。
+
+    页数上限先定初值，块字节超限就在当前区间内折半页数重拆（单页仍超限才
+    显性失败）。任何一块拆不出来整份交空 chunks，绝不偷偷漏页。
+    """
+    if _pdfium is None:
+        return {"chunks": [], "warnings": [_MISSING_SPLIT]}
+    try:
+        document = _pdfium.PdfDocument(data)
+    except Exception as error:  # noqa: BLE001 - 打不开照旧交白卷与原因
+        return {"chunks": [], "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"]}
+    chunks: list[dict[str, Any]] = []
+    try:
+        total = len(document)
+        if total <= 0:
+            return {"chunks": [], "warnings": ["原卷没有可用页面"]}
+        page_cap = max(1, int(max_pages or 1))
+        byte_cap = max(1, int(max_bytes or 1))
+
+        def build(start: int, end: int) -> bytes:
+            part = _pdfium.PdfDocument.new()
+            try:
+                part.import_pages(document, pages=list(range(start, end)))
+                tmp = out_dir / ("split_%d_%d.tmp.pdf" % (start, end))
+                try:
+                    part.save(str(tmp))
+                    return tmp.read_bytes()
+                finally:
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+            finally:
+                part.close()
+
+        start = 0
+        while start < total:
+            end = min(start + page_cap, total)
+            while True:
+                try:
+                    blob = build(start, end)
+                except Exception as error:  # noqa: BLE001 - 拆坏不拖垮主进程
+                    return {"chunks": [],
+                            "warnings": [f"拆分第 {start + 1}–{end} 页失败（{error}）"]}
+                if len(blob) <= byte_cap:
+                    break
+                if end - start <= 1:
+                    return {"chunks": [], "warnings": [
+                        "第 %d 页单页超过单文件 %.0f MB 上限，拆不开"
+                        % (start + 1, byte_cap / (1024.0 * 1024.0))]}
+                end = start + max(1, (end - start) // 2)
+            name = "chunk_%04d.pdf" % (len(chunks) + 1)
+            (out_dir / name).write_bytes(blob)
+            chunks.append({"name": name, "page_start": start + 1,
+                           "page_end": end, "pages": end - start,
+                           "bytes": len(blob)})
+            start = end
+        return {"chunks": chunks, "warnings": []}
+    finally:
+        document.close()
+
+
 __all__ = ["crop_regions_raw", "page_count_raw", "page_digest_raw",
            "page_lines_raw", "page_pngs_raw", "page_snapshot",
-           "render_pages_raw", "text_health_raw"]
+           "render_pages_raw", "split_pdf_raw", "text_health_raw"]
