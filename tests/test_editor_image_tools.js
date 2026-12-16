@@ -3,9 +3,9 @@
  *
  *   node tests/test_editor_image_tools.js
  *
- * 钉住：单击图片浮出四颗按钮；空白点击/Esc 收起；缩放有上下限且只改显示；
- * 删除按位置改引用（题面/选项/解析/整题图）；拉黑=调用宿主 asset.blacklist
- * 成功后删除；点按钮不触发别处行为。
+ * 钉住：单击题干/选项/解析行内配图浮出四颗按钮；空白点击/Esc 收起；缩放有上下限
+ * 且只改显示；删除按位置改引用（题面/选项/解析）；拉黑=调用宿主 asset.blacklist
+ * 成功后删除；点按钮不触发别处行为；整题裁图（figure.ed-q-image）不挂工具条。
  */
 "use strict";
 
@@ -348,12 +348,11 @@ async function main() {
     assert.strictEqual(item.source.includes(STEM_URI), true, "缩放不许动源码");
     assert.strictEqual(item.question.stem.includes(STEM_URI), true, "缩放不许动文档");
 
-    // 整题图按宽度收，不超栏宽。
+    // 整题裁图不走配图工具条：点它不浮四颗按钮，也不改显示尺寸。
+    fireDocument("mousedown", makeEl("div", "elsewhere"));
     fire(dom.figureImg, "click");
-    buttons = toolButtons(dom.block);
-    fire(buttons.zoomIn, "click");
-    assert(/^min\(100%, \d+px\)$/.test(dom.figureImg.style.maxWidth), "整题图用 min(100%, Npx) 封顶");
-    fireDocument("keydown", makeEl("div"), { key: "Escape" });
+    assert.strictEqual(toolButtons(dom.block), null, "整题裁图不许浮配图工具条");
+    assert(!dom.figureImg.style.maxWidth, "整题裁图不接受配图缩放");
   }
 
   // 3. 删除题面内联图：先确认；取消不动，确认后才只删题面引用。
@@ -449,19 +448,19 @@ async function main() {
     assert.strictEqual(item.source.includes("\\begin{solution}"), true, "环境骨架不能坏");
   }
 
-  // 6. 删除整题题图：只摘文档 images 条目，源码不动。
+  // 6. 整题裁图不归配图工具条管：点它不弹工具条、不弹确认、不改文档（裁边归 ui_crop_trim）。
   {
     const item = makeItem();
     const dom = makeBlock(item);
     const { tools } = makeTools();
     tools.decorate(dom.block, item, 0);
     const before = item.source;
+    const imagesBefore = item.question.images.length;
     fire(dom.figureImg, "click");
-    fire(toolButtons(dom.block).remove, "click");
-    fire(confirmParts().ok, "click");
-    assert.strictEqual(item.question.images.some((image) => image.id === "img_fig"), false);
-    assert.strictEqual(item.source, before, "整题图不在源码里，源码一字不动");
-    assert.strictEqual(item.question.images.length, 3, "别的图不动");
+    assert.strictEqual(toolButtons(dom.block), null, "整题裁图不许出现配图工具条");
+    assert.strictEqual(confirmParts(), null, "整题裁图不许弹删除/拉黑确认");
+    assert.strictEqual(item.source, before, "源码不动");
+    assert.strictEqual(item.question.images.length, imagesBefore, "文档图片清单不动");
   }
 
   // 7. 黑名单：先确认；取消不调接口；确认后才调宿主并删图。

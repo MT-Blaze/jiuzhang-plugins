@@ -354,6 +354,18 @@
     markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
   }) : null;
 
+  // 整题裁图原地裁边（可整块下架）：点一下图出八向框，松手重切并写回页框。
+  // 循环引用：updatePageRegion 归更下面的 uiCrop，调用时它早已就位。
+  var cropTrim = window.JzoEditorCropTrim ? window.JzoEditorCropTrim.create({
+    el: el,
+    coreState: coreState,
+    hostCall: hostCall,
+    toast: toast,
+    dockWarn: dockWarn,
+    renderBodyEl: dom.renderBodyEl,
+    updatePageRegion: function () { return uiCrop.updatePageRegion.apply(uiCrop, arguments); },
+  }) : null;
+
   var uiColumns = window.JzoEditorColumns.create({
     dom: dom,
     // 循环引用：切图台归更下面的 uiCrop，本块排得靠前，只能等它就位后再取。
@@ -368,6 +380,7 @@
     displayStem: coreExamSource.displayStem,
     el: el,
     imageTools: imageTools,
+    cropTrim: cropTrim,
     fieldLabel: fieldLabel,
     fieldRanges: fieldRanges,
     keyFromPatchId: keyFromPatchId,

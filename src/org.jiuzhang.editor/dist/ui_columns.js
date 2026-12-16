@@ -36,6 +36,8 @@
     var metaFor = deps.metaFor;
     // 配图浮动工具条（可整块下架）：没交就不装饰，读图与渲染一切照旧。
     var imageTools = deps.imageTools || null;
+    // 整题裁图原地裁边（可整块下架）：没交就只是普通裁图，点它什么都不弹。
+    var cropTrim = deps.cropTrim || null;
     // 每题源码卡片首行的【添加配图】【重新切题】（可整块下架）：没加载就不画按钮。
     var cardTools = global.JzoCardTools ? global.JzoCardTools.create({ el: el }) : null;
     var state = coreState.state;
@@ -405,6 +407,8 @@
       if (image && image.id) picture.setAttribute("data-img-id", String(image.id));
       figure.appendChild(picture);
       block.appendChild(figure);
+      // 整题裁图不挂配图工具条：点图原地裁边重切（ui_crop_trim.js）。
+      if (cropTrim) cropTrim.decorateFigure(figure, picture, item, index);
     });
     var stem = el("div", "ed-q-stem");
     // 题号完全以原卷为准（只读条里的「原卷第 X 题」）；渲染区不再按数组下标补 1.2.3.

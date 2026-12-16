@@ -1,12 +1,13 @@
 /**
  * ui_image_tools.js —— 渲染栏配图的浮动工具条（2026-12-13）。
  *
- * 单击一张配图，在题块内浮出四颗按钮：上排「放大」「缩小」，下排
- * 「加入黑名单」「删除」。删除只把这张图从**当前位置**摘掉（题面/选项/解析/
- * 整题题图各按各的引用改），加入黑名单先把图交给底座按 sha256 记账，成功后再删。
+ * 单击题干/选项/解析里的行内配图，在题块内浮出四颗按钮：上排「放大」「缩小」，
+ * 下排「加入黑名单」「删除」。删除只把这张图从**当前位置**摘掉，加入黑名单先把
+ * 图交给底座按 sha256 记账，成功后再删。顶部的整题裁图（figure.ed-q-image）不是
+ * 正文配图：它不挂这条工具条，改由 ui_crop_trim.js 原地裁边重切。
  *
  * 约束：
- * - 缩放只改显示上限（行内图 150px、整题图 690px 两个 CSS 口径），不动源文件；
+ * - 缩放只改显示上限（行内图 150px），不动源文件；
  * - 所有动作都 stopPropagation，点图/点按钮不触发别处的编辑行为；
  * - AI 忙时整条工具条不出现，避免与识别回填抢同一份文档；
  * - 独立模块，可整块下架：index.html 去掉本文件 + ui_columns 里 decorate 一处即可。
@@ -375,8 +376,9 @@
       }
       var node = img.parentNode;
       while (node && node.nodeType === 1) {
+        // 整题裁图（figure.ed-q-image）不是正文配图：不挂配图工具条，走原地裁边。
         if (node.tagName === "FIGURE" && hasClass(node, "ed-q-image")) {
-          return { field: "figure" };
+          return { field: "" };
         }
         if (hasClass(node, "ed-q-analysis")) return { field: "analysis" };
         if (hasClass(node, "ed-q-stem")) return { field: "stem" };
@@ -488,6 +490,7 @@
       var target = event.target;
       if (!target || target.nodeType !== 1 || target.tagName !== "IMG") return;
       if (!pos(target, "data-img-uri")) return;
+      if (target.closest && target.closest("figure.ed-q-image")) return;
       event.preventDefault();
       event.stopPropagation();
       if (isBusy()) { toast("AI 正在处理，稍后再操作配图"); return; }
