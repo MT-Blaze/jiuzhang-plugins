@@ -24,7 +24,8 @@ from . import shared as recognize_shared
 from . import whole_text
 from .whole_anchor import (HEAD_RE, attach_option_images,
                            attach_solution_images, attach_stem_images,
-                           document_of_with_images, region_anchors, repair)
+                           batch_page_images, document_of_with_images,
+                           region_anchors, repair)
 
 MINERU_WHOLE_WAIT_SECONDS = 1800.0
 # MinerU 官方单文件上限 200 页 / 200MB（1000 页是账号每日最高优先级额度，
@@ -602,6 +603,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                       if isinstance(outcome.get("images"), dict) else {})
     package_layout = (outcome.get("layout")
                       if isinstance(outcome.get("layout"), list) else [])
+    package_pages = batch_page_images(batch_id) if package_layout else []
     chunk_count = int(outcome.get("chunks") or 1)
     if chunk_count > 1:
         route["mineru_chunks"] = chunk_count
@@ -670,7 +672,8 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             document = recognize_shared.merge_local(document, base)
         stem_assets = attach_stem_images(
             document, stem_refs, package_images,
-            layout=package_layout, page_no=page_no or None)
+            layout=package_layout, page_no=page_no or None,
+            pages=package_pages)
         option_assets = attach_option_images(document, option_refs, package_images)
         entry = entries.get(number)
         if entry is not None:

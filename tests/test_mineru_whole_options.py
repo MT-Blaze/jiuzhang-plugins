@@ -40,6 +40,43 @@ from jzo_editor_backend.ingest.recognize import mineru_whole  # noqa: E402
 from jzo_editor_backend.ingest.recognize import whole_anchor  # noqa: E402
 
 
+class WholePageRecropTest(unittest.TestCase):
+    """整卷 MinerU 裁图切掉外框线时，用版面 bbox 回原卷页图外扩重裁。"""
+
+    def test_frame_border_is_kept_when_recropping_from_page(self) -> None:
+        import io
+        from PIL import Image, ImageDraw
+
+        page = Image.new("RGB", (1000, 600), (255, 255, 255))
+        draw = ImageDraw.Draw(page)
+        draw.rectangle((100, 100, 660, 400), outline=(0, 0, 0), width=3)
+        draw.ellipse((160, 150, 420, 350), outline=(0, 0, 0), width=3)
+        draw.ellipse((330, 150, 600, 350), outline=(0, 0, 0), width=3)
+        raw_buffer = io.BytesIO()
+        page.crop((160, 150, 600, 350)).save(raw_buffer, format="JPEG", quality=95)
+        page_buffer = io.BytesIO()
+        page.save(page_buffer, format="PNG")
+        record = {"page_idx": 0, "bbox": [0.16, 0.25, 0.60, 0.5833]}
+        out = whole_anchor._recrop_from_page(
+            raw_buffer.getvalue(), "image/jpeg", record, [page_buffer.getvalue()])
+        decoded = Image.open(io.BytesIO(out)).convert("L")
+        width, height = decoded.size
+        self.assertGreaterEqual(width, 569)
+        self.assertGreaterEqual(height, 309)
+        for box in ((0, 4, width, 7), (0, height - 7, width, height - 4),
+                    (4, 0, 7, height), (width - 7, 0, width - 4, height)):
+            low, _high = decoded.crop(box).getextrema()
+            self.assertLess(low, 128, "四周方框线必须保留在裁片里：%r" % (box,))
+
+    def test_bad_record_keeps_original_bytes(self) -> None:
+        raw = b"not-an-image"
+        self.assertEqual(whole_anchor._recrop_from_page(raw, "image/jpeg", None, []), raw)
+        self.assertEqual(
+            whole_anchor._recrop_from_page(raw, "image/jpeg",
+                                           {"page_idx": 9, "bbox": [0, 0, 1, 1]}, [b""]),
+            raw)
+
+
 class WholeOptionLayoutTest(unittest.TestCase):
     def test_q3_image_then_bare_label_lines(self) -> None:
         block = (

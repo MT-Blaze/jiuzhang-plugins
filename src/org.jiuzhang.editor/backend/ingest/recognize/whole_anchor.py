@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import re
 import unicodedata
 from typing import Any
@@ -605,12 +606,114 @@ def _stem_blacklisted(raw: bytes, root: Any) -> bool:
         return False
 
 
+def batch_page_images(batch_id: str) -> list[bytes]:
+    """批次的 200dpi 原卷页图字节（按页序）；读不到给空表，绝不打断整卷识别。"""
+    from ...pending import assets, service
+
+    try:
+        data = service.list_batch_questions(batch_id)
+    except Exception:  # noqa: BLE001 - 页图读不到只影响裁图增强
+        return []
+    pages = data.get("page_images") if isinstance(data, dict) else None
+    if not isinstance(pages, list):
+        return []
+    out: list[bytes] = []
+    for page in pages:
+        uri = str((page or {}).get("uri") or "") if isinstance(page, dict) else ""
+        name = uri.rsplit("/", 1)[-1]
+        if not name:
+            out.append(b"")
+            continue
+        try:
+            out.append(assets.asset_path(name).read_bytes())
+        except Exception:  # noqa: BLE001 - 单页读不到就留空占位
+            out.append(b"")
+    return out
+
+
+def _recrop_from_page(raw: bytes, mime: str, record: dict[str, Any] | None,
+                      pages: list[bytes] | None) -> bytes:
+    """MinerU 裁出的图片常把外围方框的一条边切掉：用版面 bbox 外扩后回原页图重裁。
+
+    版面清单里的 bbox 是归一坐标（0–1），页图是本批次 200dpi 原卷页图；
+    MinerU 同 dpi 的裁图尺寸与 bbox 对应像素尺寸基本一致。外扩一圈留白并尝试
+    沿空白追到包围框线外，确保方框图四条边都留在裁片内。任何一步失败都退回原图。
+    """
+    if not raw or not isinstance(record, dict) or not pages:
+        return raw
+    page_idx = record.get("page_idx")
+    bbox = record.get("bbox")
+    if page_idx is None or not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+        return raw
+    try:
+        index = int(page_idx)
+        x0, y0, x1, y1 = [float(value) for value in bbox]
+    except (TypeError, ValueError):
+        return raw
+    if index < 0 or index >= len(pages) or not pages[index]:
+        return raw
+    if not (x0 < x1 and y0 < y1) or x1 - x0 > 1.0 or y1 - y0 > 1.0:
+        return raw
+    try:
+        from PIL import Image
+        from ...ai.recognition import figure_frame
+
+        page = Image.open(io.BytesIO(pages[index]))
+        page.load()
+        if page.mode not in ("RGB", "RGBA", "L", "LA", "P"):
+            page = page.convert("RGB")
+        width, height = page.size
+        raw_image = Image.open(io.BytesIO(raw))
+        raw_width, raw_height = raw_image.size
+        if width <= 0 or height <= 0 or raw_width <= 0 or raw_height <= 0:
+            return raw
+        left = max(0, int(round(x0 * width)))
+        top = max(0, int(round(y0 * height)))
+        right = min(width, int(round(x1 * width)))
+        bottom = min(height, int(round(y1 * height)))
+        if right <= left or bottom <= top:
+            return raw
+        # 页图渲染分辨率与 MinerU 裁图差太多时不冒险替换（避免把整页/邻题带进来）。
+        ratio_w = (right - left) / float(raw_width)
+        ratio_h = (bottom - top) / float(raw_height)
+        if not (0.4 <= ratio_w <= 2.5 and 0.4 <= ratio_h <= 2.5):
+            return raw
+        pad_x = min(20, max(8, int(round((right - left) * 0.03))))
+        pad_y = min(24, max(8, int(round((bottom - top) * 0.06))))
+        left = max(0, left - pad_x)
+        right = min(width, right + pad_x)
+        top = max(0, top - pad_y)
+        bottom = min(height, bottom + pad_y)
+        try:
+            gray = page.convert("L")
+            left, top, right, bottom = figure_frame.expand_to_frame(
+                gray, 160, width, height, left, top, right, bottom)
+        except Exception:  # noqa: BLE001 - 方框线追不到就按留白后的框裁
+            pass
+        if right <= left or bottom <= top:
+            return raw
+        if (right - left) * (bottom - top) < raw_width * raw_height:
+            return raw
+        crop = page.crop((left, top, right, bottom))
+        buffer = io.BytesIO()
+        if mime == "image/jpeg":
+            if crop.mode != "RGB":
+                crop = crop.convert("RGB")
+            crop.save(buffer, format="JPEG", quality=95)
+        else:
+            crop.save(buffer, format="PNG")
+        return buffer.getvalue()
+    except Exception:  # noqa: BLE001 - 重裁失败保留 MinerU 原图
+        return raw
+
+
 def attach_stem_images(document: dict[str, Any],
                        stem_refs: dict[int, str] | None,
                        package: dict[str, bytes] | None, *,
                        layout: list[dict[str, Any]] | None = None,
                        page_no: int | None = None,
-                       blacklist_root: Any = None) -> list[dict[str, str]]:
+                       blacklist_root: Any = None,
+                       pages: list[bytes] | None = None) -> list[dict[str, str]]:
     """把题干里的图片占位换成 ``asset://`` 引用，并返回 assets 清单。
 
     - 图片字节从结果包里取；取不到或不是位图就跳过，绝不造空图；
@@ -642,6 +745,8 @@ def attach_stem_images(document: dict[str, Any],
         if _stem_blacklisted(raw, blacklist_root):
             continue
         record = _layout_record(layout_index, ref) if layout_index else None
+        if record and pages:
+            raw = _recrop_from_page(raw, mime, record, pages)
         candidates.append({"position": position, "ref": ref, "raw": raw,
                            "mime": mime, "record": record})
     if not candidates:
