@@ -157,13 +157,22 @@ class RelationWrapTest(unittest.TestCase):
     def test_chinese_narrative_is_not_wrapped(self) -> None:
         for text in (
             "利用“高斯函数”的定义，对各个选项分析判断，即可求解.",
-            "（1）求 a 的值及函数的定义域；",
             "函数的定义域为全体实数，值域为全体实数.",
             "详见附录(第3页)，答案见说明.",
             "这个单词是apple，不是fruit.",
         ):
             with self.subTest(text=text):
                 self.assertEqual(math_wrap.wrap_text(text), text)
+
+    def test_bare_lowercase_variable_is_wrapped(self) -> None:
+        """B-010 Q19：中文叙述里孤立的小写变量也要成式（求 m 的取值范围）。"""
+        self.assertEqual(
+            math_wrap.wrap_text("是真命题，求 m 的取值范围；"),
+            "是真命题，求 $m$ 的取值范围；")
+        self.assertEqual(math_wrap.wrap_text("（1）求 a 的值及函数的定义域；"),
+                         "（1）求 $a$ 的值及函数的定义域；")
+        self.assertEqual(math_wrap.wrap_text("这个单词是apple，不是fruit."),
+                         "这个单词是apple，不是fruit.", "英文单词里的字母不碰")
 
     def test_existing_math_spans_are_untouched(self) -> None:
         for text in (r"$f(x) = x - [x]$", r"$x∈[-2,-1)$",
@@ -289,6 +298,32 @@ class ApplyDocumentTest(unittest.TestCase):
             "\\end{choices}")
         self.assertEqual(choices[-1], "(1,2)")
         self.assertEqual(math_wrap.wrap_text(choices[-1]), "$(1,2)$")
+
+    def test_stray_dollar_does_not_double_following_inline_math(self) -> None:
+        """B-010 Q19：落单 ``$`` 不得把后续行内公式的定界符错配成 ``$$…$$``。"""
+        text = (
+            "结合上问可知$:\n\n"
+            "$-2 < 2m < 1$ 或 $-2 < m + 1 < 1$，\n\n"
+            "所以 $-1 \\lt m \\lt \\dfrac{1}{2}$ 或 $-3 \\lt m \\lt 0$"
+        )
+        out = math_wrap.wrap_math_text(text)
+        self.assertNotIn("$$-2", out, "行内公式不许被错包成块公式：" + out)
+        self.assertNotIn("$$-1", out, "行内公式不许被错包成块公式：" + out)
+        self.assertIn("$-2 < 2m < 1$ 或 $-2 < m + 1 < 1$", out)
+        self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
+
+    def test_math_field_wrap_never_crosses_newline(self) -> None:
+        """原始 MinerU 文本里裸式子逐行出现：行内 $ 绝不跨行包，不能造出落单 $。"""
+        raw = ("结合上问可知:\n\n"
+               "-2 < 2m < 1 或 -2 < m + 1 < 1，\n\n"
+               "所以 $-1 \\lt m \\lt \\frac{1}{2}$ 或 $-3 \\lt m \\lt 0$")
+        out = math_wrap.wrap_math_text(raw)
+        self.assertIn("结合上问可知:\n\n$-2 < 2m < 1$ 或 $-2 < m + 1 < 1$，", out)
+        self.assertNotIn("$:", out, "冒号不许被卷进跨行公式：" + out)
+        for line in out.splitlines():
+            if line.strip() and "$$" not in line:
+                self.assertEqual(line.count("$") % 2, 0, "每行 $ 必须成对：" + line)
+        self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
 
 
 if __name__ == "__main__":

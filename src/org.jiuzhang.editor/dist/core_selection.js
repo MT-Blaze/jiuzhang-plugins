@@ -240,6 +240,10 @@
     if (!state.items.length) return;
     hostCall("draft.save", { key: DRAFT_WORKLIST_KEY, value: worklistValue() })
       .catch(function () { /* 草稿存不下就算了，不打扰老师 */ });
+    // 顺手把「这一批审到第几题」按 batch_id 记下（滚到哪题 / 点到哪题触发同一节拍）。
+    if (typeof deps.rememberBatchPosition === "function") {
+      try { deps.rememberBatchPosition(); } catch (error) { /* 位置记忆失败不挡草稿 */ }
+    }
   }
 
   function queueWorklistSave() {

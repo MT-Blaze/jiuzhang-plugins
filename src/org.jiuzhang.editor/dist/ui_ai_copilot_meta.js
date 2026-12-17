@@ -76,11 +76,13 @@
 
   /** 按题干（可附解析）与知识点名称的汉字片段重合度挑候选，口径与后端 catalog 一致。 */
   function selectKnowledge(stem, rows, limit) {
-    // 一级大模块（math.M01）不进知识点候选：只让模型挑二级标签（math.M01.S01）
-    // 和末级知识点（math.M01.S01.K01），与题目元数据行的展示口径一致。
-    var pool = normalizeKnowledge(rows).filter(function (row) {
+    // 有二级标签/末级知识点候选时，不把一级大模块（math.M01）发给模型；
+    // 只有候选里全是 level-1 标签时，才回退用一级标签兜底。
+    var allRows = normalizeKnowledge(rows);
+    var pool = allRows.filter(function (row) {
       return !/\.M\d+$/i.test(row.code || row.id);
     });
+    if (!pool.length) pool = allRows;
     if (!pool.length) return [];
     var haystack = matchText(stem);
     var stop = "的与和及其中之或为是对把";

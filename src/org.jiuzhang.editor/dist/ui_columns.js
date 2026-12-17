@@ -84,6 +84,8 @@
       // 内联小问切行的唯一实现收在 core_rich（与题干 .ed-subitem 同一族规则）。
       splitSubitems: coreRich && coreRich.splitInlineSubitems
     });
+    // 渲染栏原地编辑（题干/选项/答案/解析）：点哪段就改哪段源码，输入自动重渲染。
+    var inlineEdit = null;
 
   var renderTimer = 0;
   var scrollRestore = false; var alignFrame = 0;
@@ -210,7 +212,7 @@
   function boxedBlockReason(parsed) {
     if (parsed.stray) return "源码里有环境外的内容，请先在源码清掉再拆框";
     if (!parsed.env) return "缺 \\begin{question} 或 \\begin{problem}，拆不出框";
-    if (!parsed.hasSolution) return "缺 \\begin{solution}，答案与解析没有归属";
+    if (!parsed.hasSolution) return "缺 \\begin{answer} / \\begin{analysis}（或旧 \\begin{solution}），答案与解析没有归属";
     if (parsed.hasChoices && parsed.choices.length < 2) return "选项不足两项";
     return "";
   }
@@ -270,8 +272,8 @@
           "\\item", content, "choice", position, true);
       });
     }
-    boxFieldCell(cell, index, "答案", "\\begin{solution} 首行", parsed.answer, "answer", null, false);
-    boxFieldCell(cell, index, "解析", "\\begin{solution} 内", parsed.analysis, "analysis", null, true);
+    boxFieldCell(cell, index, "答案", "\\begin{answer}", parsed.answer, "answer", null, false);
+    boxFieldCell(cell, index, "解析", "\\begin{analysis}", parsed.analysis, "analysis", null, true);
     return cell;
   }
 
@@ -411,6 +413,9 @@
       if (cropTrim) cropTrim.decorateFigure(figure, picture, item, index);
     });
     var stem = el("div", "ed-q-stem");
+    stem.setAttribute("contenteditable", "true");
+    stem.setAttribute("data-ed-field", "stem");
+    stem.setAttribute("spellcheck", "false");
     // 题号完全以原卷为准（只读条里的「原卷第 X 题」）；渲染区不再按数组下标补 1.2.3.
     // 题干按换行切块、小问（行首 (1) （1） ⑴ 1.）单独起块：与查重对比共用 appendBody 一份口径。
     appendBody(stem, displayStem(
@@ -428,11 +433,30 @@
           badge.className += " is-answer";
         }
         li.appendChild(badge);
-        var text = el("span", "ed-choice-text");
-        appendRich(text, content);
         // 纯图选项：正文可能为空，图在 options[*].image_ids 里，按 id 找回图片条目。
         var optionDoc = ((item.question && item.question.options) || [])[position] || {};
         var optionIds = Array.isArray(optionDoc.image_ids) ? optionDoc.image_ids : [];
+        var optionUris = optionIds.map(function (imageId) {
+          var image = images.filter(function (candidate) {
+            return candidate && candidate.id === imageId;
+          })[0];
+          return imageUri(image);
+        }).filter(Boolean);
+        // 源码（buildExamSource）已把选项图地址写进 \item；同一个地址已由 image_ids 画，
+        // 正文里这份不要再画一遍，也保住选项图原有的浮动工具条。
+        var displayContent = String(content || "");
+        if (optionUris.length) {
+          displayContent = displayContent.replace(/!\[[^\]]*\]\(\s*([^)]*?)\s*\)/g,
+            function (whole, uri) {
+              return optionUris.indexOf(String(uri || "").trim()) >= 0 ? "" : whole;
+            }).trim();
+        }
+        var text = el("span", "ed-choice-text");
+        text.setAttribute("contenteditable", "true");
+        text.setAttribute("data-ed-field", "choice");
+        text.setAttribute("data-ed-pos", String(position));
+        text.setAttribute("spellcheck", "false");
+        appendRich(text, displayContent);
         optionIds.forEach(function (imageId) {
           var image = images.filter(function (candidate) {
             return candidate && candidate.id === imageId;
@@ -802,6 +826,19 @@
     updateStatusbar(isNaN(elapsed) ? 0 : elapsed, isNaN(rowH) ? 0 : rowH);
   }
 
+  /**
+   * 切进新批次 / 载入新题时把两栏滚回最顶上。
+   * renderAll 本身会「原地保住阅读位置」（重排、保存后不回顶），但换批次不是原地刷新：
+   * 不清零的话新批次会沿用上一批的 scrollTop，一进来就停在第 18 题。
+   */
+  function resetScroll() {
+    scrollEcho.source = null;
+    scrollEcho.render = null;
+    [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (node) {
+      if (node) node.scrollTop = 0;
+    });
+  }
+
   function renderAll() {
     if (!root || root.hidden) return;
     // 查重三栏的内容由 ui_dup_compare 独占：整屏重排会把它整块抹掉并重建，
@@ -903,6 +940,87 @@
       // 光标停在改写段末尾：老师接着看结果，不必自己找位置
       area.setSelectionRange(range.end, range.end);
     }
+  }
+
+  /** 渲染栏原地改字后同步源码栏那一格；不整屏重排，不抢渲染栏编辑器焦点。 */
+  function refreshSourceCell(index) {
+    var item = state.items[index];
+    var holder = sourceBodyEl && sourceBodyEl.children[index];
+    if (!item || !holder) return;
+    var next = renderSourceCell(item, index);
+    sourceBodyEl.replaceChild(next, holder);
+    if (state.format !== "boxed" && next.querySelector) {
+      var area = next.querySelector(".ed-src-area");
+      if (area) growTextarea(area);
+    }
+  }
+
+  /** 单击渲染栏公式：聚焦源码栏并定位/选中对应公式源码；卡片格式定位到对应字段框。 */
+  function focusSourceAt(index, info) {
+    var item = state.items[index];
+    if (!item || !info) return false;
+    activateRow(index);
+    if (state.format !== "boxed") {
+      var area = sourceBodyEl && sourceBodyEl.querySelector
+        ? sourceBodyEl.querySelector('.ed-src-area[data-index="' + index + '"]') : null;
+      if (!area) return false;
+      var start = Math.max(0, Number(info.start) || 0);
+      var end = Math.max(start, Number(info.end) || start);
+      try {
+        area.focus();
+        area.setSelectionRange(start, end);
+      } catch (error) { /* 旧环境不支持选区时不阻塞聚焦 */ }
+      var before = String(area.value || "").slice(0, start);
+      var lineIndex = before.split("\n").length - 1;
+      var lineHeight = 18;
+      try {
+        var computed = window.getComputedStyle ? window.getComputedStyle(area) : null;
+        var parsed = computed ? parseFloat(computed.lineHeight) : NaN;
+        if (isFinite(parsed) && parsed > 0) lineHeight = parsed;
+      } catch (error) { /* 用兜底行高 */ }
+      var cell = area.closest ? area.closest(".ed-src-cell") : null;
+      var base = cell && cell.offsetTop ? cell.offsetTop : 0;
+      var local = area.offsetTop || 0;
+      var pane = sourceBodyEl;
+      var target = base + local + lineIndex * lineHeight - (pane.clientHeight || 0) / 3;
+      var max = Math.max(0, (pane.scrollHeight || 0) - (pane.clientHeight || 0));
+      pane.scrollTop = Math.max(0, Math.min(target, max));
+      return true;
+    }
+    var field = info.field === "analysis" ? "analysis" : info.field;
+    var selector = '.ed-box-area[data-index="' + index + '"][data-field="' + field + '"]';
+    if (info.field === "choice") selector += '[data-pos="' + String(info.pos) + '"]';
+    var node = sourceBodyEl && sourceBodyEl.querySelector
+      ? sourceBodyEl.querySelector(selector) : null;
+    if (!node) return false;
+    var token = String(info.token || "");
+    var at = token ? String(node.value || "").indexOf(token) : -1;
+    if (at < 0) at = String(node.value || "").length;
+    try {
+      node.focus();
+      node.setSelectionRange(at, at + (token ? token.length : 0));
+    } catch (error) { /* 聚焦已足够定位 */ }
+    if (node.scrollIntoView) {
+      try { node.scrollIntoView({ block: "center" }); } catch (error) { node.scrollIntoView(); }
+    }
+    return true;
+  }
+
+  /** 渲染栏原地编辑把新源码写回当前题；输入时只同步源码栏，失焦后再重渲染归一。 */
+  function applyRenderSource(index, nextSource, options) {
+    var item = state.items[index];
+    if (!item || item.source === nextSource) return;
+    item.source = nextSource;
+    item.parsed = null;
+    item.dirty = true;
+    refreshSourceCell(index);
+    if (options && options.render === false) {
+      markDirty();
+      queueWorklistSave();
+      publishSelectionSoon();
+      return;
+    }
+    refreshRow(index);
   }
 
   /**
@@ -1048,6 +1166,27 @@
     other.scrollTop = target;
   }
 
+    inlineEdit = global.JzoEditorRenderEdit ? global.JzoEditorRenderEdit.create({
+      el: el,
+      document: global.document,
+      window: global,
+      renderBodyEl: renderBodyEl,
+      state: state,
+      getItem: function (index) { return state.items[index]; },
+      parseExamSource: parseExamSource,
+      replaceField: replaceField,
+      fieldRanges: fieldRanges,
+      focusSourceAt: focusSourceAt,
+      applySource: applyRenderSource,
+      refreshRow: refreshRow,
+      toast: toast,
+      optionKeys: OPTION_KEYS,
+      isActive: function () {
+        return Boolean(root && !root.hidden && state.mode !== "compare");
+      }
+    }) : null;
+    if (inlineEdit) inlineEdit.bind();
+
     watchAsyncImages();
     return {
       activeFromScroll: activeFromScroll,
@@ -1073,11 +1212,13 @@
       parsedOf: parsedOf,
       refreshQMeta: refreshQMeta,
       refreshRow: refreshRow,
+      refreshSourceCell: refreshSourceCell,
       renderAll: renderAll,
       renderBoxedCell: renderBoxedCell,
       renderImageCell: renderImageCell,
       renderQuestionBlock: renderQuestionBlock,
       renderSourceCell: renderSourceCell,
+      resetScroll: resetScroll,
       restoreFocus: restoreFocus,
       scheduleRender: scheduleRender,
       syncActiveBits: syncActiveBits,

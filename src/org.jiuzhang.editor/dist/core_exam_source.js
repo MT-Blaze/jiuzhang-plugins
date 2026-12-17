@@ -101,6 +101,8 @@
     var question = matchEnv(src, "question");
     var problem = matchEnv(src, "problem");
     var solution = matchEnv(src, "solution");
+    var answerEnv = matchEnv(src, "answer");
+    var analysisEnv = matchEnv(src, "analysis");
     if (question && problem) result.errors.push("question 与 problem 环境只能二选一");
     result.env = question ? "question" : (problem ? "problem" : "");
     var stemHost = question || problem;
@@ -114,6 +116,16 @@
       solution = innerSolution;
       rest = rest.slice(0, innerSolution.start) + rest.slice(innerSolution.end);
     }
+    var innerAnswer = matchEnv(rest, "answer");
+    if (innerAnswer) {
+      answerEnv = innerAnswer;
+      rest = rest.slice(0, innerAnswer.start) + rest.slice(innerAnswer.end);
+    }
+    var innerAnalysis = matchEnv(rest, "analysis");
+    if (innerAnalysis) {
+      analysisEnv = innerAnalysis;
+      rest = rest.slice(0, innerAnalysis.start) + rest.slice(innerAnalysis.end);
+    }
     var choices = splitChoices(rest);
     result.hasChoices = choices.found;
     result.choices = choices.items;
@@ -123,10 +135,35 @@
     if (choices.found && choices.items.length < 2) result.errors.push("选项不足两项");
     result.multi = stemSaysMulti(result.stem);
 
-    result.stray = src.replace(/\\begin\{(question|problem|solution)\}[\s\S]*?\\end\{\1\}/g, "").trim();
+    result.stray = src.replace(
+      /\\begin\{(question|problem|solution|answer|analysis)\}[\s\S]*?\\end\{\1\}/g, "").trim();
 
-    result.hasSolution = Boolean(solution);
-    if (solution) {
+    // 新格式：答案与解析各自独立环境 \begin{answer} / \begin{analysis}；
+    // 旧格式：\begin{solution}\n答案：…\n解析…\n\end{solution} 继续兼容读入。
+    var hasStructured = Boolean(answerEnv || analysisEnv);
+    result.hasSolution = Boolean(solution || hasStructured);
+    if (hasStructured) {
+      var newAnswer = answerEnv
+        ? String(answerEnv.body || "").trim().replace(/^答案[ \t]*[:：][ \t]*/, "") : "";
+      var newAnalysis = analysisEnv ? String(analysisEnv.body || "").trim() : "";
+      if (!analysisEnv && solution) {
+        // 兼容 answer 环境 + 旧 solution 环境里只写解析的过渡写法。
+        var transitional = String(solution.body || "").trim();
+        var transitionalHead = /^答案[ \t]*[:：][ \t]*([^\n]*)([\s\S]*)$/.exec(transitional);
+        if (transitionalHead) {
+          var headAnswer = (transitionalHead[1] || "").trim();
+          if (!newAnswer && headAnswer) newAnswer = headAnswer;
+          newAnalysis = (transitionalHead[2] || "").trim();
+        } else {
+          newAnalysis = transitional;
+        }
+      }
+      result.answer = newAnswer;
+      result.analysis = newAnalysis;
+      if (/\\fillin\s*\[[^\]]*\]/.test(result.stem)) {
+        result.errors.push("填空的 \\fillin 方括号内容按提示处理，答案仍取 solution");
+      }
+    } else if (solution) {
       var body = String(solution.body || "").trim();
       // 「答案：」只吃同一行里的空格：后面直接换行就是空答案，不许把解析首行吞成答案。
       var answerMatch = /^答案[ \t]*[:：][ \t]*([^\n]*)([\s\S]*)$/.exec(body);
@@ -156,7 +193,7 @@
         result.errors.push("填空的 \\fillin 方括号内容按提示处理，答案仍取 solution");
       }
     } else {
-      result.errors.push("缺少 \\begin{solution}");
+      result.errors.push("缺少 \\begin{solution} 或 \\begin{answer} / \\begin{analysis}");
     }
 
     // 判据二（标题缺失时）：答案里有 2 个以上选项字母 → 多选。标题命中就不降级。
@@ -170,11 +207,11 @@
 
   // 作答位单源口径（同底座 blank_slots / question_text.clean_answer_slot）：
   // ① 真正空的括号（( )、\left(\right)）删净，末尾落一个 \paren；
-  // ② 手绘空括号（(\quad)、(\qquad)、\hspace{2em} …）本身就是作答位：末尾已经
-  //    有它就不再补 \paren。旧口径只认「空括号」，于是 (\quad) 后面又被追了
-  //    一个 \paren，渲染成「( ) ( )」（2026-12-08 回归）；
-  // ③ 已有 \paren 只留一个；手绘空括号与紧挨着它的 \paren 是同一个作答位，留手绘那个。
+  // ② 手绘空括号（(\quad)、(\qquad)、\hspace{2em} …）与 \paren 是同一个作答位：
+  //    归一化统一落成 \paren，只替换括号本体（保留后面的 $ 与句读），不重复补；
+  // ③ 已有 \paren 只留一个；重复写出的手绘空括号 / \paren 收敛成一个。
   var EMPTY_BRACKET = /[（(][ \t\u3000]*[）)]/g;
+  var PAREN_SRC = "\\\\paren\\*?(?:\\[[^\\]]*\\])?";
   var PAREN_TOKEN = /\\paren\*?(?:\[[^\]]*\])?/g;
   // 末尾手绘空括号：括号里只有空白（与 blank_slots._BLANK_UNIT 同一份口径），
   // 允许 \left / \right，允许后面跟句读与公式定界符。
@@ -186,6 +223,10 @@
   var TAIL_HAND_BODY = /(?:\\left[ \t]*\(|[（(])(?:[ \t\u3000]+|~|\\[,;:! ]|\\q?quad(?![A-Za-z])|\\hspace\*?[ \t\u3000]*\{[^{}]*\}|\\phantom[ \t\u3000]*\{[^{}]*\}|\\text[ \t\u3000]*\{[ \t\u3000~]*\})*(?:\\right[ \t]*\)|[）)])/;
   var TAIL_HAND_SLOT_STRIP = new RegExp(TAIL_HAND_BODY.source
     + "(?=[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$)");
+  // 末尾一个作答位（手绘空括号或 \paren），后面只允许句读/公式定界符；用于把
+  // 手绘空括号统一换成 \paren、并把重复写出的作答位收敛成一个。
+  var TAIL_ONE_SLOT = new RegExp("(?:(" + TAIL_HAND_BODY.source + ")|("
+    + PAREN_SRC + "))(?=[$ \t\u3000\u00a0。．.；;：:！!？?…，,、]*$)");
   // 旧识别链把图片误包成 `$![](path)$`：公式定界符会抢在 Markdown 图片前匹配，
   // 图片只能按源码原样露出。渲染/存盘前先剥掉这层定界符，源码一字不动。
   var IMAGE_MATH_RE = /\$[ \t]*(!\[[^\]]*\]\([^)]*\))[ \t]*\$/g;
@@ -227,21 +268,34 @@
       return core + "\\paren" + "\n\n" + tail.images.join("\n\n");
     }
     text = text.replace(EMPTY_BRACKET, "");
+    // 手绘空括号（(\quad) 一族）与 \paren 是同一个作答位：归一化统一落成
+    // \paren，只替换括号本体，保留后面的 $ 与句读；重复写出的只留一个。
+    var scan = text;
+    var handTail = false;
+    while (true) {
+      var probe = TAIL_ONE_SLOT.exec(scan);
+      if (!probe) break;
+      if (probe[1]) { handTail = true; break; }
+      scan = scan.slice(0, probe.index) + scan.slice(probe.index + probe[2].length);
+    }
+    if (handTail) {
+      var insertAt = -1;
+      while (true) {
+        var slot = TAIL_ONE_SLOT.exec(text);
+        if (!slot) break;
+        var body = slot[1] || slot[2];
+        insertAt = slot.index;
+        text = text.slice(0, slot.index) + text.slice(slot.index + body.length);
+      }
+      return text.slice(0, insertAt) + "\\paren" + text.slice(insertAt);
+    }
     var kept = false;
     text = text.replace(PAREN_TOKEN, function (token) {
       if (kept) return "";
       kept = true;
       return token;
     });
-    // 手绘空括号与 \paren 是同一个作答位的两种写法：末尾已经有手绘空括号时，
-    // 把紧挨着它的 \paren 砍掉并视作已占位，绝不再补一个。
-    var withoutToken = text.replace(TAIL_PAREN_TOKEN, "");
-    if (withoutToken !== text && TAIL_HAND_SLOT.test(withoutToken)) {
-      text = withoutToken;
-      kept = true;
-    }
-    var hand = TAIL_HAND_SLOT.test(text);
-    if (!kept && !hand) text += "\\paren";
+    if (!kept) text += "\\paren";
     return text;
   }
 
@@ -277,6 +331,25 @@
     return "";
   }
 
+  function answerBlock(question) {
+    var raw = String(answerLetters(question) == null ? "" : answerLetters(question)).trim();
+    if (!raw) return "";
+    var item = question || {};
+    var answer = item.answer || {};
+    var choice = item.type === "single_choice" || item.type === "multiple_choice"
+      || (answer && answer.kind === "choice")
+      || (answer && Array.isArray(answer.choice_keys) && answer.choice_keys.length > 0);
+    if (choice) {
+      var letters = raw.replace(/\$/g, "").trim().toUpperCase();
+      if (/^[A-H]+$/.test(letters)) return "$" + letters + "$";
+    }
+    return raw;
+  }
+
+  function analysisBlock(question) {
+    return String((question && question.solution) == null ? "" : question.solution).trim();
+  }
+
   function solutionBlock(question) {
     var head = "答案：" + answerLetters(question);
     var body = String((question && question.solution) == null ? "" : question.solution).trim();
@@ -290,8 +363,44 @@
     var stem = String(item.stem == null ? "" : item.stem).trim();
     var out = "";
     if (type === "single_choice" || type === "multiple_choice") {
+      var images = Array.isArray(item.images) ? item.images : [];
+      var imageById = {};
+      images.forEach(function (image) {
+        if (image && image.id) imageById[String(image.id)] = image;
+      });
+      var safeOptionUri = function (image) {
+        if (!image || typeof image !== "object") return "";
+        var candidates = [image.tikz_uri, image.uri, image.path];
+        for (var i = 0; i < candidates.length; i++) {
+          var uri = String(candidates[i] == null ? "" : candidates[i]).trim();
+          if (!uri) continue;
+          if (uri.indexOf("/static/uploads/") === 0 || uri.indexOf("/static/pending/") === 0
+              || uri.indexOf("/static/pool/") === 0 || uri.indexOf("/static/icons/") === 0
+              || uri.indexOf("/static/assets/") === 0
+              || (uri.indexOf("asset://") === 0 && uri.length > 8)) return uri;
+        }
+        return "";
+      };
       var lines = (item.options || []).map(function (option) {
-        return "  \\item " + String(option.content == null ? "" : option.content).trim();
+        var content = String(option && option.content != null ? option.content : "").trim();
+        var ids = option && Array.isArray(option.image_ids) ? option.image_ids : [];
+        var existing = [];
+        content.replace(/!\[[^\]]*\]\(\s*([^)]*?)\s*\)/g, function (whole, uri) {
+          existing.push(uri);
+          return whole;
+        });
+        var refs = [];
+        ids.forEach(function (id) {
+          var uri = safeOptionUri(imageById[String(id)]);
+          if (!uri || existing.indexOf(uri) >= 0) return;
+          existing.push(uri);
+          refs.push("![](" + uri + ")");
+        });
+        var text = content;
+        if (refs.length) {
+          text = text ? text + "\n" + refs.join("\n") : refs.join("\n");
+        }
+        return "  \\item " + text;
       });
       out += "\\begin{question}\n" + ensureChoiceBracket(stem, type === "multiple_choice") + "\n"
         + "\\begin{choices}\n" + lines.join("\n") + "\n\\end{choices}\n\\end{question}\n\n";
@@ -300,7 +409,8 @@
     } else {
       out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n\n";
     }
-    return out + "\\begin{solution}\n" + solutionBlock(item) + "\n\\end{solution}\n";
+    return out + "\\begin{answer}\n" + answerBlock(item) + "\n\\end{answer}\n\n"
+      + "\\begin{analysis}\n" + analysisBlock(item) + "\n\\end{analysis}\n";
   }
 
   /**
@@ -381,17 +491,31 @@
       : block + kept + "\n";
   }
 
+  /** 答案/解析尾段（新格式 answer+analysis，旧格式 solution）在源码里的覆盖区间。 */
+  function solutionTailSpan(text) {
+    var spans = [matchEnv(text, "answer"), matchEnv(text, "analysis"),
+      matchEnv(text, "solution")].filter(Boolean);
+    if (!spans.length) return null;
+    var start = spans[0].start;
+    var end = spans[0].end;
+    spans.forEach(function (span) {
+      if (span.start < start) start = span.start;
+      if (span.end > end) end = span.end;
+    });
+    return { start: start, end: end };
+  }
+
   /**
    * 「AI 解析」只换答案与解析：题干 / 选项 / 环境外的内容原样保留。
-   * current 本来没有 solution 时才在末尾补一段——补解析正是这个按钮的本职。
+   * current 本来没有答案/解析环境时才在末尾补一段——补解析正是这个按钮的本职。
    */
   function mergeSolutionSource(current, incoming) {
     var oldText = String(current == null ? "" : current);
     var newText = String(incoming == null ? "" : incoming);
-    var coming = matchEnv(newText, "solution");
+    var coming = solutionTailSpan(newText);
     if (!coming) return "";
     var block = newText.slice(coming.start, coming.end);
-    var existing = matchEnv(oldText, "solution");
+    var existing = solutionTailSpan(oldText);
     if (existing) return oldText.slice(0, existing.start) + block + oldText.slice(existing.end);
     return oldText.replace(/\s+$/, "") + (oldText.trim() ? "\n\n" : "") + block + "\n";
   }
@@ -406,6 +530,8 @@
 
     return {
       answerLetters: answerLetters,
+      answerBlock: answerBlock,
+      analysisBlock: analysisBlock,
       buildExamSource: buildExamSource,
       detectType: detectType,
       displayStem: displayStem,
@@ -414,6 +540,7 @@
       mergeSolutionSource: mergeSolutionSource,
       mergeStemSource: mergeStemSource,
       parseExamSource: parseExamSource,
+      solutionTailSpan: solutionTailSpan,
       solutionBlock: solutionBlock,
       sourceToPatch: sourceToPatch,
       splitChoices: splitChoices,

@@ -130,8 +130,8 @@ _ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*答案[^\n]{0,20}$")
 # 答案册卷首标题（B-010 第 22 题尾混入「…数学学科试题答案」）：Markdown 标题行
 # 整行以「答案」收尾、且不是题号行，才当答案区起点截断；限长防误伤普通长标题。
 _ANSWER_TITLE_RE = re.compile(
-    r"^\s*#{1,6}\s+(?!\d)[^\n]{0,120}?(?:参考答案|试题答案|答案)"
-    r"\s*(?:[（(][^）)]{0,8}[）)])?\s*$")
+    r"^\s*#{1,6}\s+(?!\d{1,3}\s*[.．、:：)）])[^\n]{0,120}?"
+    r"(?:参考答案|试题答案|答案)(?:\s*[（(][^）)]{0,8}[）)])?\s*$")
 # 小节标题：答案区整段重来时会重复出现同一批（一、单选题 / 四、解答题…）。
 # 识别与题型映射只认底座 section_head 这一份（插件经 SDK 门面取用），本模块
 # 不另抄标题正则——短写法「单项选择/填空/解答」与全角空格在底座统一收口。
@@ -141,6 +141,10 @@ _VOLUME_HEAD_RE = re.compile(
 # 答案速查行：「1-4 BBDA 5-8 DCCA」，容忍全角数字/字母与空格。
 _ANSWER_KEY_RE = re.compile(
     r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
+# 卷首「注意事项：1. … 5. …」的编号不是题号（B-030 实测：五条说明被当成 1～5 题，
+# 真题 1～5 又因同号被并进第 5 块）。从说明标题开始跳过，直到出现正式大节标题。
+_INSTRUCTION_HEAD_RE = re.compile(
+    r"^\s*#{0,6}\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明)\s*[:：]?\s*$")
 _MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
 # 答案区前重复打印的卷头（B-003 第 17 题尾混入「2024-2025 学年 / 东北师大附中
 # 高一年级数学科试卷 / 上学期阶段性考试 / 考试时长：90 分钟 试卷总分：120 分」）。
@@ -209,8 +213,18 @@ def split_with_tail_kinds(
     current_kind = ""
     lines = str(markdown or "").split("\n")
     cut = len(lines)
+    in_instructions = False
     for index, line in enumerate(lines):
         text = line.strip()
+        if not in_instructions and _INSTRUCTION_HEAD_RE.match(text):
+            in_instructions = True
+            continue
+        if in_instructions:
+            # 正式大节标题才结束说明区；说明区里的 1./2./3. 都不是题号。
+            kind_instr, _title_instr = _section_of(line)
+            if not kind_instr:
+                continue
+            in_instructions = False
         if (len(_MARKER_RE.sub("", text)) <= _ANSWER_HEAD_MAX
                 and any(key in text for key in _ANSWER_HEAD_KEYS)):
             cut = index
@@ -618,9 +632,14 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
 
         paper_max = max([number for number, _text, _kind in parsed]
                         + list(queues)) if parsed or queues else 0
+        question_kinds = {
+            number: ("solution" if section in ("solution", "proof")
+                     else "choice" if section in ("single_choice", "multiple_choice")
+                     else "fill" if section == "fill_blank" else "")
+            for number, _text, section in parsed}
         entries = intake_solutions.parse(
             tail, detailed=True, conflicts=backfill_notes,
-            max_no=paper_max or 99)
+            max_no=paper_max or 99, kinds=question_kinds)
     _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed),
          0, len(parsed), {"blocks": len(parsed), "local": int(total),
                           "answer": _answer_number_count(route)})

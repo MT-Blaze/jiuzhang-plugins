@@ -123,6 +123,27 @@ class WholeOptionLayoutTest(unittest.TestCase):
         self.assertIn("c=2", by_key["D"])
         self.assertEqual(images, {})
 
+    def test_q8_pure_image_options_keep_written_order(self) -> None:
+        block = (
+            "8. 题干文字（ ）\n\n"
+            "![](images/stem.png)\n\n"
+            "A.\n\n![](images/a.png)\n\n"
+            "B.\n\n![](images/b.png)\n\n"
+            "![](images/c.png)\n\n"
+            "C.\n\nD.\n\n![](images/d.png)\n"
+        )
+        document, images = whole_anchor.document_of_with_images(
+            block, 8, section="single_choice")
+        self.assertEqual([option["key"] for option in document["options"]],
+                         ["A", "B", "C", "D"])
+        self.assertEqual(images, {
+            "A": ["images/a.png"],
+            "B": ["images/b.png"],
+            "C": ["images/c.png"],
+            "D": ["images/d.png"],
+        })
+        self.assertNotIn("![](images/", document["stem"])
+
 
 class PageHeadingNotQuestionTest(unittest.TestCase):
     def test_markdown_month_heading_is_not_question_number(self) -> None:

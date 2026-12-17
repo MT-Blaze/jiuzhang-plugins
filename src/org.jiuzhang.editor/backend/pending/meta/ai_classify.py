@@ -19,6 +19,7 @@ from ...ai.platform import center as ai_center
 from ...ai.platform.client import OpenAICompatibleProvider
 from ...ai.recognition import catalog as meta_catalog
 from ...ai.recognition import fields as ai_fields
+from ...ingest import answer_extract
 from ...questions import store as questions
 from ..batch.batches import batch_row
 from ..db import BATCH_ID_RE, connect
@@ -31,7 +32,7 @@ ATTEMPTS = 2
 CALL_TIMEOUT = 120
 PLACEHOLDER_MARKS = ("正在解析", "待识别", "待切题", "【待", "待补", "自动切题")
 
-_SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。只负责判定一道题的难度、模块与知识点。
+_SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。负责判定一道题的难度、模块与知识点；解答/证明题答案空白时，顺带从解析里提炼最终答案。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：
 - "property_count": 整数，标准解法真正调用/串联的性质或模型数量
 - "cross_section": true | false，是否实质跨两个及以上章节的核心方法（前置知识不算）
@@ -40,7 +41,8 @@ _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。只负责判定
 - "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入 module_candidates 中选最贴切的一个 code；都不合适就留空串
 - "knowledge_points": 从输入 knowledge_candidates 中选 1–4 个最贴切的 id/code/名称；都不合适就给空数组
-输入里的 solution（参考答案解析）只用于判断实际解法步骤，不要照抄或复述。
+- "answer": 输入里的 answer 已有内容时原样照抄（或留空串）；当题型是 solution / proof 且 answer 为空、solution 有完整解析时，从 solution 的推导中提炼最终结论/结果（多小问用分号或换行分开，公式用 $...$，只写结论，不照抄推导过程；无法确定就留空串）
+输入里的 solution（参考答案解析）只用于判断实际解法步骤与提炼最终答案，不要整段照抄或复述。
 __DIFFICULTY_RULES__
 """
 
@@ -73,12 +75,23 @@ def _knowledge_ids_of(doc: dict[str, Any]) -> list[str]:
             if str(item or "").strip()]
 
 
+def _answer_missing(doc: dict[str, Any]) -> bool:
+    """解答/证明题答案空白但解析有内容：需要 AI 从解析里提炼最终答案。"""
+    if not isinstance(doc, dict):
+        return False
+    kind = str(doc.get("type") or "").strip()
+    if kind not in ("solution", "proof"):
+        return False
+    return answer_extract.answer_is_empty(doc) and bool(answer_extract.solution_text(doc))
+
+
 def _needs_fill(doc: dict[str, Any], force: bool = False) -> bool:
     if not _usable(doc):
         return False
     if force:
         return True
-    return not _module_code_of(doc) or not _knowledge_ids_of(doc)
+    return (not _module_code_of(doc) or not _knowledge_ids_of(doc)
+            or _answer_missing(doc))
 
 
 def _resolve_binding() -> Any | None:
@@ -111,10 +124,30 @@ def _parse_json(content: Any) -> dict[str, Any] | None:
     return None
 
 
+def _clean_extracted_answer(value: Any) -> str:
+    """模型提炼的最终答案：只收短结论，去掉「答案：」前缀，防整段照抄。"""
+    if isinstance(value, dict):
+        value = value.get("final") or value.get("content") or ""
+    text = str(value or "").strip()
+    text = re.sub(r"^[\s>*#_\-]*答案\s*[:：]\s*", "", text).strip()
+    if not text or text in ("无", "空", "null", "None"):
+        return ""
+    return text[:1000]
+
+
 def _apply_fields(doc: dict[str, Any], data: dict[str, Any],
                   context: dict[str, Any], warnings: list[str]) -> bool:
     normalized = ai_fields.normalize_ai_fields(data, context, warnings)
     changed = False
+    answer_text = _clean_extracted_answer(data.get("answer"))
+    if answer_text and _answer_missing(doc):
+        current = doc.get("answer") if isinstance(doc.get("answer"), dict) else {}
+        kind = str(current.get("kind") or "").strip()
+        if kind not in ("text", "expression"):
+            kind = "text"
+        doc["answer"] = {"kind": kind, "content": answer_text, "final": answer_text}
+        answer_extract.mark_answer_source(doc, answer_extract.ANSWER_FROM_AI)
+        changed = True
     raw_difficulty = ai_fields.valid_difficulty(data.get("difficulty"))
     if raw_difficulty and doc.get("difficulty") != raw_difficulty:
         doc["difficulty"] = raw_difficulty
@@ -195,7 +228,8 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
         "question_type": str(doc.get("type") or ""),
     }
     if solution.strip():
-        payload["solution"] = solution[:1500]
+        # 解答题答案可能藏在解析末尾，给足长度让模型能提炼最终结论。
+        payload["solution"] = solution[:5000]
     if modules:
         payload["module_candidates"] = [{"code": str(row.get("code") or ""),
                                          "name": str(row.get("name") or "")}
@@ -208,6 +242,7 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
     difficulty = ai_fields.valid_difficulty(doc.get("difficulty")) or "L3"
     data: dict[str, Any] | None = None
     last_problem = ""
+    used_candidates = candidates
     async with semaphore:
         for attempt in range(ATTEMPTS):
             try:
@@ -231,11 +266,59 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             last_problem = "返回非 JSON：" + str(result.get("content") or "")[:200]
             if attempt + 1 < ATTEMPTS:
                 await asyncio.sleep(0.5)
+        # 短题干/无解析的题按字面挑出来的 top30 候选可能全是无关知识点，模型会
+        # 只给模块、把知识点留空；此时退回「选定模块下的全部知识点」再问一次。
+        if data is not None:
+            try:
+                probe = ai_fields.normalize_ai_fields(
+                    data, {"modules": modules, "knowledge_points": candidates}, [])
+            except Exception:  # noqa: BLE001 - 探测失败不影响主流程
+                probe = {}
+            picked = str(probe.get("module_code") or "").strip()
+            if not (probe.get("knowledge_point_ids") or []):
+                scoped = [row for row in points if isinstance(row, dict)
+                          and picked in (row.get("module_codes") or [])] if picked else []
+                scoped = meta_catalog.prefer_secondary(scoped)[:80]
+                if not scoped:
+                    # 模块也没选中时把全部知识点交给模型重选一次，短题干也不留空；
+                    # 有二级标签时不再把一级章节点塞给模型，只有全是章节点才兜底。
+                    scoped = meta_catalog.prefer_secondary(
+                        [row for row in points if isinstance(row, dict)])[:300]
+                if scoped and (picked or len(scoped) != len(candidates)):
+                    retry_payload = dict(payload)
+                    retry_payload["knowledge_candidates"] = [
+                        {"id": row.get("id"), "code": row.get("code"),
+                         "name": row.get("name")} for row in scoped]
+                    try:
+                        retry = await client.chat_completion(
+                            system_prompt=system_prompt,
+                            user_message="题目如下（JSON）：\n"
+                                + wire.dumps(retry_payload, ensure_ascii=False),
+                            temperature=0.1,
+                            max_tokens=MAX_TOKENS,
+                            task=binding.task,
+                            reasoning_difficulty=difficulty,
+                        )
+                        retry_data = _parse_json(retry.get("content"))
+                        if retry_data is not None:
+                            if not str(retry_data.get("module_code") or "").strip():
+                                retry_data["module_code"] = picked
+                            if not str(retry_data.get("answer") or "").strip() \
+                                    and str((data or {}).get("answer") or "").strip():
+                                retry_data["answer"] = data.get("answer")
+                            retry_norm = ai_fields.normalize_ai_fields(
+                                retry_data,
+                                {"modules": modules, "knowledge_points": scoped}, [])
+                            if retry_norm.get("knowledge_point_ids"):
+                                data = retry_data
+                                used_candidates = scoped
+                    except Exception:  # noqa: BLE001 - 补问失败保留第一轮结果
+                        pass
     if data is None:
         logger.warning("元数据补全失败 %s：%s", pending_id, last_problem)
         return False
     warnings_list: list[str] = []
-    context = {"modules": modules, "knowledge_points": candidates}
+    context = {"modules": modules, "knowledge_points": used_candidates}
     try:
         changed = _apply_fields(doc, data, context, warnings_list)
     except Exception as exc:  # noqa: BLE001

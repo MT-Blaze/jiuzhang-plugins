@@ -105,10 +105,37 @@ class ComplementTildeVariantTest(unittest.TestCase):
             ("$\\tilde\\complement_U B$", "$\\complement_{U} B$"),
             ("$\\tilde C_{U}B$", "$\\complement_{U}B$"),
             ("$\\widetilde{C}_{U}B$", "$\\complement_{U}B$"),
+            ("$A \\cap (\\tilde{\\alpha}_U B)$",
+             "$A \\cap (\\complement_{U} B)$"),
+            ("$\\check{\\alpha}_{U}A=\\{0,5,6,7,\\cdots\\}$",
+             "$\\complement_{U}A=\\{0,5,6,7,\\cdots\\}$"),
+            ("$\\tilde{\\alpha}_U B$", "$\\complement_{U} B$"),
+            ("$\\check{\\alpha}_{U}B$", "$\\complement_{U}B$"),
         ]
         for source, expected in cases:
             with self.subTest(source=source):
                 self.assertEqual(notation.clean(source), expected)
+
+    def test_ocr_cjk_and_missing_base_complement_variants(self):
+        """B-011 第 9 题选项 D：∁ 被 OCR 成疒部汉字 / 只丢下 `(_U B)` 残渣。"""
+        cases = [
+            ("$(\\text{痌} A)\\cap (_U B)$",
+             "$(\\complement_{U} A)\\cap (\\complement_{U} B)$"),
+            ("$(\\text{痠} N) \\cup (U M)$",
+             "$(\\complement_{U} N) \\cup (\\complement_{U} M)$"),
+            ("$\\left(\\text{痧}N\\right)\\cup\\left(_{U}M\\right)=_{U}M$",
+             "$\\left(\\complement_{U}N\\right)\\cup\\left(\\complement_{U}M\\right)=\\complement_{U}M$"),
+            ("$(\\text{癥} B)\\cap (_U C)$",
+             "$(\\complement_{U} B)\\cap (\\complement_{U} C)$"),
+        ]
+        for source, expected in cases:
+            with self.subTest(source=source):
+                self.assertEqual(notation.clean(source), expected)
+        # 正常的 \text{或} / \text{且} 绝不误伤。
+        for normal in ("$x \\leqslant 0 \\text{ 或 } x \\geqslant 6$",
+                       "$A \\cap B = \\{x \\mid x \\geqslant 1 \\text{ 或 } x \\leqslant 5\\}$"):
+            with self.subTest(normal=normal):
+                self.assertEqual(notation.clean(normal), normal)
 
     def test_non_complement_tilde_untouched(self):
         untouched = [
@@ -117,6 +144,9 @@ class ComplementTildeVariantTest(unittest.TestCase):
             "$\\tilde{\\mathrm{v}}$",
             "$\\tilde{\\mathrm{o}}x$",
             "$\\tilde{C}x$",
+            "$\\tilde{\\alpha}$",
+            "$\\check{\\alpha}$",
+            "$\\tilde{\\alpha}x$",
             "$\\text{\\tilde{\\mathfrak{Q}}_{U}B}$",
             "题干里的 \\tilde{\\mathfrak{Q}} 只是记号说明",
         ]

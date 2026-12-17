@@ -11,11 +11,15 @@
   top: 0;
   z-index: 8;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 2px 10px;
+  gap: 6px;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
+  box-sizing: border-box;
   margin: -14px -18px 10px;
-  padding: 4px 14px 4px 10px;
+  padding: 3px 10px;
   background: #f4f3ef;
   border-bottom: 1px solid var(--line-strong);
   box-shadow: 0 2px 3px rgba(17, 17, 17, 0.06);
@@ -25,15 +29,57 @@
   font-weight: 400;
 }
 
-/* 动作区已挪出表头悬浮在题卡右上角（见文件下方 .ed-q-meta-acts），
-   这里只排 题号/题型/难度/知识点：放得下就一行，放不下才在容器内换行。 */
-.ed-q-meta-grid {
+/* 左侧固定三项：题号 / 题型 / 难度。一行不折、不收缩，给中间让出剩余宽度。 */
+.ed-q-meta-left {
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+/* 中间区域：模块 > 知识点胶囊按 DOM 顺序排；容器绝对定位，折出的第二行浮在题图上，
+   不参与 .ed-q-meta 的高度计算——这一行 32px 固定不变。
+   首行用 ::before 占位让开左侧信息与右侧按钮；折行后的后续行从卡片左缘一直写到
+   右侧按钮列之前，不再只挤在中间半截。 */
+.ed-q-meta-mid {
+  position: static;
   flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+
+.ed-q-meta-flow {
+  position: absolute;
+  left: 10px;
+  right: calc(10px + var(--meta-right-reserve, 170px));
+  top: 5px;
+  z-index: 1;
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 1px 12px;
-  min-width: 0;
+  gap: 3px 4px;
+}
+
+.ed-q-meta-flow::before {
+  content: "";
+  flex: 0 0 var(--meta-left-w, 190px);
+  height: 1px;
+}
+
+.ed-q-meta-left,
+.ed-q-meta-acts {
+  position: relative;
+  z-index: 2;
+}
+
+/* 知识点不能把容器撑成独立列：拆掉知识点格与胶囊串两层盒子，让每颗胶囊直接参与
+   上面的换行；模块格保留盒子（下拉菜单与编辑态要靠它定位）。 */
+.ed-q-meta-flow > .ed-q-meta-cell[data-field="knowledge"],
+.ed-q-meta-flow .ed-q-meta-chips {
+  display: contents;
 }
 
 /* 一格 = 一颗胶囊（2026-12-04 用户二次拍板）：有值显值，没值显字段名当提示。
@@ -49,13 +95,15 @@
 .ed-q-meta-v {
   min-width: 0;
   max-width: 100%;
-  padding: 0 9px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border-radius: 2px;
   background: #fff;
   color: var(--ink);
   font: inherit;
-  line-height: 1.7;
+  line-height: 19px;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
@@ -192,7 +240,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   max-width: 100%;
 }
@@ -200,12 +248,15 @@
 .ed-q-meta-chip {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 2px 0 9px;
+  gap: 1px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 1px 0 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
+  border-radius: 2px;
   background: #fff;
   color: var(--ink);
+  line-height: 19px;
   white-space: nowrap;
 }
 
@@ -240,13 +291,15 @@
 
 /* 空胶囊：虚线 + 灰字，是「这里能加知识点」的唯一提示，永远排在最后一位。 */
 .ed-q-meta-ghost {
-  padding: 0 9px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 5px;
   border: 1px dashed #c9c6bf;
-  border-radius: 999px;
-  background: transparent;
+  border-radius: 2px;
+  background: #f4f3ef;
   color: #a3a09a;
   font: inherit;
-  line-height: 1.7;
+  line-height: 19px;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -279,46 +332,40 @@
 
 .ed-q-meta-search {
   width: 9em;
+  height: 21px;
+  box-sizing: border-box;
   font: inherit;
   color: var(--ink);
   background: #fff;
   border: 1px solid #c9a227;
-  border-radius: 999px;
-  padding: 0 9px;
+  border-radius: 2px;
+  padding: 0 5px;
 }
 
-/* 动作区悬浮在题头正下方的题卡右上角（不占表头一行，把横向空间让给题号/知识点/标签）：
-   默认半透明，鼠标悬停或键盘聚焦时浮起显示；移开后自动回到半透明。 */
+/* 动作区固定在题头同一行最右侧：与左侧题号/题型/难度齐平，右对齐、窄间距、统一矩形框。 */
 .ed-q-meta-acts {
-  position: absolute;
-  top: 100%;
-  right: 18px;
-  z-index: 7;
+  position: static;
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 2px 0 0;
-  padding: 2px 4px;
-  border-radius: 999px;
-  opacity: 0.22;
-  transition: opacity 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.ed-q-meta-acts:hover,
-.ed-q-meta-acts:focus-within {
+  justify-content: flex-end;
+  gap: 2px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border-radius: 0;
   opacity: 1;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 2px 8px rgba(17, 17, 17, 0.14);
 }
 
 .ed-q-meta-act {
-  padding: 0 6px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 3px;
+  border-radius: 2px;
   background: #fff;
   color: var(--ink);
   font: inherit;
-  line-height: 1.6;
+  line-height: 19px;
   cursor: pointer;
   white-space: nowrap;
 }

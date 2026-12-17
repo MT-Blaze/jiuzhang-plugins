@@ -476,3 +476,37 @@ def pending_pool_act(pool_id: str, payload: dict[str, Any] = Body(...)) -> dict[
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except service.PendingError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post(
+    "/api/pending/batches/{batch_id}/approve-all",
+    summary="整批存入主库：后台线程逐题入库，立刻返回进度快照",
+    dependencies=[Depends(require_write_token)],
+)
+def pending_approve_all(batch_id: str, payload: dict[str, Any] | None = Body(default=None)) -> dict[str, Any]:
+    """一次调用把整批待审题交给后端后台线程顺序存入主库。
+
+    不再让前端逐题发 N 次 ``pending.approve``：那既会触发 N 次画布重绘/批次
+    重拉，又容易撞宿主中继的限流。这里立刻回 ``status=running`` 与总数，前端
+    可退回列表，再用 ``GET .../approve-all/status`` 看进度或结果。
+    """
+    try:
+        provider_id = services.active("bank.provider") or ""
+        if not BATCH_ID_RE.match(str(batch_id or "")):
+            raise service.PendingError("批次编号不合法")
+        return service.start_approve_all(batch_id, provider_id)
+    except service.PendingNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except service.PendingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get(
+    "/api/pending/batches/{batch_id}/approve-all/status",
+    summary="查询整批后台存入主库的进度与结果",
+)
+def pending_approve_all_status(batch_id: str) -> dict[str, Any]:
+    try:
+        return service.approve_job_status(batch_id)
+    except service.PendingError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

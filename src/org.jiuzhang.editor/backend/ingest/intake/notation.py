@@ -426,7 +426,7 @@ def _closing_should_convert(text: str, close_index: int) -> bool:
 
 
 def normalize_parens(text: Any) -> str:
-    """答案/解析字段括号归一：小问标记与数学语境转半角，中文语境保持全角。
+    """题干/选项/答案/解析括号归一：小问标记与数学语境转半角，中文语境保持全角。
 
     - 小问标记：行首/换行后/句末标点（。；;！？!?）/答案标签后的「（n）」
       转半角（含中文序号一~十）；「（1）式」这类引用不动；
@@ -481,9 +481,21 @@ def normalize_parens(text: Any) -> str:
 
 
 def normalize_document_parens(document: Any) -> None:
-    """把题目文档里的答案与解析字段就地做括号归一（不碰题干/选项）。"""
+    """把题目文档里的题干、选项、答案与解析就地做括号归一。
+
+    尤其是大题小问标题「（1）（2）（3）」，统一收成半角 ``(1)(2)(3)``；
+    中文语境的普通括号（如「（本小题满分 12 分）」「（其中 a<b）」）保持全角。
+    """
     if not isinstance(document, dict):
         return
+    stem = document.get("stem")
+    if isinstance(stem, str):
+        document["stem"] = normalize_parens(stem)
+    options = document.get("options")
+    if isinstance(options, list):
+        for option in options:
+            if isinstance(option, dict) and isinstance(option.get("content"), str):
+                option["content"] = normalize_parens(option["content"])
     answer = document.get("answer")
     if isinstance(answer, dict):
         for key in ("content", "final"):

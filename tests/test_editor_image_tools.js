@@ -258,6 +258,7 @@ function makeTools(overrides) {
     },
     toast(message) { events.push({ toast: message }); },
     refreshRow(index) { events.push({ refresh: index }); },
+    refreshSourceCell(index) { events.push({ refreshSource: index }); },
     markDirty() { events.push({ dirty: true }); },
     renderBodyEl: makeEl("div", "render-body"),
     document: global.document,
@@ -403,6 +404,8 @@ async function main() {
     assert.strictEqual(confirmParts(), null, "确认后弹窗收起");
     assert.strictEqual(events.filter((each) => each.refresh === 0).length, 1,
       "连点删除确认只许删一次");
+    assert(events.some((each) => each.refreshSource === 0),
+      "删除配图后必须同步刷新源码栏，源码栏不许留着旧地址");
     assert.strictEqual(item.source.includes(STEM_URI), false, "源码里的题面图必须删掉");
     assert.strictEqual(item.source.includes(OPTION_URI), true, "选项图不许误删");
     assert.strictEqual(item.source.includes(ANALYSIS_URI), true, "解析图不许误删");
@@ -504,6 +507,8 @@ async function main() {
     assert.strictEqual(calls.length, 1, "确认后只调一次 asset.blacklist");
     assert.deepStrictEqual(calls[0].payload, { uri: STEM_URI });
     assert.strictEqual(item.source.includes(STEM_URI), false, "拉黑成功后必须删除");
+    assert(events.some((each) => each.refreshSource === 0),
+      "拉黑后源码栏必须同步删掉图片地址");
     assert.strictEqual(item.question.stem.includes(STEM_URI), false);
     assert.strictEqual(toolButtons(dom.block), null);
   }

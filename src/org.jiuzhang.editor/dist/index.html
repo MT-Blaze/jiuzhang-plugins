@@ -11,6 +11,7 @@
   <!-- 批次识别状态标（可整块下架：删这一行与 ui_batch_view.js 的 renderBatchRecog 调用即可）。 -->
   <link rel="stylesheet" href="batch_recog.css">
   <link rel="stylesheet" href="layout_canvas.css">
+  <link rel="stylesheet" href="tex_complete.css">
   <!-- 渲染栏整题裁图的原地裁边（独立模块，删本行与 ui_crop_trim.js 即下架）。 -->
   <link rel="stylesheet" href="crop_trim.css">
   <link rel="stylesheet" href="layout_diff.css">
@@ -423,6 +424,7 @@
           <!-- 降级补全的显形：字典慢过 100ms 预算时，这一行明说「还在补」，
                后台补完由 ui_std_name 的短轮询自动回填，老师不用刷新页面。 -->
           <span class="ep-meta-fill" id="epMetaFillNote" role="status" aria-live="polite" hidden></span>
+          <span class="ep-batch-id" id="epBatchId" aria-label="批次编号"></span>
         </div>
 
         <!-- 接收区已下线（UI 极致瘦身令，2026-11-02）：辅助栏不再摆虚线拖拽框，
@@ -799,6 +801,8 @@
   <script src="ui_columns_scan.js"></script>
   <script src="ui_src_highlight.js"></script>
   <script src="ui_answer_blocks.js"></script>
+  <script src="ui_render_edit.js"></script>
+  <script src="ui_tex_complete.js"></script>
   <script src="ui_image_tools.js"></script>
   <script src="ui_crop_trim.js"></script>
   <script src="src_card_tools.js"></script>

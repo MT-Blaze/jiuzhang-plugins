@@ -715,11 +715,30 @@
   background: #fff59d; /* 公式黄色高亮，删这一行即回滚 */
   /* 字距归零：正文的 --ed-letter-spacing 不许渗进公式，公式里的中文保持原宽。 */
   letter-spacing: 0;
+  /* 公式原子节点允许拖选/复制；单键 Backspace/Delete 由 ui_render_edit 接管整块删除。 */
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 .ed-math-block {
   display: block;
   margin: 6px 0;
+}
+
+/* 双击公式后的原地源码输入框：保留公式黄色高亮语境，随内容自适应宽度。 */
+.ed-math-editor {
+  min-width: 6ch;
+  max-width: 100%;
+  padding: 0 3px;
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  background: #fffbe0;
+  color: var(--ink);
+  font: 13px Consolas, "Cascadia Mono", monospace;
+  line-height: 1.5;
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  vertical-align: baseline;
 }
 
 /* 行内公式与相邻汉字之间的显示间距（2026-12-09）：只在公式紧贴汉字时由
@@ -925,4 +944,35 @@
   line-height: 1.6;
   color: var(--ink-soft);
   overflow-wrap: anywhere;
+}
+
+/* ---------- 渲染栏直接编辑文字（ui_render_edit.js） ---------- */
+[data-ed-field="stem"],
+[data-ed-field="choice"],
+[data-ed-field="answer"],
+[data-ed-field="analysis"] {
+  cursor: text;
+  outline: none;
+}
+
+[data-ed-field="stem"]:focus,
+[data-ed-field="choice"]:focus,
+[data-ed-field="answer"]:focus,
+[data-ed-field="analysis"]:focus {
+  outline: 1px dashed var(--focus);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+/* 大题答案为空时也画一行可点击的答案占位，让老师能直接在渲染栏填。 */
+.ed-q-answer-value:empty {
+  display: inline-block;
+  min-width: 8em;
+  color: var(--ink-soft);
+}
+
+.ed-q-answer-value:empty::before {
+  content: attr(data-placeholder);
+  color: var(--ink-soft);
+  opacity: 0.72;
 }

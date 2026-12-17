@@ -59,6 +59,12 @@ _GRAD_YEAR_RE = re.compile(r"((?:19|20)\d{2})\s*届")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 _MONTH_RE = re.compile(r"(?:^|[^\d])(\d{1,2})月")
 _ROUND_RE = re.compile(r"第?([一二三四五六七八九十\d]+)\s*次?\s*模")
+# 「第一次月考」这类没写月份的月考：按学期与次序估一个惯常月份（只作建议，可手动改）。
+_MONTHLY_EXAM_RE = re.compile(r"第?([一二三四五六七八九十\d]+)\s*次?\s*月考")
+_MONTHLY_MONTHS = {
+    "上学期": {1: 10, 2: 11, 3: 12, 4: 1},
+    "下学期": {1: 3, 2: 4, 3: 5, 4: 6},
+}
 _EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,6}\s*$")
 _PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
 _SPLIT_RE = re.compile(r"[_\-—]+")
@@ -209,6 +215,17 @@ def _month_of(flat: str) -> int | None:
     return month if 1 <= month <= 12 else None
 
 
+def _month_of_monthly_exam(flat: str, semester: str) -> int | None:
+    """文件名只写「第 N 次月考」没写月份时，按学期和次序给一个惯常月份。"""
+    if semester not in _MONTHLY_MONTHS:
+        return None
+    found = _MONTHLY_EXAM_RE.search(flat)
+    if found is None:
+        return None
+    ordinal = to_number(found.group(1))
+    return _MONTHLY_MONTHS[semester].get(ordinal)
+
+
 def _mock_round_of(flat: str) -> int | None:
     found = _ROUND_RE.search(flat)
     if found is None:
@@ -336,6 +353,12 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
         fields["month"] = _field(
             moment.month, "file-time",
             note=f"文件名没写月份，按源文件时间 {moment:%Y-%m-%d} 的月份兜底")
+    else:
+        guessed_month = _month_of_monthly_exam(flat, semester)
+        if guessed_month is not None:
+            fields["month"] = _field(
+                guessed_month, "filename-guess",
+                note=f"文件名只写了第 N 次月考，按{semester}月考次序估为 {guessed_month} 月，可手动改")
     if round_no is not None:
         fields["mock_round"] = _field(round_no, "filename")
     if semester:

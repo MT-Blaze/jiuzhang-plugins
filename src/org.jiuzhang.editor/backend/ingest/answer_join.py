@@ -145,10 +145,13 @@ def _unique_records(records: list[dict[str, Any]],
         solution = str(record.get("solution") or "").strip()
         if not answer and not solution:
             continue
+        answer_only = bool(record.get("answer_only"))
         if number not in seen:
-            seen[number] = {"answer": answer, "solution": solution}
+            seen[number] = {"answer": answer, "solution": solution,
+                            "answer_only": answer_only}
             continue
         current = seen[number]
+        current["answer_only"] = bool(current.get("answer_only")) or answer_only
         for field, label, value in (("answer", "答案", answer),
                                     ("solution", "解析", solution)):
             if not value:
@@ -268,8 +271,10 @@ def _build(document: dict[str, Any], number: int, record: dict[str, Any],
             if not verdict.ok:
                 rejected.append({"no": number, "part": "answer", "answer": answer,
                                  "reason": "质量门禁：%s" % "、".join(verdict.reasons)})
-            elif _solution_like(answer) and not solution:
+            elif (_solution_like(answer) and not solution
+                  and not record.get("answer_only")):
                 # 旧模型把整段解析塞在 answer 时，仍按解析落；有独立 solution 就各归各位。
+                # 简明答案页（answer_only）里的「(1)…(2)…」是答案原文，不是解析。
                 solution = answer
             else:
                 write.update({"kind": "text", "answer": answer})

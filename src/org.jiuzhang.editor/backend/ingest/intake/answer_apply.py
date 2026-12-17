@@ -29,12 +29,19 @@ def _type_label(document: dict[str, Any]) -> str:
     return _TYPE_LABELS.get(kind, kind or "未知题型")
 
 
+def _choice_answer_copy(answer_text: str) -> str:
+    """选择题答案去公式定界/包裹命令，只留字母视角用于对选项。"""
+    text = str(answer_text or "").strip().upper()
+    text = re.sub(r"\\(?:mathrm|text|mathbf|mathsf)\s*\{\s*([A-H])\s*\}", r"\1", text)
+    return text.replace("$", "").strip()
+
+
 def match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[str]:
     """把答案文字对上选项字母：对不上就返回空（**绝不猜**）。"""
     text = str(answer_text or "").strip()
     if not text:
         return []
-    upper = text.upper()
+    upper = _choice_answer_copy(text)
     letters = re.findall(r"[A-H]", upper)
     residue = re.sub(r"[A-H\s,，、;；]", "", upper)
     if letters and not residue:
@@ -44,14 +51,14 @@ def match_choice_keys(answer_text: str, options: list[dict[str, str]]) -> list[s
             return []
         return list(dict.fromkeys(letters))
     for option in options:
-        if option["content"].strip() == text:
+        if option["content"].strip() == text.replace("$", "").strip():
             return [option["key"]]
     return []
 
 
 def _pure_letters(answer_text: str) -> list[str]:
-    """纯字母答案（可夹分隔符）→ 去重字母；否则空。用于缺选项时先记答案。"""
-    upper = str(answer_text or "").strip().upper()
+    """纯字母答案（可夹分隔符/公式包裹）→ 去重字母；否则空。用于缺选项时先记答案。"""
+    upper = _choice_answer_copy(answer_text)
     letters = re.findall(r"[A-H]", upper)
     residue = re.sub(r"[A-H\s,，、;；]", "", upper)
     if letters and not residue:
@@ -242,7 +249,8 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         elif not old_final:
             # 解析器已把【答案】与【解析】分开：长且没有解析正文的才是整段过程；
             # 带「(1)(2)」的短答案按 text 答案落，别整段塞进解析。
-            if len(incoming) >= 150 and not raw_solution and not old_solution:
+            if (len(incoming) >= 150 and not raw_solution and not old_solution
+                    and not getattr(entry, "answer_only", False)):
                 document["solution"] = incoming
             else:
                 document["answer"] = {"kind": "text", "content": incoming,

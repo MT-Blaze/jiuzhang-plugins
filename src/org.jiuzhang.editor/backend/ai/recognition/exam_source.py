@@ -2,8 +2,8 @@
 
 前端只向模型要「题干 / 选项 / 答案 / 解析」这些正文，环境骨架一律由这里套：
 选择题 ``question + choices``、填空 ``question + \\fillin``、解答 ``problem``，
-解析统一进 ``solution`` 且首行必须是「答案：」。口径与插件里的
-``buildExamSource`` 逐字一致，两边都不许各自发挥。
+答案进 ``answer`` 环境、解析进 ``analysis`` 环境（旧 ``solution`` 已退役但前端仍兼容读）。
+口径与插件里的 ``buildExamSource`` 逐字一致，两边都不许各自发挥。
 """
 
 from __future__ import annotations
@@ -43,9 +43,29 @@ def answer_text(question: dict[str, Any]) -> str:
     return str(answer or "").strip()
 
 
+def answer_block(question: dict[str, Any]) -> str:
+    text = _normal(answer_text(question))
+    if not text:
+        return ""
+    kind = str(question.get("type") or "")
+    answer = question.get("answer")
+    choice = kind in ("single_choice", "multiple_choice") or (
+        isinstance(answer, dict)
+        and (answer.get("kind") == "choice" or bool(answer.get("choice_keys"))))
+    if choice:
+        letters = text.replace("$", "").strip().upper()
+        if re.fullmatch(r"[A-H]+", letters):
+            return "$" + letters + "$"
+    return text
+
+
+def analysis_block(question: dict[str, Any]) -> str:
+    return _normal(question.get("solution"))
+
+
 def solution_block(question: dict[str, Any]) -> str:
-    head = "答案：" + _normal(answer_text(question))
-    body = _normal(question.get("solution"))
+    head = "答案：" + answer_block(question)
+    body = analysis_block(question)
     return head + ("\n" + body if body else "")
 
 
@@ -66,4 +86,5 @@ def build_exam_source(question: dict[str, Any]) -> str:
         out += "\\begin{question}\n" + stem + "\n\\end{question}\n\n"
     else:
         out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n\n"
-    return out + "\\begin{solution}\n" + solution_block(item) + "\n\\end{solution}\n"
+    return (out + "\\begin{answer}\n" + answer_block(item) + "\n\\end{answer}\n\n"
+            + "\\begin{analysis}\n" + analysis_block(item) + "\n\\end{analysis}\n")

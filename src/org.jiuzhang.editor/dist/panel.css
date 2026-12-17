@@ -325,6 +325,19 @@
 
 .ep-meta-fill[hidden] { display: none; }
 
+/* 批次公共元数据标题右端：只写批次编号（B-010），不加中文名。 */
+.ep-batch-id {
+  flex: none;
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.ep-batch-id[hidden] { display: none; }
+
 /* ---------- 公共层右下角的【确定】 ---------- */
 
 .ep-meta-confirm {

@@ -14,6 +14,7 @@ from ..render import furniture as page_furniture
 from ..render import service as page_render
 from ..render.regions import (
     _HEAD_PAD_PT,
+    _PDF_FOOTER,
     _PDF_HEAD,
     _PDF_INSTRUCTION,
     _REGION_GAP_PT,
@@ -119,14 +120,56 @@ def _pixel_lines(lines: list[dict[str, Any]], info: dict[str, Any],
 def _arrange(info: dict[str, Any], entry: dict[str, Any],
              existing: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """一页的行清单 → (题块, 栏数)；双栏切不开就退回单栏老路。"""
+    try:
+        page_no = int(entry.get("page") or info.get("page") or 0)
+    except (TypeError, ValueError):
+        page_no = 0
+    first_page = page_no == 1
     split = _column_split(info)
     if split is not None:
         regions = _column_regions(info, entry, split)
         if regions:
             return regions, 2
     if existing:
-        return _ordered(existing), 1
-    return _fallback_regions(info, entry), 1
+        return _trim_regions_above_footer(info, entry, _ordered(existing)), 1
+    return _fallback_regions(info, entry, first_page), 1
+
+
+def _trim_regions_above_footer(info: dict[str, Any], entry: dict[str, Any],
+                               regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """沿用既有题块框时把页脚剔除出框底（B-011 第 9 题跨页裁图带出「第1页/共3页」）。
+
+    ``_question_regions`` 自己知道止于页脚上沿，但 ``_arrange`` 对已有 regions
+    直接按顺序沿用、不重算框；已有框底若压到页脚，裁出来的题图就会把页码夹在
+    题目中间。这里按同一份页脚判定把框底收到页脚上沿之前，逐字不动正文。
+    """
+    lines = info.get("lines") or []
+    height = float(info.get("height_pt") or 0)
+    if not lines or height <= 0 or not regions:
+        return regions
+    footers = [line for line in lines if _PDF_FOOTER.search(str(line.get("text") or ""))]
+    try:
+        footers.extend(page_furniture._bare_page_footer_lines(lines, height))
+    except Exception:  # noqa: BLE001 - 裸页码判定坏了只影响页脚收紧，不拖垮切题
+        pass
+    if not footers:
+        return regions
+    footer_top_pt = max(float(line.get("top") or 0) for line in footers)
+    width_pt = float(info.get("width_pt") or 0)
+    _pixel_w, pixel_h = _pixels(entry, width_pt, height)
+    scale_y = pixel_h / height
+    cutoff = (height - footer_top_pt) * scale_y - 2.0
+    if cutoff <= 0:
+        return regions
+    trimmed: list[dict[str, Any]] = []
+    for region in regions:
+        item = dict(region)
+        y = float(item.get("y") or 0)
+        h = float(item.get("h") or 0)
+        if y < cutoff < y + h:
+            item["h"] = round(max(8.0, cutoff - y), 1)
+        trimmed.append(item)
+    return trimmed
 
 
 def _content_lines(info: dict[str, Any]) -> list[dict[str, Any]]:
@@ -231,11 +274,15 @@ def _pixels(entry: dict[str, Any], width: float, height: float) -> tuple[float, 
 
 
 def _fallback_regions(info: dict[str, Any],
-                      entry: dict[str, Any]) -> list[dict[str, Any]]:
+                      entry: dict[str, Any],
+                      first_page: bool = False) -> list[dict[str, Any]]:
     width = float(info["width_pt"])
     height = float(info["height_pt"])
     pixel_w, pixel_h = _pixels(entry, width, height)
-    return _question_regions(_content_lines(info), width, height, int(pixel_w), int(pixel_h))
+    # 首页必须带 first_page：先定位「一、单项选择题…」这类大节标题再找题号；
+    # 否则卷首「注意事项 1.…5.」的五条编号会被当成题号链（B-013 首页实测）。
+    return _question_regions(_content_lines(info), width, height, int(pixel_w), int(pixel_h),
+                             first_page=first_page)
 
 
 def _ordered(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:

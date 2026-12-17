@@ -139,9 +139,13 @@
     return repairBalance(source);
   }
 
-  function mathNode(tex, display) {
+  function mathNode(tex, display, rawToken) {
     var span = el("span", display ? "ed-math-block" : "ed-math");
     var raw = String(tex == null ? "" : tex);
+    // 渲染栏原地编辑按点击的公式定位源码选区：把对应的完整源码记号挂在节点上。
+    span.setAttribute("data-ed-raw", rawToken != null ? String(rawToken)
+      : ((display ? "$$" : "$") + raw + (display ? "$$" : "$")));
+    span.setAttribute("contenteditable", "false");
     // 缓存键与送渲染都用修好的 tex：同一条公式的「有缺陷版」不再污染缓存。
     var fixed = repairTex(raw);
     var key = (display ? "D:" : "I:") + fixed;
@@ -169,7 +173,7 @@
   var TABLE_TOKEN_RE = /^\\begin\{tabular\}\{[^}]*\}([\s\S]*?)\\end\{tabular\}$/;
   var TABLE_MARK_RE = /\u0000TAB(\d+)\u0000/g;
 
-  var INLINE_RE = /(\\begin\{tabular\}\{[^}]*\}[\s\S]*?\\end\{tabular\}|\\includegraphics(?:\[[^\]]*\])?\{[^}]*\}|\\fillin(?:\[[^\]]*\])?|\\paren\*?(?:\[[^\]]*\])?|!\[[^\]]*\]\([^)]*\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]*?\$|\\\([\s\S]*?\\\)|\*\*[^*]+\*\*)/g;
+  var INLINE_RE = /(\\begin\{tabular\}\{[^}]*\}[\s\S]*?\\end\{tabular\}|\\fillin(?:\[[^\]]*\])?|\\paren\*?(?:\[[^\]]*\])?|!\[[^\]]*\]\([^)]*\)|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]*?\$|\\\([\s\S]*?\\\)|\*\*[^*]+\*\*)/g;
 
   // 旧识别链把图片误包成 `$![](path)$`：公式定界符会抢在 Markdown 图片前匹配，
   // 图片只能按公式源码原样露出。渲染前先剥掉这层定界符，源码一字不动。
@@ -229,21 +233,31 @@
     var path = safeAssetUri(uri);
     if (!path) {
       // 未落盘 / 相对路径的图片引用只给占位，绝不把 images/xxx.jpg 裸地址漏到界面。
-      parent.appendChild(el("span", "ed-opt-img", "（配图未落盘）"));
+      var missing = el("span", "ed-opt-img", "（配图未落盘）");
+      if (raw) missing.setAttribute("data-ed-raw", String(raw));
+      parent.appendChild(missing);
       return;
     }
     if (path.indexOf("asset://") === 0) {
-      parent.appendChild(el("span", "ed-opt-img", "（配图 " + path.slice(8) + "）"));
+      var logical = el("span", "ed-opt-img", "（配图 " + path.slice(8) + "）");
+      if (raw) logical.setAttribute("data-ed-raw", String(raw));
+      parent.appendChild(logical);
       return;
     }
     var img = document.createElement("img");
     img.className = "ed-inline-img";
     img.setAttribute("alt", alt || "题目配图");
+    if (raw) img.setAttribute("data-ed-raw", String(raw));
+    img.setAttribute("contenteditable", "false");
     // 渲染栏单击图片浮出工具条：路径必须随图片节点走，删除/拉黑都按这个地址定位。
     img.setAttribute("data-img-uri", path);
     img.src = path;
     img.addEventListener("error", function () {
-      if (img.parentNode) img.parentNode.replaceChild(el("span", "ed-opt-img", "（配图读取失败）"), img);
+      if (img.parentNode) {
+        var failed = el("span", "ed-opt-img", "（配图读取失败）");
+        if (raw) failed.setAttribute("data-ed-raw", String(raw));
+        img.parentNode.replaceChild(failed, img);
+      }
     });
     parent.appendChild(img);
     return img;
@@ -252,7 +266,10 @@
   /** 「\fillin 不带答案」是格式宪法：方括号里的内容只当老师留下的提示，绝不当答案渲染。 */
   function appendFillin(parent, token) {
     var hint = /\[([^\]]*)\]$/.exec(token);
-    parent.appendChild(el("span", "ed-fillin", hint ? hint[1] : ""));
+    var span = el("span", "ed-fillin", hint ? hint[1] : "");
+    span.setAttribute("data-ed-raw", String(token));
+    span.setAttribute("contenteditable", "false");
+    parent.appendChild(span);
   }
 
   /** tabular 正文 → 行×单元格；`\\hline` 是装饰，`\\` 是行分隔。 */
@@ -270,10 +287,13 @@
   /** 单元格文本先还原入库时为防列分隔而转义的 `\&`，再走富文本。 */
   function tableNode(rows) {
     var table = el("table", "ed-table");
-    rows.forEach(function (cells, rowIndex) {
+    table.setAttribute("contenteditable", "false");
+    // LaTeX tabular 没有表头语义：首行也是数据行（x / 1 / 2 …），全部用 td，
+    // 不能把首行自动画成 th 加粗。
+    rows.forEach(function (cells) {
       var tr = document.createElement("tr");
       cells.forEach(function (cellText) {
-        var cell = document.createElement(rowIndex === 0 ? "th" : "td");
+        var cell = document.createElement("td");
         appendRich(cell, String(cellText).replace(/\\&/g, "&"));
         tr.appendChild(cell);
       });
@@ -294,8 +314,12 @@
     TABLE_MARK_RE.lastIndex = 0;
     while ((match = TABLE_MARK_RE.exec(line)) !== null) {
       if (match.index > last) appendRich(parent, line.slice(last, match.index));
-      var table = tableFromBody(tables[Number(match[1])] || "");
-      if (table) parent.appendChild(table);
+      var entry = tables[Number(match[1])];
+      var table = tableFromBody(entry && entry.body != null ? entry.body : (entry || ""));
+      if (table) {
+        if (entry && entry.raw != null) table.setAttribute("data-ed-raw", String(entry.raw));
+        parent.appendChild(table);
+      }
       else appendRich(parent, match[0]);
       last = TABLE_MARK_RE.lastIndex;
     }
@@ -303,7 +327,7 @@
   }
 
   function appendRich(parent, text) {
-    var source = unwrapImageMath(text == null ? "" : text);
+    var source = flattenDisplayMath(unwrapImageMath(text == null ? "" : text));
     var last = 0;
     var match;
     // 每次调用用一份新的正则：表格单元格/加粗会递归 appendRich，
@@ -317,26 +341,26 @@
         // 否则 `{|c|c|}` 会粘在首格文字前面（选项正文曾经就是这个毛病）。
         var tableMatch = TABLE_TOKEN_RE.exec(token);
         var table = tableMatch ? tableFromBody(tableMatch[1]) : null;
-        if (table) parent.appendChild(table);
+        if (table) {
+          table.setAttribute("data-ed-raw", token);
+          parent.appendChild(table);
+        }
         else parent.appendChild(document.createTextNode(token));
-      } else if (token.slice(0, 16) === "\\includegraphics") {
-        var graphic = /\{([^}]*)\}$/.exec(token);
-        appendImageRef(parent, graphic ? graphic[1] : "", "", token);
       } else if (token.slice(0, 7) === "\\fillin") {
         appendFillin(parent, token);
       } else if (token.slice(0, 6) === "\\paren") {
-        parent.appendChild(mathNode(token, false));
+        parent.appendChild(mathNode(token, false, token));
       } else if (token.slice(0, 2) === "![") {
         var markdown = /^!\[([^\]]*)\]\(([^)]*)\)$/.exec(token);
         appendImageRef(parent, markdown ? markdown[2] : "", markdown ? markdown[1] : "", token);
       } else if (token.slice(0, 2) === "$$" && token.slice(-2) === "$$") {
-        parent.appendChild(mathNode(token.slice(2, -2), true));
+        parent.appendChild(mathNode(token.slice(2, -2), true, token));
       } else if (token.slice(0, 2) === "\\[" && token.slice(-2) === "\\]") {
-        parent.appendChild(mathNode(token.slice(2, -2), true));
+        parent.appendChild(mathNode(token.slice(2, -2), true, token));
       } else if (token.slice(0, 2) === "\\(" && token.slice(-2) === "\\)") {
-        parent.appendChild(mathNode(token.slice(2, -2), false));
+        parent.appendChild(mathNode(token.slice(2, -2), false, token));
       } else if (token.charAt(0) === "$" && token.charAt(token.length - 1) === "$") {
-        parent.appendChild(mathNode(token.slice(1, -1), false));
+        parent.appendChild(mathNode(token.slice(1, -1), false, token));
       } else if (token.slice(0, 2) === "**" && token.slice(-2) === "**") {
         var strong = el("strong");
         appendRich(strong, token.slice(2, -2));
@@ -419,27 +443,82 @@
   }
 
   /**
+   * 禁止 ``$$...$$`` 双美元包裹：块公式一律折成行内 ``$...$``，跨行块内换行折成空格；
+   * 紧邻的两个块公式之间只剩空白时用单个空格接起来，不再各自独占一行。
+   * 只作用于送渲染的副本，渲染结果不再出现 .ed-math-block 形式的双美元独行公式。
+   */
+  var DISPLAY_MATH_FLAT_RE = /\$\$([\s\S]*?)\$\$/g;
+  function flattenDisplayMath(text) {
+    var source = String(text == null ? "" : text);
+    if (source.indexOf("$$") < 0) return source;
+    var pattern = new RegExp(DISPLAY_MATH_FLAT_RE.source, "g");
+    var out = "";
+    var last = 0;
+    var previousEnd = -1;
+    var match;
+    while ((match = pattern.exec(source)) !== null) {
+      var gap = source.slice(last, match.index);
+      if (previousEnd >= 0 && /^\s*$/.test(gap)) gap = " ";
+      var inner = String(match[1] || "").replace(/\s*\n\s*/g, " ").trim();
+      out += gap;
+      if (inner) {
+        out += "$" + inner + "$";
+        previousEnd = pattern.lastIndex;
+      }
+      last = pattern.lastIndex;
+    }
+    var result = out + source.slice(last);
+    if (result.indexOf("$$") >= 0) {
+      result = result.replace(/(\$[^$\n]+\$)\$(?=[^$\n]*\$)/g, "$1 $");
+    }
+    if (result.indexOf("$$") >= 0) {
+      result = result.replace(/\$\$(?=[^$\n]+\$)/g, "$");
+    }
+    if (result.indexOf("$$") >= 0) result = result.replace(/\$\$/g, "$ $");
+    return result;
+  }
+
+  /**
+   * 行内夹在句子里的 ``$$…$$``：按行内公式渲染，不把一句话拆成块公式 + 碎片行。
+   * 只改送渲染的副本，绝不回写源码；独占一行的 ``$$…$$``（含跨行块）仍走块公式。
+   */
+  function inlineDisplayMath(text) {
+    return String(text == null ? "" : text).replace(/\$\$([\s\S]*?)\$\$/g,
+      function (whole, inner, offset, all) {
+        if (/\n/.test(inner)) return whole;
+        var lineStart = all.lastIndexOf("\n", offset) + 1;
+        var lineEnd = all.indexOf("\n", offset + whole.length);
+        if (lineEnd < 0) lineEnd = all.length;
+        var before = all.slice(lineStart, offset);
+        var after = all.slice(offset + whole.length, lineEnd);
+        if (!before.trim() && !after.trim()) return whole;
+        return "$" + inner + "$";
+      });
+  }
+
+  /**
    * 把文本按独立公式切成「文字段 / 公式段」；文字段再按换行切块。
    * 小问序号起头的那一块单独成块：一级挂 .ed-subitem（首行 0.5em），
    * 行首圈数字的二级小问挂 .ed-subitem2（首行 0.5em + 2em）；续行都不缩。
    * 题干（ui_columns）与查重对比（ui_dup）都走这一个函数：分段口径只有一份。
    */
   function appendBody(parent, text) {
-    var source = String(text == null ? "" : text).trim();
+    var source = flattenDisplayMath(text).trim();
     if (!source) return;
     // 表格先整段抽出来换成占位符：display 公式切分与逐行切块都不许切进表格内部。
     var tables = [];
     TABLE_RE.lastIndex = 0;
-    source = source.replace(TABLE_RE, function (_whole, body) {
-      tables.push(body);
+    source = source.replace(TABLE_RE, function (whole, body) {
+      tables.push({ body: body, raw: whole });
       return "\u0000TAB" + (tables.length - 1) + "\u0000";
     });
+    source = inlineDisplayMath(source);
     var displayRe = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\])/g;
     var segments = source.split(displayRe);
     segments.forEach(function (segment, index) {
       if (!segment) return;
       if (index % 2 === 1) {
-        parent.appendChild(mathNode(segment.slice(2, -2), true));
+        parent.appendChild(mathNode(segment.slice(2, -2), true, segment));
         return;
       }
       segment.split(/\r?\n/).forEach(function (line) {
@@ -448,8 +527,12 @@
         // 独占一行的表格直接挂在正文容器下：<table> 不能包在 <p> 里。
         var only = /^\u0000TAB(\d+)\u0000$/.exec(clean);
         if (only) {
-          var table = tableFromBody(tables[Number(only[1])] || "");
-          if (table) parent.appendChild(table);
+          var tableEntry = tables[Number(only[1])];
+          var table = tableFromBody(tableEntry && tableEntry.body != null ? tableEntry.body : "");
+          if (table) {
+            if (tableEntry && tableEntry.raw != null) table.setAttribute("data-ed-raw", String(tableEntry.raw));
+            parent.appendChild(table);
+          }
           return;
         }
         var p = el("p", "ed-line");
@@ -475,6 +558,7 @@
       mathNode: mathNode,
       parseTabular: parseTabular,
       repairTex: repairTex,
+      flattenDisplayMath: flattenDisplayMath,
       safeAssetUri: safeAssetUri,
       imageUri: imageUri,
       splitInlineSubitems: splitInlineSubitems,

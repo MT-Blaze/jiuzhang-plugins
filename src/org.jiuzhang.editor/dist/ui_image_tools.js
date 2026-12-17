@@ -56,6 +56,7 @@
     var hostCall = deps.hostCall;
     var toast = deps.toast || function () {};
     var refreshRow = deps.refreshRow || function () {};
+    var refreshSourceCell = deps.refreshSourceCell || function () {};
     var markDirty = deps.markDirty || function () {};
     var doc = deps.document || global.document;
     var win = deps.window || global;
@@ -235,8 +236,6 @@
         if (!target) return;
         var escaped = escapeRe(target);
         value = value.replace(new RegExp("!\\[[^\\]]*\\]\\(\\s*" + escaped + "\\s*\\)", "g"), "");
-        value = value.replace(new RegExp(
-          "\\\\includegraphics(?:\\[[^\\]]*\\])?\\{\\s*" + escaped + "\\s*\\}", "g"), "");
         value = value.replace(new RegExp(escaped, "g"), "");
       });
       return value.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+\n/g, "\n");
@@ -258,13 +257,18 @@
         + "\\end{" + name + "}" + text.slice(found.end);
     }
 
-    /** 按字段改源码：题面只动 choices 之前，选项只动第 N 个 \item，解析只动 solution 环境。 */
+    /** 按字段改源码：题面只动 choices 之前，选项只动第 N 个 \item，解析只动 analysis/solution 环境。 */
     function editSource(source, field, targets, optionIndex) {
       var text = String(source == null ? "" : source);
       var question = matchEnv(text, "question");
       var name = "question";
       if (!question) { question = matchEnv(text, "problem"); name = "problem"; }
       if (field === "analysis") {
+        // 新格式是 \begin{analysis}；旧格式 \begin{solution} 兼容，两个都要同步删引用。
+        var analysis = matchEnv(text, "analysis");
+        if (analysis) {
+          text = replaceEnv(text, analysis, "analysis", stripRefs(analysis.body, targets));
+        }
         var solution = matchEnv(text, "solution");
         return solution ? replaceEnv(text, solution, "solution", stripRefs(solution.body, targets)) : text;
       }
@@ -345,6 +349,7 @@
       }
       hide();
       markDirty();
+      refreshSourceCell(target.index);
       refreshRow(target.index);
       toast(message || "已从本题删除这张配图");
     }

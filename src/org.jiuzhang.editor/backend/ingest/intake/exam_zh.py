@@ -8,6 +8,8 @@ from typing import Any
 # exam-zh 版式（录题工作台的源码格式）。
 _ENV_RE = re.compile(r"\\begin\{(question|problem)\}([\s\S]*?)\\end\{\1\}")
 _SOLUTION_RE = re.compile(r"\\begin\{solution\}([\s\S]*?)\\end\{solution\}")
+_ANSWER_RE = re.compile(r"\\begin\{answer\}([\s\S]*?)\\end\{answer\}")
+_ANALYSIS_RE = re.compile(r"\\begin\{analysis\}([\s\S]*?)\\end\{analysis\}")
 _CHOICES_RE = re.compile(r"\\begin\{choices\}([\s\S]*?)\\end\{choices\}")
 _ITEM_SPLIT_RE = re.compile(r"\\item\b")
 
@@ -20,10 +22,14 @@ def split_exam_zh(text: str) -> list[dict[str, Any]]:
         stop = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         tail = text[match.end():stop]
         solution = _SOLUTION_RE.search(tail)
+        answer_env = _ANSWER_RE.search(tail)
+        analysis_env = _ANALYSIS_RE.search(tail)
         blocks.append({
             "env": match.group(1),
             "body": match.group(2),
             "solution": solution.group(1) if solution else "",
+            "answer": answer_env.group(1) if answer_env else "",
+            "analysis": analysis_env.group(1) if analysis_env else "",
         })
     return blocks
 

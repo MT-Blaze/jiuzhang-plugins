@@ -93,9 +93,17 @@ def _module_candidates(context: dict[str, Any] | None) -> dict[str, str]:
     return mapping
 
 
+def _is_chapter_row(row: dict[str, Any]) -> bool:
+    code = _text(row.get("code") or row.get("id") or row.get("point_id"))
+    return bool(re.search(r"\.M\d+$", code, re.I))
+
+
 def _knowledge_candidates(context: dict[str, Any] | None
                           ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
     rows = _candidate_list(context, "knowledge_points", "knowledge_options")
+    secondary = [row for row in rows if not _is_chapter_row(row)]
+    if secondary:
+        rows = secondary
     index: dict[str, dict[str, Any]] = {}
     cleaned: list[dict[str, Any]] = []
     for row in rows:

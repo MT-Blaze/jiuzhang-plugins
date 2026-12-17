@@ -187,15 +187,16 @@ assert.strictEqual(lastCall().tex, String.raw`\left(\dfrac{1}{\dfrac{2}{3}}\righ
   "合法的 \\right. 不许二次改");
 assert(lastCall().tex.indexOf(String.raw`\right..`) < 0, "不许把 \\right. 改坏成 \\right..");
 
-// 4. 显示公式 $$...$$：同样补 \right.，display 透传 true。
+// 4. 双美元 $$...$$ 禁止作为块公式独行：折成行内 $...$，同样补 \right.。
 host = renderText(String.raw`$$\left\{ \begin{array}{l} g(a) = ka, \\ g(b) = kb \end{array} \right$$`);
 spans = mathSpans(host);
-assert.strictEqual(spans.length, 1, "显示公式只切出一块");
-assert(hasClass(spans[0], "ed-math-block"), "显示公式必须挂 .ed-math-block");
-assert(/^<mjx>/.test(spans[0].innerHTML), "显示公式必须渲染成功");
+assert.strictEqual(spans.length, 1, "双美元公式只切出一块");
+assert(hasClass(spans[0], "ed-math"), "双美元公式必须收敛为行内 .ed-math");
+assert(!hasClass(spans[0], "ed-math-block"), "双美元公式不许再挂 .ed-math-block 独行");
+assert(/^<mjx>/.test(spans[0].innerHTML), "公式必须渲染成功");
 const displayCall = lastCall();
-assert.strictEqual(displayCall.display, true, "显示公式必须按 display=true 渲染");
-assert(/\\right\.$/.test(displayCall.tex), "显示公式的悬挂 \\right 也要补：" + displayCall.tex);
+assert.strictEqual(displayCall.display, false, "收敛后的公式按行内渲染");
+assert(/\\right\.$/.test(displayCall.tex), "公式的悬挂 \\right 也要补：" + displayCall.tex);
 
 // 5. 合法右定界符与命令一律不碰。
 const UNTOUCHED = [
@@ -283,4 +284,26 @@ const onceB = rich.mathNode(String.raw`\left\{ x \right`, false);
 assert.strictEqual(calls.length, 1, "同一 tex 第二次必须命中缓存，不再调 render");
 assert(/^<mjx>/.test(onceA.innerHTML) && /^<mjx>/.test(onceB.innerHTML), "缓存命中也要有产物");
 
-console.log("ok - 悬挂 \\right 渲染前补 \\right.；aligned/array/$$ 不再外露；合法定界符与 \\rightarrow 零误伤");
+// 9. 双美元 $$…$$ 一律收敛为行内公式，不拆成块公式 + 碎片行；
+//    跨行 / 连续双美元块同样收成行内，且相邻块不再各占一行。
+const inlineDisplayHost = makeEl("div");
+rich.appendBody(inlineDisplayHost,
+  "所以 $$-1 \\lt m \\lt \\dfrac{1}{2}$$ 或 $$-3 \\lt m \\lt 0$$，完。");
+const inlineDisplayLines = inlineDisplayHost.childNodes
+  .filter((child) => child.nodeType === 1 && child.tagName === "P");
+assert.strictEqual(inlineDisplayLines.length, 1, "夹在句子里的 $$ 不许拆成多行");
+assert.strictEqual(mathSpans(inlineDisplayLines[0]).filter((x) => hasClass(x, "ed-math")).length, 2,
+  "两个行内公式都应渲染为 .ed-math");
+assert.strictEqual(mathSpans(inlineDisplayLines[0]).filter((x) => hasClass(x, "ed-math-block")).length, 0,
+  "行内的 $$ 不许按块公式渲染");
+const blockDisplayHost = makeEl("div");
+rich.appendBody(blockDisplayHost, "$$\nx^{2} = 1\n$$\n$$\ny = 2\n$$");
+const blockLines = blockDisplayHost.childNodes
+  .filter((child) => child.nodeType === 1 && child.tagName === "P");
+assert.strictEqual(blockLines.length, 1, "跨行连续的 $$ 块应接成同一行，不再各自独行");
+assert.strictEqual(mathSpans(blockDisplayHost).filter((x) => hasClass(x, "ed-math")).length, 2,
+  "跨行双美元块应收敛成行内公式");
+assert.strictEqual(mathSpans(blockDisplayHost).filter((x) => hasClass(x, "ed-math-block")).length, 0,
+  "双美元公式不许再按 .ed-math-block 渲染");
+
+console.log("ok - 悬挂 \\right 渲染前补 \\right.；aligned/array/$$ 不再外露；双美元块收敛为行内；合法定界符与 \\rightarrow 零误伤");

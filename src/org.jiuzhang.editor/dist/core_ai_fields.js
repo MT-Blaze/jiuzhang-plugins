@@ -27,30 +27,47 @@
 
   /**
    * 题干段 = 题干环境正文里、choices 之前的那一段；
-   * 解析段 = solution 正文里、「答案：」首行之后的那一段。
-   * AI 仍只吃题干/解析；辅助栏第三层的答案框走 ``answer`` 段，不参与光标定位。
+   * 新格式：answer 环境正文 = 答案，analysis 环境正文 = 解析；
+   * 旧格式：solution 正文里「答案：」首行 = 答案，之后 = 解析（继续兼容）。
    */
   function fieldRanges(src) {
     var text = String(src == null ? "" : src).replace(/\r\n/g, "\n");
     var stem = envSpan(text, "question") || envSpan(text, "problem");
     var solution = envSpan(text, "solution");
+    var answerEnv = envSpan(text, "answer");
+    var analysisEnv = envSpan(text, "analysis");
     var out = { answer: null, stem: null, solution: null };
     if (stem) {
       var choices = envSpan(text, "choices", stem.bodyAt);
       var stemEnd = choices && choices.beginAt < stem.bodyEnd ? choices.beginAt : stem.bodyEnd;
       out.stem = { start: stem.bodyAt, end: stemEnd };
     }
-    if (solution) {
-      var body = text.slice(solution.bodyAt, solution.bodyEnd);
-      var answerLine = /^[ \t]*答案\s*[:：][^\n]*\n?/.exec(body);
-      var answerText = answerLine ? answerLine[0].replace(/\n$/, "") : "";
-      if (answerLine) {
-        out.answer = { start: solution.bodyAt, end: solution.bodyAt + answerText.length };
+    if (answerEnv) {
+      out.answer = { start: answerEnv.bodyAt, end: answerEnv.bodyEnd };
+    }
+    if (analysisEnv) {
+      out.solution = { start: analysisEnv.bodyAt, end: analysisEnv.bodyEnd };
+    } else if (solution) {
+      if (answerEnv) {
+        // 过渡写法：answer 环境 + 旧 solution 环境（只作解析）。
+        var solutionBody = text.slice(solution.bodyAt, solution.bodyEnd);
+        var legacyHead = /^[ \t]*答案\s*[:：][^\n]*\n?/.exec(solutionBody);
+        out.solution = {
+          start: solution.bodyAt + (legacyHead ? legacyHead[0].length : 0),
+          end: solution.bodyEnd
+        };
+      } else {
+        var body = text.slice(solution.bodyAt, solution.bodyEnd);
+        var answerLine = /^[ \t]*答案\s*[:：][^\n]*\n?/.exec(body);
+        var answerText = answerLine ? answerLine[0].replace(/\n$/, "") : "";
+        if (answerLine) {
+          out.answer = { start: solution.bodyAt, end: solution.bodyAt + answerText.length };
+        }
+        out.solution = {
+          start: solution.bodyAt + (answerLine ? answerLine[0].length : 0),
+          end: solution.bodyEnd
+        };
       }
-      out.solution = {
-        start: solution.bodyAt + (answerLine ? answerLine[0].length : 0),
-        end: solution.bodyEnd
-      };
     }
     return out;
   }
@@ -79,16 +96,25 @@
     var key = field === "solution" || field === "answer" ? field : "stem";
     var ranges = fieldRanges(text);
     var range = ranges[key];
+    var answerEnv = envSpan(text, "answer");
+    var analysisEnv = envSpan(text, "analysis");
     if (String(value == null ? "" : value).length > FIELD_MAX) {
       return { ok: false, message: fieldLabel(field) + "改写超出 " + FIELD_MAX + " 字上限，未回填" };
     }
     var body = String(value == null ? "" : value).trim();
     if (!range) {
-      // 第三层的两只框允许从零补解析：没有 solution 就整段补上，不拿半截结构去骗解析器。
+      // 允许从零补答案/解析：新格式写独立环境，旧格式仍保持 solution 壳。
       if (key === "answer") {
         var clean = body.replace(/^答案\s*[:：]\s*/, "");
+        if (analysisEnv) {
+          var answerBlock = "\\begin{answer}\n" + clean + "\n\\end{answer}\n\n";
+          return {
+            ok: true,
+            text: text.slice(0, analysisEnv.beginAt) + answerBlock + text.slice(analysisEnv.beginAt)
+          };
+        }
         if (ranges.solution) {
-          // solution 在、但缺「答案：」行：补在正文最前面，不另起一段环境。
+          // 旧 solution 环境在、但缺「答案：」行：补在正文最前面，不另起一段环境。
           return {
             ok: true,
             text: text.slice(0, ranges.solution.start) + "\n答案：" + clean + "\n"
@@ -97,10 +123,18 @@
         }
         return {
           ok: true,
-          text: text.replace(/\s+$/, "") + "\n\n\\begin{solution}\n答案：" + clean + "\n\\end{solution}\n"
+          text: text.replace(/\s+$/, "")
+            + "\n\n\\begin{answer}\n" + clean + "\n\\end{answer}\n\n\\begin{analysis}\n\n\\end{analysis}\n"
         };
       }
       if (key === "solution") {
+        if (answerEnv) {
+          return {
+            ok: true,
+            text: text.replace(/\s+$/, "")
+              + "\n\n\\begin{analysis}\n" + body + "\n\\end{analysis}\n"
+          };
+        }
         return {
           ok: true,
           text: text.replace(/\s+$/, "") + "\n\n\\begin{solution}\n答案：\n" + body + "\n\\end{solution}\n"
@@ -110,6 +144,12 @@
     }
     if (key === "answer") {
       var cleaned = body.replace(/^答案\s*[:：]\s*/, "");
+      if (answerEnv) {
+        return {
+          ok: true,
+          text: text.slice(0, range.start) + "\n" + cleaned + "\n" + text.slice(range.end)
+        };
+      }
       return {
         ok: true,
         text: text.slice(0, range.start) + "答案：" + cleaned + text.slice(range.end)

@@ -5,25 +5,27 @@
 /* 单题入口：只读条最右侧那组钮（数据驱动，只读条本身仍可整块下架）。 */
 .ed-q-meta-ais {
   display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-left: auto;
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin-left: 0;
 }
 
 .ed-q-meta-ai {
   position: relative;
   flex: 0 0 auto;
-  min-height: 24px;
-  padding: 1px 8px;
+  height: 21px;
+  box-sizing: border-box;
+  padding: 0 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--card);
+  border-radius: 2px;
+  background: #fff;
   color: var(--accent);
   font: inherit;
   font-size: 11px;
-  font-weight: 700;
-  line-height: 1.5;
+  font-weight: 400;
+  line-height: 19px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .ed-q-meta-ai:hover,

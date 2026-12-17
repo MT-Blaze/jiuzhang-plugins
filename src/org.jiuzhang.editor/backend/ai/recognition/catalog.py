@@ -151,15 +151,29 @@ def _normalized_points(rows: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _is_chapter_row(row: dict[str, Any]) -> bool:
+    return bool(re.search(r"\.M\d+$", str(row.get("code") or row.get("id") or ""), re.I))
+
+
+def prefer_secondary(rows: Any) -> list[dict[str, Any]]:
+    """优先保留二级标签/末级知识点；全是一级章节点时才回退保留一级。"""
+    items = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+    secondary = [row for row in items if not _is_chapter_row(row)]
+    return secondary if secondary else items
+
+
 def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) -> list[dict[str, Any]]:
     """按题干（可附解析文本）与知识点名称的汉字片段重合度挑候选。
 
     数学题干往往不直接写知识点名称（例如基本不等式题只写“最小值”），
     所以除整名命中外，还奖连续三字/二字片段与单字重合；调用方把解析一并
     传入时，解法里出现的方法名能把真正相关的知识点排到前面。
+    候选优先二级标签/末级知识点；没有任何二级候选时才回退一级章节点。
     """
-    pool = [row for row in _normalized_points(rows)
-            if not re.search(r"\.M\d+$", str(row.get("code") or row.get("id") or ""), re.I)]
+    normalized = _normalized_points(rows)
+    pool = [row for row in normalized if not _is_chapter_row(row)]
+    if not pool:
+        pool = normalized
     if not pool:
         return []
     haystack = _match_text(stem)
@@ -224,6 +238,7 @@ def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
 
 
 __all__ = [
+    "prefer_secondary",
     "FALLBACK_DIFFICULTIES",
     "KNOWLEDGE_SEND_LIMIT",
     "catalog",

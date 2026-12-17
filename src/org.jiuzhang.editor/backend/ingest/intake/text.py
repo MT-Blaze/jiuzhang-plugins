@@ -337,10 +337,19 @@ def _document_from_exam_zh(block: dict[str, Any],
     stem = body.strip()
     if not stem:
         return None
-    answer_text = ""
-    analysis = ""
+    answer_text = str(block.get("answer") or "").strip()
+    analysis = str(block.get("analysis") or "").strip()
     solution = str(block["solution"] or "").strip()
-    if solution:
+    if answer_text or analysis:
+        if not analysis and solution:
+            head = _ANSWER_HEAD_RE.match(solution)
+            if head:
+                if not answer_text:
+                    answer_text = head.group(1).strip()
+                analysis = solution[head.end():].strip()
+            else:
+                analysis = solution
+    elif solution:
         head = _ANSWER_HEAD_RE.match(solution)
         if head:
             answer_text = head.group(1).strip()

@@ -193,6 +193,17 @@ class OwnershipTighteningTest(unittest.TestCase):
         self.assertIn("第 14 题题头", problem)
         self.assertIn("合并块", problem)
 
+    def test_display_math_line_starting_with_number_is_not_question_head(self) -> None:
+        r"""B-009 Q22：$$ 块里换行后的 `3 \left(...` 是公式续行，不是第 3 题题头。"""
+        solution = (
+            "这样的配对共有 $2^{n - 1} - 1$ 组，因此总和为\n$$\n"
+            "3 \\left(2 ^ {n - 1} - 1\\right) + 3 = 3 \\times 2 ^ {n - 1}, n \\in \\mathrm{N} ^ {*}\n$$")
+        self.assertEqual(ownership.merged_problem(solution, 22, strict=True), "")
+        self.assertEqual(ownership.merged_problem(solution, 22), "")
+        # $$ 块外的真别题题头仍然拒收。
+        merged = solution + "\n3 已知函数 $f(x)$。"
+        self.assertIn("第 3 题题头", ownership.merged_problem(merged, 22, strict=True))
+
     def test_legitimate_solution_steps_still_allowed(self) -> None:
         steps = ("1. 当 $x>0$ 时，原式成立。\n"
                  "2. 当 $x<0$ 时，同理可证。\n")

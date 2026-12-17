@@ -116,7 +116,13 @@
       if (!parent || blank(text)) return null;
       var block = el("div", className);
       block.setAttribute("data-ed-block", kind);
+      if (kind === "analysis") {
+        block.setAttribute("contenteditable", "true");
+        block.setAttribute("data-ed-field", "analysis");
+        block.setAttribute("spellcheck", "false");
+      }
       var head = el("p", labelClass ? "ed-q-label " + labelClass : "ed-q-label", label);
+      if (kind === "analysis") head.setAttribute("contenteditable", "false");
       if (tag) head.appendChild(badge(tag));
       block.appendChild(head);
       appendBody(block, text);
@@ -130,14 +136,21 @@
      * 值仍走富文本（公式/图片不丢），但不用 appendBody 起块；空答案整块不画。
      * 来源角标放在蓝底外面，避免把高亮拉长到行尾。
      */
-    function appendAnswer(parent, text, tag) {
-      if (!parent || blank(text)) return null;
+    function appendAnswer(parent, text, tag, allowEmpty) {
+      if (!parent || (blank(text) && !allowEmpty)) return null;
       var block = el("div", "ed-q-answer");
       block.setAttribute("data-ed-block", "answer");
       var line = el("span", "ed-q-answer-line");
       line.appendChild(el("span", "ed-q-label", "答案："));
       line.appendChild(document.createTextNode(" "));
       var value = el("span", "ed-q-answer-value");
+      value.setAttribute("contenteditable", "true");
+      value.setAttribute("data-ed-field", "answer");
+      value.setAttribute("spellcheck", "false");
+      if (blank(text)) {
+        value.setAttribute("data-placeholder", "点击填写答案");
+        value.setAttribute("title", "点击直接填写答案");
+      }
       // 小问各自一行：行间用 <br>，标签只在第一行行首，天蓝底仍包住整段文字。
       var lines = answerLines(text);
       if (!lines.length) lines = [String(text == null ? "" : text).trim()];
@@ -158,7 +171,11 @@
     /** 答案与解析各画各的：只认字段本身有没有值，绝不按长短或换行猜谁是谁。 */
     function append(parent, parsed, extensions) {
       var source = parsed || {};
-      var from = answerFrom(extensions);
+      var type = String(source.type || "");
+      // 解答 / 证明题答案允许空着；有解析时画一块可点击的空答案行，老师可直接在渲染栏填。
+      var emptyAnswerAllowed = (type === "solution" || type === "proof")
+        && !blank(source.analysis);
+      var from = blank(source.answer) ? "" : answerFrom(extensions);
       var tag = from ? {
         text: TAGS[from].text,
         from: from,
@@ -166,7 +183,7 @@
         hint: from === "ai_solved" ? conclusionOf(source.analysis) : ""
       } : null;
       return {
-        answer: appendAnswer(parent, source.answer, tag),
+        answer: appendAnswer(parent, source.answer, tag, emptyAnswerAllowed),
         analysis: appendBlock(parent, "ed-q-analysis", "analysis", "解析",
           analysisText(source.analysis), null, "ed-q-analysis-label")
       };

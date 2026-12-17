@@ -703,7 +703,7 @@
           return;
         }
         ops.selectBox(boardSession, rec);
-        var point = pointOf(boardSession, event.clientX, event.clientY);
+        var point = ops.pointOf(boardSession, event.clientX, event.clientY);
         if (!point) return;
         var handle = event.target.closest(".ed-sb-handle");
         boardSession.drag = {
@@ -715,7 +715,7 @@
         return;
       }
       ops.selectBox(boardSession, null);
-      var start = pointOf(boardSession, event.clientX, event.clientY);
+      var start = ops.pointOf(boardSession, event.clientX, event.clientY);
       if (!start) return;
       var temp = el("div", "ed-sb-box is-new is-drawing");
       boardSession.shell.layer.appendChild(temp);
@@ -728,7 +728,7 @@
     function onPointerMove(event) {
       if (!session || !session.drag) return;
       var drag = session.drag;
-      var point = pointOf(session, event.clientX, event.clientY);
+      var point = ops.pointOf(session, event.clientX, event.clientY);
       if (!point) return;
       if (drag.kind === "create") {
         drag.rect = geom.clampRect(geom.rectBetween(drag.startPoint, point),

@@ -46,6 +46,9 @@
     var publishSelectionSoon = deps.publishSelectionSoon;
     var questionFromParsed = deps.questionFromParsed;
     var renderAll = deps.renderAll;
+    // 换批次/载入新题时把三栏滚回顶部（renderAll 自身负责原地保位，不回顶）。
+    var resetScroll = deps.resetScroll || function () {};
+    var jumpTo = deps.jumpTo || function () {};
     // 可选的整批删除按钮：交进来就画，没交就当这颗按钮不存在（模块可整块下架）。
     var renderDeleteBatchButton = deps.renderDeleteBatchButton || function () {};
     // 可选的失败徽标+清单（失败显性化卡）：同上，没交就当不存在。
@@ -104,8 +107,9 @@
       state.pageImages = [];
       state.scanBatch = false;
       state.route = {};
-      // 题库点「去编辑」是从批次列表外直接跳进二屏：先把三栏露出来。
+      // 题库点「去编辑」是从批次列表外直接跳进二屏：先把三栏露出来，滚回最上面。
       setMode("review");
+      resetScroll();
       renderAll();
       publishSelectionSoon();
       dock("录题工作台已把题目 " + id + " 序列化成 exam-zh 源码"
@@ -475,10 +479,79 @@
     }).catch(function () { /* 参数通道没通，画布自己的落点不受影响 */ });
   }
 
+  // ---------- 每个批次上次审到哪一题（宿主草稿代持，按 batch_id 记忆） ----------
+  var BATCH_POSITIONS_KEY = "editor:v2:batch_positions";
+  var BATCH_POSITIONS_LIMIT = 60;
+  var batchPositions = null;
+  var batchPositionsReady = null;
+
+  function loadBatchPositions() {
+    if (batchPositionsReady) return batchPositionsReady;
+    batchPositionsReady = hostCall("draft.load", { key: BATCH_POSITIONS_KEY }).then(function (result) {
+      var value = result && result.value;
+      batchPositions = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+      return batchPositions;
+    }).catch(function () {
+      batchPositions = batchPositions || {};
+      batchPositionsReady = null;
+      return batchPositions;
+    });
+    return batchPositionsReady;
+  }
+
+  /** 记下当前批次审到第几题（优先按 pending_id 认题，题序变了也不至于串题）。 */
+  function rememberBatchPosition() {
+    var batchId = String(state.batchId || "");
+    var item = state.items[state.active];
+    if (!batchId || !item) return Promise.resolve(null);
+    return loadBatchPositions().then(function (map) {
+      map[batchId] = {
+        pending_id: String(item.pendingId || ""),
+        key: String(item.key || ""),
+        index: Math.max(0, Number(state.active) || 0),
+        saved_at: Date.now()
+      };
+      var keys = Object.keys(map);
+      if (keys.length > BATCH_POSITIONS_LIMIT) {
+        keys.sort(function (a, b) {
+          return (Number(map[a] && map[a].saved_at) || 0) - (Number(map[b] && map[b].saved_at) || 0);
+        });
+        keys.slice(0, keys.length - BATCH_POSITIONS_LIMIT).forEach(function (key) {
+          delete map[key];
+        });
+      }
+      return hostCall("draft.save", { key: BATCH_POSITIONS_KEY, value: map });
+    }).catch(function () { return null; });
+  }
+
+  function lookupBatchPosition(batchId) {
+    var id = String(batchId || "");
+    if (!id) return Promise.resolve(null);
+    return loadBatchPositions().then(function (map) { return map[id] || null; });
+  }
+
+  /** 上次记的题还在 → 用它；被删了 → 同序号；都没有 → 第一题。 */
+  function savedIndexFor(saved) {
+    if (!saved || !state.items.length) return 0;
+    var pendingId = String(saved.pending_id || "");
+    var key = String(saved.key || "");
+    for (var index = 0; index < state.items.length; index += 1) {
+      var item = state.items[index];
+      if (pendingId && String(item.pendingId || "") === pendingId) return index;
+      if (!pendingId && key && String(item.key || "") === key) return index;
+    }
+    var raw = Number(saved.index);
+    return raw >= 0 && raw < state.items.length ? raw : 0;
+  }
+
   /** 点开一个批次：中转站里那一批的待审题直接铺进三栏。 */
   function openBatch(batchId) {
     var id = String(batchId || "");
     if (!id) return Promise.resolve(null);
+    // 没走列表直接切到另一批时，先把当前这批审到哪题记下来。
+    if (state.mode === "review" && state.batchId && String(state.batchId) !== id) {
+      rememberBatchPosition();
+    }
     return hostCall("pending.list", { batch_id: id }).then(function (result) {
       var rows = (result && Array.isArray(result.items)) ? result.items : [];
       var pages = (result && Array.isArray(result.page_images)) ? result.page_images : [];
@@ -520,29 +593,35 @@
       setMode("review");
       publishView("review");
       renderBatchBar();
-      renderAll();
-      publishSelection();
-      noteActivity();
-      // PDF 原卷批次：左栏整卷页图就是老师的唯一入口，必须当场指路。
-      if (state.scanBatch) {
-        var autoCount = state.items.filter(function (item) {
-          return String(item.pendingId || "").indexOf("p_") === 0;
-        }).length;
-        dock("这一批按原卷大图导入：左侧已铺开 " + pages.length + " 页原卷，"
-          + (autoCount
-            ? "已自动切出 " + autoCount + " 道题排进中间；点顶部【重新切题】微调，缺题直接框选。"
-            : "直接【框选切题】——松开鼠标就生成一道新题。"));
-      }
-      // 乱码 / 纯扫描件：底座只给提示、不自动调模型，要不要 AI 由老师点按钮决定。
-      if (state.route.note) {
-        dock("解析路由：" + state.route.note, state.route.garbled ? "warn" : "info");
-      }
-      // 识别错得再离谱也照切不误：只在底部日志留一行警告，绝不在画布上弹红窗。
-      var broken = state.items.filter(function (item) { return parsedOf(item).errors.length > 0; });
-      if (broken.length) {
-        dockWarn("批次 " + id + " 里有 " + broken.length + " 题识别有出入，已照原样切进来。");
-      }
-      return state.items;
+      return lookupBatchPosition(id).then(function (saved) {
+        // 首次点进这一批 → 第一题顶部；上次审过 → 回到上次那道题（第 10 题就是第 10 题）。
+        state.active = savedIndexFor(saved);
+        resetScroll();
+        renderAll();
+        if (state.active > 0) jumpTo(state.active);
+        publishSelection();
+        noteActivity();
+        // PDF 原卷批次：左栏整卷页图就是老师的唯一入口，必须当场指路。
+        if (state.scanBatch) {
+          var autoCount = state.items.filter(function (item) {
+            return String(item.pendingId || "").indexOf("p_") === 0;
+          }).length;
+          dock("这一批按原卷大图导入：左侧已铺开 " + pages.length + " 页原卷，"
+            + (autoCount
+              ? "已自动切出 " + autoCount + " 道题排进中间；点顶部【重新切题】微调，缺题直接框选。"
+              : "直接【框选切题】——松开鼠标就生成一道新题。"));
+        }
+        // 乱码 / 纯扫描件：底座只给提示、不自动调模型，要不要 AI 由老师点按钮决定。
+        if (state.route.note) {
+          dock("解析路由：" + state.route.note, state.route.garbled ? "warn" : "info");
+        }
+        // 识别错得再离谱也照切不误：只在底部日志留一行警告，绝不在画布上弹红窗。
+        var broken = state.items.filter(function (item) { return parsedOf(item).errors.length > 0; });
+        if (broken.length) {
+          dockWarn("批次 " + id + " 里有 " + broken.length + " 题识别有出入，已照原样切进来。");
+        }
+        return state.items;
+      });
     }).catch(function (error) {
       dockWarn("批次 " + id + " 切不进来：" + ((error && error.message) || "未知原因"), errorDetail(error));
       return null;
@@ -553,7 +632,11 @@
   function backToList(note, fromHost) {
     var leaving = state.mode === "review";
     setMode("list");
-    if (leaving) stashBeforeLeave();
+    if (leaving) {
+      // 退出前记住这一批审到哪题；下次再点进同一批直接回到这道题。
+      rememberBatchPosition();
+      stashBeforeLeave();
+    }
     // 辅助栏点的那一下已经走过宿主广播，画布不必把同样的意思再发一遍。
     if (!fromHost) publishView("list");
     // 先用本地缓存的批次卡片把 list 选区发出去：右栏立刻清掉上一题的编辑面，
@@ -617,16 +700,45 @@
     });
   }
 
-  /** 离开审核界面之前，把改过的题静默存回中转池。 */
+  /** 离开审核界面之前，把改过的题一次批量静默存回中转池（只发一次请求，不逐题触发事件）。 */
   function stashBeforeLeave() {
     var targets = state.items.filter(function (item) { return item.pendingId && item.dirty; });
     if (!targets.length) return Promise.resolve(null);
     return loadMetaDraft().then(function () {
-      return targets.reduce(function (chain, target) {
-        return chain.then(function () {
-          return stashOne(target, metaFor(target, {}), true);
+      var questions = [];
+      var saved = [];
+      targets.forEach(function (target) {
+        var meta = metaFor(target, {});
+        var parsed = parseExamSource(target.source);
+        var doc = mergeStashDoc(target.question, questionFromParsed(target, parsed, meta));
+        if (validateForSave(doc, parsed, meta).length) return;
+        var entry = { pending_id: target.pendingId || "", question: doc };
+        if (target.cropAsset && target.cropAsset.data_url) {
+          entry.assets = [{
+            id: String(target.cropAsset.id || ""),
+            data_url: String(target.cropAsset.data_url || "")
+          }];
+        }
+        questions.push(entry);
+        saved.push({ target: target, doc: doc });
+      });
+      if (!questions.length) return null;
+      var payload = { questions: questions };
+      if (targets[0].batchId) payload.batch_id = targets[0].batchId;
+      return hostCall("pending.save_draft", payload).then(function (result) {
+        saved.forEach(function (entry) {
+          entry.target.dirty = false;
+          global.JzoEditorDocMerge.rememberSaved(entry.target, entry.doc);
         });
-      }, Promise.resolve(null));
+        return result;
+      }, function () {
+        // 批量被拒（某一条契约不合规会整单 422）：退回逐题兜底，能存的先存。
+        return targets.reduce(function (chain, target) {
+          return chain.then(function () {
+            return stashOne(target, metaFor(target, {}), true);
+          });
+        }, Promise.resolve(null));
+      });
     }).catch(function () { return null; });
   }
 
@@ -737,6 +849,8 @@
       currentBatch: currentBatch,
       loadForEdit: loadForEdit,
       openBatch: openBatch,
+      rememberBatchPosition: rememberBatchPosition,
+      lookupBatchPosition: lookupBatchPosition,
       publishView: publishView,
       refreshBatches: refreshBatches,
       renderBatchBar: renderBatchBar,

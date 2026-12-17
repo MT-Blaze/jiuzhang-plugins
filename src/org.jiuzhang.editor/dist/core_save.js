@@ -180,6 +180,24 @@
     // 胶囊显示中文名：名称映射随题目回显，缺失时才退回 code。
     meta.knowledge_names = Object.assign({}, taxonomy.knowledge_names || {});
     Object.keys(stored).forEach(function (key) { meta[key] = stored[key]; });
+    // 浏览器草稿可能早于服务端/AI 元数据回填与 AI 识别写落盘：草稿里还是空模块/空知识点，
+    // 题目文档却已有值时，以题目文档为准，避免旧草稿把已标好的元数据洗掉。
+    var extEditor = ((item.question || {}).extensions || {})["org.jiuzhang.editor"] || {};
+    if (!textOf(meta.module_code) && textOf(fallback.module_code)) {
+      meta.module_code = fallback.module_code;
+      if (!textOf(meta.module_source) && textOf(extEditor.module_source)) {
+        meta.module_source = extEditor.module_source;
+      }
+    }
+    var fallbackIds = Array.isArray(fallback.knowledge_point_ids)
+      ? fallback.knowledge_point_ids : [];
+    var storedIds = Array.isArray(meta.knowledge_point_ids) ? meta.knowledge_point_ids : [];
+    if (!storedIds.length && fallbackIds.length) {
+      meta.knowledge_point_ids = fallbackIds.slice(0, POINT_LIMIT);
+      if (!meta.knowledge_names || !Object.keys(meta.knowledge_names).length) {
+        meta.knowledge_names = Object.assign({}, fallback.knowledge_names || {});
+      }
+    }
     if (override) Object.keys(override).forEach(function (key) { meta[key] = override[key]; });
     return meta;
   }
@@ -208,17 +226,59 @@
     var isChoice = type === "single_choice" || type === "multiple_choice";
     if (isChoice) {
       var baseOptions = Array.isArray(question.options) ? question.options : [];
+      var knownImages = Array.isArray(question.images) ? question.images : [];
+      var knownImageById = {};
+      knownImages.forEach(function (image) {
+        if (image && image.id) knownImageById[String(image.id)] = image;
+      });
+      var safeOptionUri = function (image) {
+        if (!image || typeof image !== "object") return "";
+        var candidates = [image.tikz_uri, image.uri, image.path];
+        for (var i = 0; i < candidates.length; i++) {
+          var candidate = String(candidates[i] == null ? "" : candidates[i]).trim();
+          if (!candidate) continue;
+          if (candidate.indexOf("/static/uploads/") === 0 || candidate.indexOf("/static/pending/") === 0
+              || candidate.indexOf("/static/pool/") === 0 || candidate.indexOf("/static/icons/") === 0
+              || candidate.indexOf("/static/assets/") === 0
+              || (candidate.indexOf("asset://") === 0 && candidate.length > 8)) return candidate;
+        }
+        return "";
+      };
+      var imageIdForUri = function (uri) {
+        var wanted = String(uri || "").trim();
+        if (!wanted) return "";
+        for (var i = 0; i < knownImages.length; i++) {
+          var image = knownImages[i];
+          if (!image || !image.id) continue;
+          if (safeOptionUri(image) === wanted) return String(image.id);
+        }
+        return "";
+      };
       if (parsed.choices.length || !baseOptions.length) {
         doc.options = parsed.choices.map(function (content, position) {
           var key = OPTION_KEYS[position] || "A";
-          var option = { key: key, content: String(content == null ? "" : content) };
-          // 纯图选项的正文可能为空，图挂在 image_ids 上；按标号（缺失时按位置）继承，
-          // 否则老师一保存，选项图关系就被源码重建抹掉。
+          var rawContent = String(content == null ? "" : content);
+          var foundIds = [];
+          rawContent = rawContent.replace(/!\[[^\]]*\]\(\s*([^)]*?)\s*\)/g, function (whole, uri) {
+            var id = imageIdForUri(uri);
+            if (!id) return whole;
+            if (foundIds.indexOf(id) < 0) foundIds.push(id);
+            return "";
+          }).trim();
+          var option = { key: key, content: rawContent };
+          // 源码里出现的选项图地址转回 image_ids；没有地址的旧识别图继续按标号继承。
           var base = baseOptions.filter(function (candidate) {
             return candidate && String(candidate.key || "").toUpperCase() === key;
           })[0] || baseOptions[position];
-          if (base && Array.isArray(base.image_ids) && base.image_ids.length) {
-            option.image_ids = base.image_ids.slice(0, 4);
+          var baseIds = base && Array.isArray(base.image_ids) ? base.image_ids : [];
+          var legacyIds = baseIds.filter(function (id) {
+            return !safeOptionUri(knownImageById[String(id)]);
+          });
+          var mergedIds = foundIds.concat(legacyIds.filter(function (id) {
+            return foundIds.indexOf(id) < 0;
+          }));
+          if (mergedIds.length) {
+            option.image_ids = mergedIds.slice(0, 4);
           }
           return option;
         });
@@ -545,12 +605,56 @@
    * 直接拿本地快照整份覆盖，会把辅助栏刚写进去的别的题抹掉。
    * 一次改动一个来回，量级是毫秒级，老师感觉不到。
    */
+  /**
+   * 把合并后的元数据同步回内存里的题目文档：老师清空模块/知识点后，
+   * 下一次 metaFor 的「草稿空则回退题目文档」不会再把它认成旧草稿补回来。
+   */
+  function syncItemMeta(item, meta) {
+    if (!item || typeof item !== "object" || !meta || typeof meta !== "object") return;
+    var question = item.question && typeof item.question === "object"
+      ? Object.assign({}, item.question) : {};
+    var extensions = question.extensions && typeof question.extensions === "object"
+      ? Object.assign({}, question.extensions) : {};
+    var editor = extensions["org.jiuzhang.editor"] && typeof extensions["org.jiuzhang.editor"] === "object"
+      ? Object.assign({}, extensions["org.jiuzhang.editor"]) : {};
+    var moduleCode = moduleCodeOf(meta.module_code);
+    if (moduleCode) {
+      editor.module_code = moduleCode;
+      if (textOf(meta.module_source)) editor.module_source = textOf(meta.module_source);
+    } else {
+      delete editor.module_code;
+      delete editor.module_source;
+    }
+    if (Object.keys(editor).length) extensions["org.jiuzhang.editor"] = editor;
+    else delete extensions["org.jiuzhang.editor"];
+    if (Object.keys(extensions).length) question.extensions = extensions;
+    else delete question.extensions;
+    var taxonomy = question.taxonomy && typeof question.taxonomy === "object"
+      ? Object.assign({}, question.taxonomy) : {};
+    var ids = (Array.isArray(meta.knowledge_point_ids) ? meta.knowledge_point_ids : [])
+      .map(function (id) { return textOf(id); })
+      .filter(Boolean).slice(0, POINT_LIMIT);
+    if (ids.length) {
+      taxonomy.knowledge_point_ids = ids;
+      if (meta.knowledge_names && typeof meta.knowledge_names === "object") {
+        taxonomy.knowledge_names = Object.assign({}, meta.knowledge_names);
+      }
+    } else {
+      delete taxonomy.knowledge_point_ids;
+      delete taxonomy.knowledge_names;
+    }
+    if (Object.keys(taxonomy).length) question.taxonomy = taxonomy;
+    else delete question.taxonomy;
+    item.question = question;
+  }
+
   function applyMetaPatch(item, patch) {
     var key = String((item && item.key) || "");
     if (!key) return Promise.resolve({});
     return loadMetaDraft().then(function () {
       var merged = metaFor(item, patch || {});
       panel.meta[key] = merged;
+      syncItemMeta(item, merged);
       saveMetaDraft();
       return merged;
     });

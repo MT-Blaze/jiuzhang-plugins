@@ -71,6 +71,8 @@ __DIFFICULTY_RULES__
   {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
   · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · 图外有方框/矩形框/黑框/边框等包围框时，bbox 必须把整个包围框连同四条边
+    全部包进去，绝不能只框框内图形把边框切在外面；
   · bbox 必须把坐标轴、刻度数字、坐标轴字母标签、选项字母都包进去，并在四周
     留出空白边，不要紧贴着墨迹边缘裁；
   · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
@@ -112,12 +114,14 @@ __DIFFICULTY_RULES__
 - "answer": 最终答案，必须由逐项复核推出且与 option_checks 完全一致：
   单选只能 1 个字母（恰有 1 个 true）；多选只能写必然成立的选项、至少 2 个字母，字母集合必须等于 verdict=true 的集合；
   填空写最终值；解答/证明写最终结论；
-- "solution": 完整解析正文：先说明题型判断依据，再按题型推导步骤，公式用 $...$；正文里不要用文字描述替代图；
+- "solution": 完整解析正文：直接写本题推导步骤，公式用 $...$；不要在解析正文里写「题型判断：…」「先判题型：…」「本题属于…题」这类判断题型的话（题型只需填在 type 字段，解析里不要回填）；正文里不要用文字描述替代图；
 - "figures": 解析里要用到的图片清单，没有就给空数组。每一项：
   {"id":"F1","role":"solution","option_key":"","image_index":0,
    "bbox":[x0,y0,x1,y1],"note":""}
   · 这里只允许 role="solution"，option_key 必须留空；不许把图挂到题干或选项；
   · bbox 是相对输入图的千分比整数（0–1000，左上角为原点），不是像素；
+  · 图外有方框/矩形框/黑框/边框等包围框时，bbox 必须把整个包围框连同四条边
+    全部包进去，绝不能只框框内图形把边框切在外面；
   · bbox 必须把坐标轴、刻度数字、坐标轴字母标签、选项字母都包进去，并在四周
     留出空白边，不要紧贴着墨迹边缘裁；
   · image_index 是本次输入图片的序号（从 0 起）；只有一张图可省略，默认 0；
@@ -501,6 +505,23 @@ def _solve_document_of(content: str) -> dict[str, Any] | None:
             "_answer_from_tail": bool(from_tail)}
 
 
+# AI 解析开头的「题型判断：…」只是模型自用的题型判定说明，不写进解析正文。
+_TYPE_JUDGMENT_HEAD = re.compile(
+    r"^\s*(?:【\s*(?:题型判断|题型分析|题型判定)\s*】|"
+    r"(?:题型判断|题型分析|题型判定|先判题型|判断题型|题型)\s*[:：])"
+    r"[^\n]*?(?:。|\.(?=\s|$)|$)\s*", re.M)
+
+
+def _strip_type_judgment(text: Any) -> str:
+    """删掉解析开头的题型判断句（如「题型判断：……属于解答题。」），正文一个字不动。"""
+    out = str(text or "")
+    while True:
+        match = _TYPE_JUDGMENT_HEAD.match(out)
+        if not match:
+            return out.lstrip("\n")
+        out = out[match.end():]
+
+
 def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any]]:
     solution = document.get("solution")
     if solution is None:
@@ -510,13 +531,14 @@ def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any
     raw_figures = document.get("figures")
     figures_list = raw_figures if isinstance(raw_figures, list) else []
     body, from_tail = _split_answer_line(str(solution or ""))
+    body = _strip_type_judgment(body)
     note = _raw_text(document.get("note"), 200)
     answer_field = type_guard.answer_text(document.get("answer")).strip()
     if from_tail:
         return body, from_tail, "solution", note, figures_list
     if document.get("_answer_from_tail") and answer_field:
-        return str(solution or "").strip(), answer_field, "solution", note, figures_list
-    return str(solution or "").strip(), answer_field, "fallback", note, figures_list
+        return _strip_type_judgment(str(solution or "")).strip(), answer_field, "solution", note, figures_list
+    return _strip_type_judgment(str(solution or "")).strip(), answer_field, "fallback", note, figures_list
 
 
 def _solve_retry_prompt(code: str, detail: str) -> str:

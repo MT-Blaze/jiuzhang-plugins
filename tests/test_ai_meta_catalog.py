@@ -86,6 +86,23 @@ class MetaCatalogTest(unittest.TestCase):
         for field in ("property_count", "cross_section", "new_definition"):
             self.assertIn(field, prompt)
 
+    def test_chapter_fallback_only_when_no_secondary_candidate(self) -> None:
+        rows = [
+            {"id": "math.M01", "code": "math.M01", "name": "集合与常用逻辑用语"},
+            {"id": "math.M01.S01", "code": "math.M01.S01", "name": "集合"},
+        ]
+        self.assertEqual([row["code"] for row in catalog.prefer_secondary(rows)],
+                         ["math.M01.S01"])
+        self.assertEqual([row["code"] for row in catalog.select_knowledge("集合", rows, 10)],
+                         ["math.M01.S01"], "有二级标签时不选一级")
+        only_chapter = [rows[0]]
+        self.assertEqual([row["code"] for row in catalog.select_knowledge("集合", only_chapter, 10)],
+                         ["math.M01"], "只有一级标签时才回退一级")
+        normalized = fields.normalize_ai_fields(
+            {"knowledge_points": ["math.M01"]},
+            {"knowledge_points": only_chapter}, [])
+        self.assertEqual(normalized["knowledge_point_ids"], ["math.M01"])
+
     def test_select_knowledge_uses_solution_text(self) -> None:
         rows = [
             {"id": "math.M01", "code": "math.M01", "name": "集合与常用逻辑用语"},
@@ -124,6 +141,69 @@ class MetaCatalogTest(unittest.TestCase):
                          "function_derivative")
         self.assertEqual(doc["taxonomy"]["knowledge_point_ids"], ["kp_1"])
         self.assertEqual(doc["taxonomy"]["knowledge_names"], {"kp_1": "函数单调性"})
+
+    def test_solution_answer_is_extracted_in_same_metadata_call(self) -> None:
+        doc = {
+            "stem": "已知函数 f(x)=x^2，求 f(1) 的值。",
+            "type": "solution", "difficulty": "L1",
+            "solution": "由题意得 f(1)=1^2=1，所以答案为 1。",
+            "answer": {"kind": "text", "content": "", "final": ""},
+            "extensions": {"org.jiuzhang.editor": {"module_code": "function_derivative"}},
+            "taxonomy": {"knowledge_point_ids": ["math.M03.S01"]},
+        }
+        self.assertTrue(ai_classify._needs_fill(doc), "解答题答案空白也要进补全队列")
+        prompt = ai_classify._system_prompt(FAKE_CATALOG)
+        self.assertIn('"answer"', prompt)
+        changed = ai_classify._apply_fields(
+            doc, {"answer": "答案：$1$"},
+            {"modules": FAKE_CATALOG["modules"],
+             "knowledge_points": FAKE_CATALOG["knowledge_points"]}, [])
+        self.assertTrue(changed)
+        self.assertEqual(doc["answer"]["content"], "$1$")
+        self.assertEqual(doc["answer"]["final"], "$1$")
+        self.assertEqual(
+            doc["extensions"]["org.jiuzhang.editor"]["answer_from"], "ai_solved")
+        self.assertFalse(ai_classify._needs_fill(doc), "答案补上后不再重复触发")
+
+    def test_empty_knowledge_points_retries_with_module_scoped_candidates(self) -> None:
+        """短题干 top30 候选全落空时，按已选模块下的知识点再问一次补上知识点。"""
+        import asyncio
+        from types import SimpleNamespace
+        from unittest import mock
+
+        points = [
+            {"id": "kp_fn_%d" % i, "code": "kp_fn_%d" % i,
+             "name": "函数单调性应用%d" % i, "module_codes": ["function_derivative"]}
+            for i in range(40)
+        ]
+        points.append({"id": "kp_set", "code": "kp_set", "name": "集合的含义与表示",
+                       "module_codes": ["set_logic"]})
+        catalog_data = {
+            "modules": FAKE_CATALOG["modules"],
+            "knowledge_points": points,
+            "difficulties": FAKE_CATALOG["difficulties"],
+        }
+        calls: list[str] = []
+
+        class FakeClient:
+            async def chat_completion(self, **kwargs):
+                calls.append(kwargs["user_message"])
+                if len(calls) == 1:
+                    return {"content": '{"difficulty":"L3","module_code":"set_logic","knowledge_points":[]}'}
+                return {"content": '{"difficulty":"L3","module_code":"set_logic","knowledge_points":["集合的含义与表示"]}'}
+
+        doc = {"stem": "已知集合 A 与集合 B，求 A∩B", "type": "single_choice",
+               "difficulty": "L3", "options": []}
+        saved: list[dict] = []
+        with mock.patch.object(ai_classify, "_save_doc", lambda pid, d: saved.append(d)):
+            ok = asyncio.run(ai_classify._classify_one(
+                asyncio.Semaphore(1), FakeClient(), SimpleNamespace(task="meta"),
+                "sys", catalog_data, "p_test", doc))
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 2, "第一轮知识点为空时应按模块范围补问一次")
+        self.assertIn("kp_set", calls[1])
+        self.assertEqual(doc["taxonomy"]["knowledge_point_ids"], ["kp_set"])
+        self.assertEqual(doc["extensions"]["org.jiuzhang.editor"]["module_code"], "set_logic")
 
 
 if __name__ == "__main__":

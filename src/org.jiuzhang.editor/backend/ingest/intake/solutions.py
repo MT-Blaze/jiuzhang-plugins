@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 
 from . import question_head
+from . import tables as intake_tables
 from .ownership import merged_problem
 
 __all__ = ["AnswerEntry", "find_tail", "parse", "split_tail"]
@@ -65,6 +66,10 @@ _MARK_RE = re.compile(r"【(答案|分析|解析|解答|点评|详解)】")
 # 整卷解析段的独立标题：B-005 答案册先印速查表，再「【解析】」从 1 重排逐题详解。
 # 只有紧跟其后的「1.」才认作重排起点，题块内部的【解析】标记不受影响。
 _ANALYSIS_HEAD_RE = re.compile(r"^【(?:解析|详解)】$")
+# 只有简要答案的答案页标题（如「## 10月月考答案」）：没有【解析】【详解】这类
+# 讲解标记时，解答题后面的无标记块是答案原文，不是解析过程；不能当成解析吞掉。
+_BRIEF_TITLE_RE = re.compile(r"^\s*#{1,6}\s+[^\n]{0,40}答案\s*$")
+_IMAGE_LINE_RE = re.compile(r"^[ \t]*!\[[^\]]*\]\([^)]*\)[ \t]*$", re.M)
 _TRAIL_PUNCT = " 　\t．。.,，；;：:"
 
 
@@ -81,6 +86,7 @@ class AnswerEntry:
     solution: str = ""
     kind: str = ""
     from_section: bool = False
+    answer_only: bool = False
 
 
 def _clean_title(line: str) -> str:
@@ -208,6 +214,117 @@ def _table_pair(lines: list[str], index: int,
     return cursor + 1
 
 
+_HTML_TABLE_RE = re.compile(r"<table\b[^>]*>([\s\S]*?)</table\s*>", re.I)
+_CHOICE_CELL_RE = re.compile(r"^[A-H]{1,8}$")
+
+
+def _table_answer_pairs(rows: list[list[str]]) -> list[tuple[int, str]]:
+    """HTML 答案表 → [(题号, 答案)]；支持横向「题号行+答案行」与纵向「题号|答案」。
+
+    MinerU 常把答案速查表吐成 ``<table><tr><td>1</td>…</tr><tr><td>B</td>…</tr></table>``，
+    与纯文本速查表内容相同、只是版式不同；这里只拆结构，不猜题号。
+    """
+    cleaned = [[str(cell or "").strip() for cell in row]
+               for row in (rows or []) if row]
+    if not cleaned:
+        return []
+    # 纵向：每行至少两格，首格题号、次格答案（可带「题号/答案」表头行）。
+    if len(cleaned) >= 2 and all(len(row) >= 2 for row in cleaned):
+        vertical: list[tuple[int, str]] = []
+        for row in cleaned:
+            head = row[0].translate(_FW).strip(" .．、:：")
+            if head in ("题号", "答案", "选项", "题"):
+                continue
+            token = head.lstrip("#")
+            if not token.isdigit():
+                vertical = []
+                break
+            value = row[1].strip()
+            if value:
+                vertical.append((int(token), value))
+        if vertical:
+            return vertical
+    # 横向：题号行后面紧邻的一行是同一列的答案。
+    pairs: list[tuple[int, str]] = []
+    index = 0
+    while index + 1 < len(cleaned):
+        head_row = cleaned[index]
+        numbers: list[int] = []
+        for cell in head_row:
+            token = cell.translate(_FW).strip(" .．、:：").lstrip("#")
+            if token.isdigit():
+                numbers.append(int(token))
+            elif token in ("题号", "答案", "选项", "题"):
+                continue
+            else:
+                numbers = []
+                break
+        if not numbers:
+            index += 1
+            continue
+        value_row = list(cleaned[index + 1])
+        if value_row:
+            first = value_row[0].translate(_FW).strip(" .．、:：")
+            if first in ("答案", "选项", "题号", "题"):
+                value_row = value_row[1:]
+        for offset, number in enumerate(numbers):
+            value = value_row[offset].strip() if offset < len(value_row) else ""
+            if number >= 1 and value:
+                pairs.append((number, value))
+        index += 2
+    return pairs
+
+
+def _absorb_answer_table(entries: dict[int, AnswerEntry],
+                         rows: list[list[str]], kind: str,
+                         from_section: bool) -> None:
+    """把一张 HTML 答案表并入速查表条目；按当前分节题型写，无分节时按值形态判。"""
+    pairs = _table_answer_pairs(rows)
+    if not pairs:
+        return
+    normalized = [value.translate(_FW).strip(_TRAIL_PUNCT).upper()
+                  for _number, value in pairs]
+    looks_choice = all(_CHOICE_CELL_RE.match(value) for value in normalized)
+    resolved = kind or ("choice" if looks_choice else "fill")
+    for number, value in pairs:
+        if number in entries:
+            continue
+        text = value.translate(_FW).strip(_TRAIL_PUNCT)
+        if resolved == "choice":
+            _add_choice(entries, number, text, kind or "choice", from_section)
+        elif text:
+            entries[number] = AnswerEntry(number, text, "", kind or "fill",
+                                          from_section)
+
+
+_INLINE_ANSWER_HEAD_RE = re.compile(
+    r"(?<!\d)(\d{1,2})\s*[.．、:：]?\s*(?=【(?:答案|解析|分析|解答|点评|详解)】)")
+
+
+def _expand_inline_answer_blocks(lines: list[str]) -> list[str]:
+    """把一行里并排的多个「13. 【答案】… 14. 【答案】…」拆成各自一行。
+
+    B-017 填空题答案区把 13～16 挤在同一段：``13. 【答案】3 14. 【答案】…``，
+    ``_parse_blocks`` 会把它们当成第 13 题的一个块、答案整体并进 13 题。按题号+
+    标记位置拆行只拆结构，不改任何答案正文，拆完逐题块与速查表按原口径处理。
+    """
+    out: list[str] = []
+    for line in lines:
+        starts = list(_INLINE_ANSWER_HEAD_RE.finditer(line))
+        if len(starts) < 2:
+            out.append(line)
+            continue
+        prefix = line[:starts[0].start()].strip()
+        if prefix:
+            out.append(prefix)
+        for position, match in enumerate(starts):
+            end = starts[position + 1].start() if position + 1 < len(starts) else len(line)
+            piece = line[match.start():end].strip()
+            if piece:
+                out.append(piece)
+    return out
+
+
 def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
     current_kind = ""
@@ -218,18 +335,36 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
         if not raw:
             index += 1
             continue
-        if _STOP_RE.search(raw) or len(raw) > _QUICK_LINE_MAX:
+        if _STOP_RE.search(raw):
             break
-        if _BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw):
-            break  # 已经进逐题块正文，速查表收尾
+        # 分节标题常比 60 字长：先认标题再谈长度截断（否则「一、选择题：本题共…」
+        # 会把速查表直接截没）。
         section = _SECTION_RE.match(_clean_title(raw))
         if section:
-            if section.group(1) == "解答题":
+            if section.group(1) in ("解答题", "证明题"):
                 break
             current_kind = _KINDS.get(section.group(1), current_kind)
             current_sectioned = True
             index += 1
             continue
+        if "<table" in raw.lower():
+            # MinerU 的 HTML 答案表（可能跨多行）：拆成行×格后走同一套答案落表。
+            chunks = [raw]
+            cursor = index + 1
+            while "</table" not in chunks[-1].lower() and cursor < len(lines):
+                chunks.append(lines[cursor])
+                cursor += 1
+            table_text = "\n".join(chunks)
+            for table_match in _HTML_TABLE_RE.finditer(table_text):
+                _absorb_answer_table(
+                    entries, intake_tables._rows_of(table_match.group(1)),
+                    current_kind, current_sectioned)
+            index = cursor
+            continue
+        if len(raw) > _QUICK_LINE_MAX:
+            break
+        if _BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw):
+            break  # 已经进逐题块正文，速查表收尾
         if _clean_title(raw).startswith("题号"):
             index = _table_pair(lines, index, entries, current_kind,
                                 current_sectioned)
@@ -239,13 +374,18 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
     return entries
 
 
-def _sections_of(body: str, kind: str = "") -> tuple[str, str]:
+def _sections_of(body: str, kind: str = "", brief: bool = False) -> tuple[str, str]:
     """逐题块正文 → (答案, 解析)；解析保留【分析】【解答】【点评】原文。
 
     完全没有【】标记的块只有解答段可以整段当解析；选择题/填空题的无标记块返回
-    空，否则速查表「1. B 2. B」会被当成逐题块塞进假解析。
+    空，否则速查表「1. B 2. B」会被当成逐题块塞进假解析。``brief`` 为真
+    （简明答案页）时无标记块是答案原文，落 answer 而不是 solution。
     """
     if not _has_marker(body):
+        if brief:
+            text = _BLOCK_PREFIX.sub("", body, count=1)
+            text = _IMAGE_LINE_RE.sub("", text)
+            return re.sub(r"\n{3,}", "\n\n", text).strip(), ""
         if kind != "solution":
             return "", ""
         return "", _BLOCK_PREFIX.sub("", body, count=1).strip()
@@ -370,10 +510,29 @@ def _block_bodies(lines: list[str],
 
 
 def _parse_blocks(lines: list[str], conflicts: list[str] | None,
-                  max_no: int = _MAX_BLOCK_NO) -> dict[int, AnswerEntry]:
+                  max_no: int = _MAX_BLOCK_NO, *,
+                  brief: bool = False,
+                  quick: dict[int, AnswerEntry] | None = None,
+                  kinds: dict[int, str] | None = None) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
     for no, (body, kind, sectioned) in _block_bodies(lines, max_no).items():
-        answer, solution = _sections_of(body, kind)
+        marked = _has_marker(body)
+        quick_hit = (quick or {}).get(no)
+        if brief and not marked and quick_hit and quick_hit.answer:
+            continue  # 速查表已经给出这一题的字母/填空答案，别让整行正文盖掉它
+        if brief and not marked:
+            resolved = str((kinds or {}).get(no) or "").strip()
+            if resolved in ("solution", "proof") or (not resolved and not kind) or kind == "solution":
+                answer = _sections_of(body, kind, brief=True)[0]
+                problem = merged_problem(body, no) or merged_problem(answer, no)
+                if problem:
+                    if conflicts is not None:
+                        conflicts.append("第 %d 题：%s，已拒收" % (no, problem))
+                    continue
+                entries[no] = AnswerEntry(no, answer, "", "solution", sectioned,
+                                          answer_only=True)
+                continue
+        answer, solution = _sections_of(body, kind, brief=brief)
         problem = (merged_problem(body, no)
                    or merged_problem(answer, no)
                    or merged_problem(solution, no))
@@ -387,17 +546,22 @@ def _parse_blocks(lines: list[str], conflicts: list[str] | None,
 
 def parse(data, detailed: bool = True,
           conflicts: list[str] | None = None,
-          max_no: int = _MAX_BLOCK_NO) -> dict[int, AnswerEntry]:
+          max_no: int = _MAX_BLOCK_NO,
+          kinds: dict[int, str] | None = None) -> dict[int, AnswerEntry]:
     """答案区 → {题号: AnswerEntry}；``detailed=False`` 只读速查表（扫描件专用）。
 
     ``max_no`` 是本次试卷的合法最大题号（调用方知道题面题号时传入）；
     逐题块的新块号必须落在该范围内，避免把解析正文里的大号步骤当新题。
     """
-    lines = _lines(data)
+    lines = _expand_inline_answer_blocks(_lines(data))
     entries = _quick_table(lines, conflicts)
     if not detailed:
         return entries
-    for no, block in _parse_blocks(lines, conflicts, max_no).items():
+    brief = any(_BRIEF_TITLE_RE.match(line.strip())
+                and not re.search(r"解析|详解", line)
+                for line in lines if line.strip())
+    for no, block in _parse_blocks(lines, conflicts, max_no,
+                                   brief=brief, quick=entries, kinds=kinds).items():
         quick = entries.get(no)
         if quick is None:
             entries[no] = block

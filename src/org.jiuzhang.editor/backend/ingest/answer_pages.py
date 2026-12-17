@@ -433,6 +433,7 @@ def _entry_records(entries: dict[int, Any]) -> dict[int, dict[str, Any]]:
             "no": number,
             "answer": str(getattr(entry, "answer", "") or "").strip(),
             "solution": str(getattr(entry, "solution", "") or "").strip(),
+            "answer_only": bool(getattr(entry, "answer_only", False)),
         }
     return records
 
@@ -483,7 +484,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
     conflicts: list[str] = []
     max_no = max(expected) if expected else 99
     entries = solutions.parse(tail, detailed=True, conflicts=conflicts,
-                              max_no=max_no)
+                              max_no=max_no, kinds=_kind_of(items))
     records = _entry_records(entries)
     gaps = _gaps_of(expected, records)
     stats: dict[str, Any] = {"calls": 0, "prompt_tokens": 0,

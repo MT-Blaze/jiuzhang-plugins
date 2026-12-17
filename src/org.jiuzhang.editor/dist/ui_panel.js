@@ -52,11 +52,20 @@
     var panelProgressEl = deps.dom.panelProgressEl;
     var panelQuestionNoEl = deps.dom.panelQuestionNoEl;
     var panelStatusEl = deps.dom.panelStatusEl;
+    var panelBatchIdEl = deps.dom.panelBatchIdEl;
 
     var panelTypeEl = deps.dom.panelTypeEl;
     var panelTypeNoteEl = deps.dom.panelTypeNoteEl;
 
   // ---------- 辅助栏实例（sidebar.right）：元数据 + 审核动作 + 格式切换 ----------
+  /** 批次公共元数据标题只加批次编号本身（如 B-010），不带任何中文名。 */
+  function renderBatchId(id) {
+    if (!panelBatchIdEl) return;
+    var value = String(id == null ? "" : id).trim();
+    panelBatchIdEl.textContent = value;
+    panelBatchIdEl.hidden = !value;
+  }
+
   function fillSelect(node, values, labels, placeholder) {
     if (!node) return;
     node.textContent = "";
@@ -260,6 +269,7 @@
       ? current.meta
       : {};
     panel.batchId = current ? String(current.batch_id || "") : "";
+    renderBatchId(panel.batchId);
     // 面板上摆的就是 current 这张卡的 meta：认领它，否则这一批的自动同步会被当成
     // 「上一批的」静默丢掉（2026-12-07 回归：点开已选中的那一批，改什么都存不上）。
     if (typeof claimBatchMeta === "function") claimBatchMeta(panel.batchId);
@@ -348,6 +358,7 @@
     if (panelOrdinalEl) panelOrdinalEl.value = merged.ordinal || "1";
     if (panelHeadNoEl) panelHeadNoEl.textContent = "第 " + (Number(sel.index || 0) + 1) + " 题";
     // 换批次要把公共元数据面板切过去；题级的原卷名/年份/类型跟着批次走，不再单列字段。
+    renderBatchId(sel.batch_id);
     syncBatchContext(sel.batch_id);
     setFormatButtons(sel.format || panel.format);
     setSwapButton(Boolean(sel.swap));

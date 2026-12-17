@@ -37,7 +37,7 @@
     var knowledgeState = 0; // 0 未加载 / 1 加载中 / 2 已结束
     var knowledgeWaiters = [];
 
-    var LEVEL_LABELS = { section: "二级标签", point: "知识点" };
+    var LEVEL_LABELS = { chapter: "一级标签", section: "二级标签", point: "知识点" };
 
     /** 知识点 code 的层级：math.M01 一级章 / math.M01.S01 二级节 / math.M01.S01.K01 末级知识点。 */
     function levelOf(id) {
@@ -143,7 +143,17 @@
       var sections = [];
       var sectionMap = {};
       var points = [];
+      var chapters = [];
+      var chapterMap = {};
       var missingName = false;
+
+      function addChapter(code, explicit) {
+        if (!code || chapterMap[code]) return;
+        var name = text(names[code] || knowledgeNames[code] || code);
+        var entry = { id: code, level: "chapter", name: name, removable: !!explicit };
+        chapterMap[code] = entry;
+        chapters.push(entry);
+      }
 
       function addSection(code, explicit) {
         if (!code) return;
@@ -159,7 +169,10 @@
 
       ids.forEach(function (id) {
         var level = levelOf(id);
-        if (level === "chapter") return;
+        if (level === "chapter") {
+          addChapter(id, true);
+          return;
+        }
         if (level === "section") {
           addSection(id, true);
           return;
@@ -179,12 +192,12 @@
           if (entry.removable) entry.name = entry.id;
         }
       });
-      return {
-        items: sections.concat(points).filter(function (entry) {
-          return !(entry.level === "section" && !entry.name);
-        }),
-        missingName: missingName
-      };
+      var items = sections.concat(points).filter(function (entry) {
+        return !(entry.level === "section" && !entry.name);
+      });
+      // 没有二级标签/末级知识点时，才回退显示一级标签（如数学.M01「集合与常用逻辑用语」）。
+      if (!items.length && chapters.length) items = chapters;
+      return { items: items, missingName: missingName };
     }
 
     function drawEntries(chips, cell, index, item, ids, names) {
@@ -283,7 +296,14 @@
                 var rows = (result && Array.isArray(result.items)) ? result.items : [];
                 // 候选里带回了 module_codes：先记下来，选中的那一刻就能算出模块。
                 onCandidates(rows);
-                done(rows.map(function (row) {
+                // 有二级标签候选时不把一级大模块（math.M01）摆给老师选；
+                // 整批都是一级标签时才回退保留，作为「没有二级才填一级」的兜底。
+                var secondary = rows.filter(function (row) {
+                  var code = text(row && (row.code || row.id));
+                  return !/\.M\d+$/i.test(code);
+                });
+                var preferred = secondary.length ? secondary : rows;
+                done(preferred.map(function (row) {
                   // v24：拼音两列原样透传，候选框的 initialsScore 才认得「hs」这种首字母。
                   return {
                     id: text(row && row.id), name: text(row && row.name),

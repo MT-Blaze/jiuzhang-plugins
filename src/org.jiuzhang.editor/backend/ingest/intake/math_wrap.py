@@ -42,8 +42,11 @@ _PROTECTED = re.compile(
 _SKIP_SEG = re.compile(r"\\|https?://|\]\(|!\[|@@JZOIMG")
 # 中文：基本汉字块足够覆盖题干里的中文。
 _CJK = re.compile(r"[\u4e00-\u9fff]")
-# 1～2 个大写拉丁字母连续串，两侧不贴字母/数字/下划线/反斜杠。
-_UPPER_WORD = re.compile(r"(?<![A-Za-z0-9_\\])([A-Z]{1,2})(?![A-Za-z0-9_])")
+# 中文段里的裸变量：1～2 个大写字母（A/AB），或孤立的小写单字母（求 m 的取值范围、
+# 求a的值）。两侧不贴字母/数字/下划线/反斜杠/撇号/连字符，英文单词里的字母不算。
+_VAR_WORD = re.compile(
+    r"(?<![A-Za-z0-9_\\'’-])((?:[A-Z]{1,2})|(?:[a-z]))(?![A-Za-z0-9_'’-])"
+)
 # 集合关系式：两个及以上简单操作数用 ∈/⊆/∩/∪ 这类符号连起来（``x∈A``、``A∩B``）。
 # 只认 ASCII/希腊字母、数字、∞ 与常见上下标，中文与反斜杠一律不碰。
 _SET_OPERAND = r"[A-Za-z0-9\u0370-\u03ff∞][A-Za-z0-9\u0370-\u03ff∞_^{}'′*]*"
@@ -105,9 +108,9 @@ def _has_plain_math_signal(core: str) -> bool:
     return bool(_MATH_SCRIPT.search(core))
 
 
-def _uppercase_vars(text: str, offset: int, length: int,
-                    left_block: bool, right_block: bool) -> str:
-    """包 1～2 个大写变量；紧贴相邻数学段且会拼出 ``$$`` 的两端不包。"""
+def _wrap_vars(text: str, offset: int, length: int,
+               left_block: bool, right_block: bool) -> str:
+    """包裸变量（大写 1～2 字母与小写单字母）；紧贴相邻数学段且会拼出 ``$$`` 的两端不包。"""
 
     def replace(match: re.Match[str]) -> str:
         start, end = offset + match.start(), offset + match.end()
@@ -115,7 +118,7 @@ def _uppercase_vars(text: str, offset: int, length: int,
             return match.group(1)
         return "$" + match.group(1) + "$"
 
-    return _UPPER_WORD.sub(replace, text)
+    return _VAR_WORD.sub(replace, text)
 
 
 # 公式边界上的 ASCII 句读折成全角：math 内保持半角，公式外中文正文用全角。
@@ -179,7 +182,7 @@ def _wrap_cjk(segment: str, left_block: bool, right_block: bool) -> str:
     pieces: list[str] = []
     cursor = 0
     for start, end, value in _math_spans(segment):
-        pieces.append(_uppercase_vars(
+        pieces.append(_wrap_vars(
             segment[cursor:start], cursor, len(segment), left_block, right_block
         ))
         if (start == 0 and left_block) or (end == len(segment) and right_block):
@@ -187,7 +190,7 @@ def _wrap_cjk(segment: str, left_block: bool, right_block: bool) -> str:
         else:
             pieces.append("$" + value + "$")
         cursor = end
-    pieces.append(_uppercase_vars(
+    pieces.append(_wrap_vars(
         segment[cursor:], cursor, len(segment), left_block, right_block
     ))
     return "".join(pieces)
@@ -202,6 +205,13 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     """
     if not segment or _SKIP_SEG.search(segment):
         return segment
+    # 换行是硬边界：行内公式绝不能跨行包成 ``$…\n…$``（会配错后面所有定界符）。
+    if "\n" in segment or "\r" in segment:
+        return "".join(
+            piece if piece in ("\n", "\r\n")
+            else _wrap_plain(piece, left_math, right_math)
+            for piece in re.split(r"(\r?\n)", segment)
+        )
     lead = segment[: len(segment) - len(segment.lstrip())]
     trail = segment[len(segment.rstrip()):]
     left_block = left_math and not lead
@@ -281,10 +291,8 @@ def _wrap_field_part(part: str) -> str:
     return lead + label + wrapped + trail
 
 
-def _wrap_field_text(text: str) -> str:
-    """解析/答案字段：受保护片段原样，其余按中文边界逐块补 ``$...$``。"""
-    if not text:
-        return text
+def _wrap_field_line(text: str) -> str:
+    """一行解析/答案文本：受保护片段原样，其余按中文边界逐块补 ``$...$``。"""
     segments: list[str] = []
     cursor = 0
     for match in _PROTECTED.finditer(text):
@@ -310,7 +318,86 @@ def _wrap_field_text(text: str) -> str:
     return "".join(pieces)
 
 
+def _wrap_field_text(text: str) -> str:
+    """解析/答案字段：逐行处理，行内公式绝不跨行（``$`` 定界符不跨换行）。"""
+    if not text:
+        return text
+    return "".join(
+        piece if piece in ("\n", "\r\n") else _wrap_field_line(piece)
+        for piece in re.split(r"(\r?\n)", text)
+    )
+
+
 _TABLE_BLOCK_RE = re.compile(_TABLE_BLOCK, re.I)
+# tabular 单元格里的裸变量（x / y / f(x) 等）也要落成 $...$，与题干里的变量同口径；
+# 只处理单元格正文，表结构（列定义、\hline、&、\\）原样保留。纯数字（1/7）与中文
+# 表头（题号/答案）不包；已有 $...$ 走同一套归一，幂等。扫描时跳过公式内部，避免
+# 把 $a & b$ 或 $\begin{cases}...\\...\end{cases}$ 里的 & / \\ 当表格分隔。
+_TABULAR_CELL_RE = re.compile(
+    r"(\\begin\{tabular\}(?:\{[^}]*\})?)([\s\S]*?)(\\end\{tabular\})",
+    re.I)
+_CELL_EDGE_RE = re.compile(r"^(\s*)([\s\S]*?)(\s*)$")
+
+
+def _wrap_tabular_body(body: str) -> str:
+    out: list[str] = []
+    segment: list[str] = []
+
+    def flush() -> None:
+        raw = "".join(segment)
+        segment.clear()
+        if not raw:
+            return
+        edge = _CELL_EDGE_RE.match(raw)
+        lead, core, trail = edge.group(1), edge.group(2), edge.group(3)
+        out.append(lead + (wrap_text(core) if core else "") + trail)
+
+    in_math = False
+    index = 0
+    size = len(body)
+    while index < size:
+        char = body[index]
+        if char == "\\" and index + 1 < size:
+            if not in_math and body.startswith("\\\\", index):
+                flush()
+                out.append("\\\\")
+                index += 2
+                continue
+            if (not in_math and body.startswith("\\hline", index)
+                    and not (body[index + 6:index + 7].isalpha())):
+                flush()
+                out.append("\\hline")
+                index += 6
+                continue
+            segment.append(char)
+            segment.append(body[index + 1])
+            index += 2
+            continue
+        if char == "$":
+            in_math = not in_math
+            segment.append(char)
+            index += 1
+            continue
+        if char == "&" and not in_math:
+            flush()
+            out.append("&")
+            index += 1
+            continue
+        segment.append(char)
+        index += 1
+    flush()
+    return "".join(out)
+
+
+def _wrap_tabular_cells(text: str) -> str:
+    """把 tabular 单元格里的裸变量包成公式；表格结构不动。"""
+    if not isinstance(text, str) or "\\begin{tabular}" not in text:
+        return text
+
+    def rewrite(match: re.Match[str]) -> str:
+        return match.group(1) + _wrap_tabular_body(match.group(2)) + match.group(3)
+
+    return _TABULAR_CELL_RE.sub(rewrite, text)
 
 
 def _stash_tables(text: str) -> tuple[str, list[str]]:
@@ -335,24 +422,152 @@ def _restore_tables(text: str, tables: list[str]) -> str:
     return re.sub(r"\u0000(\d+)\u0000", replace, text)
 
 
+def _wrap_spans(text: str) -> list[tuple[int, int, bool]]:
+    """解析/答案字段的数学段扫描：``$$…$$`` 块允许跨行，行内 ``$…$`` 只与本行闭合。
+
+    共享的 ``math_spans`` 会把单个 ``$`` 一直配对到后文下一个 ``$``；解析里只要
+    有一个落单的 ``$``（例如 ``结合上问可知$:``），后面每一行内公式的定界符奇偶
+    全部错位，``_wrap_field_text`` 再把公式本体包一层 ``$``，就成了 ``$$…$$``，
+    渲染栏会把整句拆成一条条块公式（B-010 Q19）。这里落单 ``$`` 当普通字符跳过。
+    """
+    spans: list[tuple[int, int, bool]] = []
+    index = 0
+    size = len(text)
+    while index < size:
+        if text[index] == "\\" and index + 1 < size:
+            index += 2
+            continue
+        if text.startswith("$$", index):
+            end = text.find("$$", index + 2)
+            if end < 0:
+                spans.append((index, size, True))
+                break
+            spans.append((index, end + 2, False))
+            index = end + 2
+            continue
+        if text[index] == "$":
+            end = index + 1
+            closed = False
+            while end < size and text[end] != "\n":
+                if text[end] == "\\" and end + 1 < size and text[end + 1] != "\n":
+                    end += 2
+                    continue
+                if text[end] == "$":
+                    closed = True
+                    break
+                end += 1
+            if closed:
+                spans.append((index, end + 1, False))
+                index = end + 1
+            else:
+                index += 1
+            continue
+        index += 1
+    return spans
+
+
+_DISPLAY_MATH_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
+
+
+def flatten_display_math(text: str) -> str:
+    """把 ``$$...$$`` 块公式收敛成行内 ``$...$``，不再让双美元定界符独行。
+
+    - 块内换行折成空格（行内公式定界符不跨行）；
+    - 紧邻的两个块公式之间只剩空白时，用单个空格接起来，不再各自独占一行；
+    - 其余前后文（换行、段落、中文）原样保留；幂等，没有 ``$$`` 时原样返回。
+    """
+    if not isinstance(text, str) or "$$" not in text:
+        return text
+    pieces: list[str] = []
+    cursor = 0
+    previous_display_end = -1
+    for match in _DISPLAY_MATH_RE.finditer(text):
+        gap = text[cursor:match.start()]
+        if previous_display_end >= 0 and re.fullmatch(r"\s*", gap):
+            gap = " "
+        inner = re.sub(r"\s*\n\s*", " ", match.group(1)).strip()
+        pieces.append(gap)
+        if inner:
+            pieces.append("$" + inner + "$")
+            previous_display_end = match.end()
+        cursor = match.end()
+    pieces.append(text[cursor:])
+    out = "".join(pieces)
+    if "$$" in out:
+        # 残留的畸形双美元：相邻行内公式 `$a$$b$` 拆成 `$a$ $b$`；缺单边定界的 `$$x$` 收敛成 `$x$`。
+        out = re.sub(r"(\$[^$\n]+\$)\$(?=[^$\n]*\$)", r"\1 $", out)
+    if "$$" in out:
+        out = re.sub(r"\$\$(?=[^$\n]+\$)", "$", out)
+    if "$$" in out:
+        out = out.replace("$$", "$ $")
+    return out
+
+
+_BARE_LATIN_RE = re.compile(
+    r"(?<![A-Za-z0-9_\\$])((?:[A-Z]{1,8})|(?:[a-z]{1,4}))(?![A-Za-z0-9_$])")
+_SOLUTION_PROTECT_RE = re.compile(
+    r"\$\$[\s\S]*?\$\$|\$[^$\n]*?\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|"
+    + _PROTECTED.pattern)
+
+
+def _wrap_plain_latin(segment: str) -> str:
+    """解析正文里残留的裸英文/选项字母包进 ``$...$``；关系式/函数式整段成式。"""
+    if not segment or "\\" in segment:
+        return segment
+    def wrap_gap(gap: str) -> str:
+        return _BARE_LATIN_RE.sub(lambda match: "$" + match.group(1) + "$", gap)
+    pieces: list[str] = []
+    cursor = 0
+    for start, end, value in _math_spans(segment):
+        pieces.append(wrap_gap(segment[cursor:start]))
+        pieces.append("$" + value + "$")
+        cursor = end
+    pieces.append(wrap_gap(segment[cursor:]))
+    return "".join(pieces)
+
+
+def wrap_solution_letters(text: str) -> str:
+    """把解析正文中仍在公式外的英文字母（A/B/C/D、变量、选项字母）包进公式。
+
+    已有 ``$...$``、公式块、图片、表格、URL、作答位原样跳过；不跨行。
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    pieces: list[str] = []
+    cursor = 0
+    for match in _SOLUTION_PROTECT_RE.finditer(text):
+        if match.start() > cursor:
+            pieces.append(_wrap_plain_latin(text[cursor:match.start()]))
+        pieces.append(match.group(0))
+        cursor = match.end()
+    if cursor < len(text):
+        pieces.append(_wrap_plain_latin(text[cursor:]))
+    return "".join(pieces)
+
+
 def wrap_math_text(text: str) -> str:
     """解析 / 答案字段的包裹入口：已有公式段归一，段外裸 LaTeX 补定界符。"""
     if not isinstance(text, str) or not text:
         return text
+    text = flatten_display_math(text)
+    text = _wrap_tabular_cells(text)
     text, tables = _stash_tables(text)
-    spans = latex_style_dict.math_spans(text)
+    spans = _wrap_spans(text)
     if not spans:
-        return _restore_tables(_wrap_field_text(text), tables)
-    pieces: list[str] = []
-    cursor = 0
-    for start, end, _unclosed in spans:
-        if cursor < start:
-            pieces.append(_wrap_field_text(text[cursor:start]))
-        pieces.append(_normalize_span(text[start:end]))
-        cursor = end
-    if cursor < len(text):
-        pieces.append(_wrap_field_text(text[cursor:]))
-    return _restore_tables("".join(pieces), tables)
+        out = _restore_tables(_wrap_field_text(text), tables)
+    else:
+        pieces: list[str] = []
+        cursor = 0
+        for start, end, _unclosed in spans:
+            if cursor < start:
+                pieces.append(_wrap_field_text(text[cursor:start]))
+            pieces.append(_normalize_span(text[start:end]))
+            cursor = end
+        if cursor < len(text):
+            pieces.append(_wrap_field_text(text[cursor:]))
+        out = _restore_tables("".join(pieces), tables)
+    out = wrap_solution_letters(out)
+    return flatten_display_math(out)
 
 
 def _wrap_gap(gap: str, after_math: bool, before_math: bool) -> str:
@@ -442,6 +657,8 @@ def wrap_text(text: str) -> str:
     """按 ``math_spans`` 切段，只包装数学段外的 gap；已有公式段做标点归一口径。"""
     if not isinstance(text, str) or not text:
         return text
+    text = flatten_display_math(text)
+    text = _wrap_tabular_cells(text)
     text, tables = _stash_tables(text)
     spans = latex_style_dict.math_spans(text)
     if not spans:

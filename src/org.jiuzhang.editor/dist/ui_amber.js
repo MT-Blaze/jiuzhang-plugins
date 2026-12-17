@@ -186,7 +186,61 @@
     publish("editor.batch_review", body);
   }
 
-  /** 画布侧执行：扫灯→拦下或逐题保存，最后把结果回给辅助栏念。 */
+  var approvePollTimer = 0;
+
+  function stopApprovePoll() {
+    if (approvePollTimer) {
+      window.clearTimeout(approvePollTimer);
+      approvePollTimer = 0;
+    }
+  }
+
+  /** 后台整批保存的进度轮询：列表卡片静默更新，存完再把结果回给辅助栏念。 */
+  function pollApproveAll(batchId) {
+    stopApprovePoll();
+    var lastDone = -1;
+    var misses = 0;
+    function finish(job) {
+      stopApprovePoll();
+      panel.approveBusy = false;
+      if (refreshBatches) refreshBatches();
+      var errors = job && Array.isArray(job.errors) ? job.errors : [];
+      var first = errors.length ? errors[0] : null;
+      tellCanvas({
+        blocked: false, background: true,
+        stored: Number(job && job.stored) || 0,
+        failed: Number(job && job.failed) || 0,
+        message: first ? (first.message || "未知原因") : ""
+      });
+    }
+    function tick() {
+      hostCall("pending.approve_all_status", { batch_id: batchId }).then(function (job) {
+        misses = 0;
+        var done = Number(job && job.done) || 0;
+        if (done !== lastDone) {
+          lastDone = done;
+          if (refreshBatches) refreshBatches();
+        }
+        if (job && job.status === "running") {
+          approvePollTimer = window.setTimeout(tick, 1500);
+          return;
+        }
+        finish(job);
+      }, function () {
+        misses += 1;
+        if (misses >= 3) {
+          stopApprovePoll();
+          panel.approveBusy = false;
+          if (refreshBatches) refreshBatches();
+          return;
+        }
+        approvePollTimer = window.setTimeout(tick, 2000);
+      });
+    }
+    approvePollTimer = window.setTimeout(tick, 800);
+  }
+
+  /** 画布侧执行：扫灯→拦下；全清则一次交给后端后台保存，随即退回批次列表。 */
   function runApproveAll() {
     if (state.slot !== "stage.center") return;
     if (panel.approveBusy) return;
@@ -206,31 +260,39 @@
         return null;
       }
       panel.approveBusy = true;
-      var stored = 0;
-      var failed = 0;
-      var firstError = "";
-      // 全批灯都灭了才动手：先把画布上改过的题静默写回中转池，否则【全部保存】
+      var batchId = String(state.batchId || (targets[0] && targets[0].batchId) || "");
+      // 全批灯都灭了才动手：先把画布上改过的题一次批量静默写回中转池，否则【全部保存】
       // 存的是上一次存池的旧文，老师以为存的是刚改的那一版。
-      // 这一步排在扫灯之后：扫过就说明干净，`stashOne` 那道 validateForSave 不会再拒存。
       var stashFirst = deps.stashBeforeLeave ? deps.stashBeforeLeave() : Promise.resolve(null);
       return stashFirst.then(function () {
-        var chain = Promise.resolve();
-        targets.forEach(function (item) {
-          chain = chain.then(function () {
-            return hostCall("pending.approve", { pending_id: item.pendingId, engine: true }).then(function () {
-              stored += 1;
-              item.status = "stored";
-            }, function (error) {
-              failed += 1;
-              if (!firstError) firstError = (error && error.message) || "未知原因";
-            });
-          });
-        });
-        return chain.then(function () {
+        // 整批只发一条指令给后端后台线程顺序入库：不逐题驱动画布重绘/批次重拉，
+        // 也就不闪屏、不撞宿主 80 次/10 秒的中继限流。
+        return hostCall("pending.approve_all", { batch_id: batchId, engine: true }).then(function (job) {
+          var total = Number(job && job.total);
+          if (!isFinite(total)) total = targets.length;
+          tellCanvas({ blocked: false, started: true, total: total, batch_id: batchId });
+          targets.forEach(function (item) { item.status = "stored"; });
+          // 交给后台后立即退出审核界面，回批次列表；后台慢慢存。
+          if (typeof deps.backToList === "function") {
+            deps.backToList("已转后台保存 " + total + " 题，可先离开审核界面继续工作。");
+          }
+          if (job && job.status === "running") {
+            pollApproveAll(batchId);
+            return null;
+          }
           panel.approveBusy = false;
-          // 账在画布这一帧：保存完了由它重拉批次卡片，辅助栏只负责把结果念出来。
           if (refreshBatches) refreshBatches();
-          tellCanvas({ blocked: false, stored: stored, failed: failed, message: firstError });
+          tellCanvas({
+            blocked: false, background: true,
+            stored: Number(job && job.stored) || 0,
+            failed: Number(job && job.failed) || 0,
+            message: (job && Array.isArray(job.errors) && job.errors[0]
+              && job.errors[0].message) || ""
+          });
+          return null;
+        }, function (error) {
+          panel.approveBusy = false;
+          tellCanvas({ blocked: false, stored: 0, failed: 0, message: (error && error.message) || "未知原因" });
         });
       });
     }).catch(function (error) {
@@ -253,13 +315,22 @@
       panelSay("这一批没有待保存的题了（池内那条不参与整批保存）。", "info", "idle");
       return;
     }
+    if (body.started) {
+      panelSay("已交给后台保存 " + (Number(body.total) || 0)
+        + " 题，可先离开本页；保存完成后列表会自动更新。", "info", "running");
+      // 池子列表住在辅助栏这一帧的内存里，画布够不着，只能这边自己重取。
+      if (panelPoolRefresh) panelPoolRefresh();
+      return;
+    }
     var stored = Number(body.stored) || 0;
     var failed = Number(body.failed) || 0;
     if (failed) {
-      panelSay("整批保存停了：成功 " + stored + " 题，失败 " + failed
+      panelSay((body.background ? "后台保存完成，但有失败：" : "整批保存停了：")
+        + "成功 " + stored + " 题，失败 " + failed
         + " 题。最后一句报错：" + (body.message || "未知原因"), "error", "failed");
     } else {
-      panelSay("整批保存完成：共存入 " + stored + " 题。", "ok", "created");
+      panelSay((body.background ? "后台整批保存完成：共存入 " : "整批保存完成：共存入 ")
+        + stored + " 题。", "ok", "created");
     }
     // 池子列表住在辅助栏这一帧的内存里，画布够不着，只能这边自己重取。
     if (panelPoolRefresh) panelPoolRefresh();

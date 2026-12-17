@@ -102,6 +102,7 @@
     readForm: function () { return uiPanel.readForm.apply(uiPanel, arguments); },
     refreshBatches: function () { return uiBatches.refreshBatches.apply(uiBatches, arguments); },
     stashBeforeLeave: function () { return uiBatches.stashBeforeLeave.apply(uiBatches, arguments); },
+    backToList: function () { return uiBatches.backToList.apply(uiBatches, arguments); },
     coreState: coreState,
   });
 
@@ -185,6 +186,8 @@
     publish: publish,
     // 循环引用：scheduleRender 归更下面的 uiColumns，本块排得靠前，只能等它就位后再取。
     scheduleRender: function () { return uiColumns.scheduleRender.apply(uiColumns, arguments); },
+    // 循环引用：批次位置记忆归更下面的 uiBatches，点下去那一刻再取。
+    rememberBatchPosition: function () { return uiBatches.rememberBatchPosition.apply(uiBatches, arguments); },
     trunc: trunc,
     coreState: coreState,
   });
@@ -301,6 +304,8 @@
     questionFromParsed: questionFromParsed,
     // 循环引用：renderAll 归更下面的 uiColumns，本块排得靠前，只能等它就位后再取。
     renderAll: function () { return uiColumns.renderAll.apply(uiColumns, arguments); },
+    resetScroll: function () { return uiColumns.resetScroll.apply(uiColumns, arguments); },
+    jumpTo: function () { return uiColumns.jumpTo.apply(uiColumns, arguments); },
     // 循环引用：watchRoute 归更下面的 uiIntake，组合根执行时它还没建，只能懒取。
     watchRoute: function () { return uiIntake.watchRoute.apply(uiIntake, arguments); },
     // 独立的整批删除按钮模块（可整块下架）。
@@ -351,6 +356,7 @@
     toast: toast,
     renderBodyEl: dom.renderBodyEl,
     refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
+    refreshSourceCell: function () { return uiColumns.refreshSourceCell.apply(uiColumns, arguments); },
     markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
   }) : null;
 
@@ -668,7 +674,7 @@
     dockWarn: dockWarn, dom: dom, el: el, errorDetail: errorDetail,
     fieldRanges: fieldRanges, growTextarea: uiColumns.growTextarea, hostCall: hostCall,
     itemImage: itemImage, onBoxInput: uiColumns.onBoxInput,
-    onSourceInput: uiColumns.onSourceInput,
+    onSourceInput: uiColumns.onSourceInput, safeAssetUri: safeAssetUri,
   });
   var uiLayout = window.JzoEditorLayout.create({
     dom: dom,
@@ -833,6 +839,12 @@
   // ---------- 拆出去的模块：以上每块都只经 deps 拿依赖 ----------
 
   // ---------- 启动 ----------
+
+  // LaTeX 自动补全的使用顺序经宿主草稿代持（editor:v2:tex_usage），跨刷新保留。
+  // 放在协议层就位后再接：draft.load 的响应要经 coreProtocol 的消息监听回来。
+  if (window.JzoEditorTexComplete && typeof window.JzoEditorTexComplete.configureHost === "function") {
+    window.JzoEditorTexComplete.configureHost(hostCall);
+  }
 
   bind();
 

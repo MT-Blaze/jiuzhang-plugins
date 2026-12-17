@@ -89,6 +89,14 @@
     }
 
     if (message.kind === "notification") {
+      if (message.event === "stage.portal.off") {
+        // 宿主已退出顶层 portal：撤掉可能的根节点钉位，防止画布停在旧舞台矩形。
+        if (window.JzoEditorSplitBoardPortal
+            && typeof window.JzoEditorSplitBoardPortal.resetAll === "function") {
+          window.JzoEditorSplitBoardPortal.resetAll();
+        }
+        return;
+      }
       if (message.event === "system.open_editor") {
         if (state.slot !== "stage.center") return;
         var wanted = (message.payload && message.payload.question_id) || "";

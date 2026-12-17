@@ -803,3 +803,101 @@ def delete_pending(pending_id: str) -> dict[str, Any]:
     return {"pending_id": pending_id, "deleted": True, "batch": finished}
 
 
+
+
+# ---------------------------------------------------------------- 整批后台存入主库
+# 全部保存不在前端逐题发 N 次 pending.approve：那会触发 N 次画布重绘/批次重拉，
+# 既闪屏又撞宿主 80 次/10 秒的中继限流。这里改成一次调用把整批待审题交给后台
+# 线程顺序入库，前端可以立刻退回列表；进度由 approve_job_status 查询。
+_APPROVE_JOBS: dict[str, dict[str, Any]] = {}
+_APPROVE_JOB_LOCK = threading.Lock()
+
+
+def _approve_job_snapshot(batch_id: str) -> dict[str, Any]:
+    with _APPROVE_JOB_LOCK:
+        job = _APPROVE_JOBS.get(batch_id)
+        if not job:
+            return {"batch_id": batch_id, "status": "idle", "total": 0, "done": 0,
+                    "stored": 0, "failed": 0, "errors": [], "started_at": "",
+                    "finished_at": ""}
+        snapshot = dict(job)
+        snapshot["errors"] = [dict(item) for item in job.get("errors") or []]
+        return snapshot
+
+
+def approve_job_status(batch_id: Any) -> dict[str, Any]:
+    """查询某批后台整批入库的进度；没有跑过返回 status=idle。"""
+    text = str(batch_id or "").strip()
+    if not BATCH_ID_RE.match(text):
+        raise PendingError("批次编号不合法")
+    return _approve_job_snapshot(text)
+
+
+def _run_approve_job(batch_id: str, provider_id: str, pending_ids: list[str],
+                     job: dict[str, Any]) -> None:
+    for pending_id in pending_ids:
+        error_text = ""
+        try:
+            approve(pending_id, provider_id, engine=True)
+        except Exception as exc:  # noqa: BLE001 - 单题失败不拖垮整批，如实记账
+            error_text = str(exc) or type(exc).__name__
+        with _APPROVE_JOB_LOCK:
+            job["done"] = int(job.get("done") or 0) + 1
+            if error_text:
+                job["failed"] = int(job.get("failed") or 0) + 1
+                errors = job.setdefault("errors", [])
+                if len(errors) < 20:
+                    errors.append({"pending_id": pending_id,
+                                   "message": error_text[:300]})
+            else:
+                job["stored"] = int(job.get("stored") or 0) + 1
+    with _APPROVE_JOB_LOCK:
+        job["status"] = "done"
+        job["finished_at"] = questions.now_iso()
+
+
+def start_approve_all(batch_id: Any, provider_id: str) -> dict[str, Any]:
+    """把这一批当前待审题交给后台线程逐题存入主库，立刻回进度快照。
+
+    同一批次已有任务在跑时直接返回那份任务，绝不重复起第二个线程。
+    题目在开始时按 seq 固定清单；中途被老师删掉/改过的以逐题实际结果为准，
+    单题失败留在池子里等人工处理，不影响其余题。
+    """
+    text = str(batch_id or "").strip()
+    if not BATCH_ID_RE.match(text):
+        raise PendingNotFound("批次编号不合法")
+    with _APPROVE_JOB_LOCK:
+        current = _APPROVE_JOBS.get(text)
+        if current and current.get("status") == "running":
+            snapshot = dict(current)
+            snapshot["errors"] = [dict(item) for item in current.get("errors") or []]
+            return snapshot
+    con = connect()
+    try:
+        if batch_row(con, text) is None:
+            raise PendingNotFound("中转站里没有这个批次")
+        rows = con.execute(
+            "SELECT id FROM pending_questions WHERE batch_id = ? ORDER BY seq ASC, id ASC",
+            (text,),
+        ).fetchall()
+    finally:
+        con.close()
+    pending_ids = [str(row["id"]) for row in rows]
+    now = questions.now_iso()
+    job: dict[str, Any] = {
+        "batch_id": text, "status": "running" if pending_ids else "done",
+        "total": len(pending_ids), "done": 0, "stored": 0, "failed": 0,
+        "errors": [], "started_at": now, "finished_at": "" if pending_ids else now,
+    }
+    if pending_ids:
+        with _APPROVE_JOB_LOCK:
+            _APPROVE_JOBS[text] = job
+        threading.Thread(
+            target=_run_approve_job,
+            args=(text, str(provider_id or ""), pending_ids, job),
+            name="jzo-approve-%s" % text, daemon=True,
+        ).start()
+    else:
+        with _APPROVE_JOB_LOCK:
+            _APPROVE_JOBS[text] = job
+    return _approve_job_snapshot(text)

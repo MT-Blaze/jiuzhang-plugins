@@ -7,10 +7,9 @@
  * ui_crop 已经调好的底层（layoutCrop / cropPoint / cropRegionToDataUrl），
  * 不另造一套坐标换算。
  *
- * 插入规则（格式宪法）：
- *   题干/解析 —— \vspace{1ex} + \begin{center} 包住 \includegraphics；
- *   \item 选项 —— 只插 \includegraphics[width=0.2\textwidth]{...}，
- *                绝不补 \\，也绝不补 A./B. 之类的前缀。
+ * 插入规则（与识题/回填的配图同一套代码）：
+ *   题干/解析/选项一律写 Markdown 图片引用 ![](uri)，独占一行；
+ *   渲染、删除、组卷打印都走同一条 Markdown 配图链路，不再另造 LaTeX 排版壳。
  * 光标位置以老师在源码/卡片里最后一次落点为准，点按钮不会把它弄丢。
  */
 (function (global) {
@@ -30,13 +29,14 @@
     var itemImage = deps.itemImage;
     var onBoxInput = deps.onBoxInput;
     var onSourceInput = deps.onSourceInput;
+    var safeAssetUri = deps.safeAssetUri || function (value) {
+      return String(value == null ? "" : value);
+    };
     var state = coreState.state;
     var sourceBodyEl = deps.dom.sourceBodyEl;
     var addButton = deps.dom.addIllustrationEl;
 
     var MIN_SIDE = 6;             // 最小选区边长（CSS 像素）
-    var CENTER_WIDTH = "0.6\\textwidth";
-    var OPTION_WIDTH = "0.2\\textwidth";
     var board = null;
     var caret = null;
 
@@ -78,32 +78,42 @@
       });
     }
 
-    /** 没落过光标时给一个诚实的默认落点：题干预设段的末尾，绝不插到源码环境外壳上。 */
-    function fallbackCaret(index) {
-      var at = Number(index);
-      if (isNaN(at) || at < 0) at = Number(state.active) || 0;
-      var item = state.items[at];
-      if (!item) return null;
-      if (state.format === "boxed") {
-        var box = sourceBodyEl.querySelector(
-          '.ed-box-area[data-index="' + at + '"][data-field="stem"]');
-        if (!box) return null;
-        var stop = String(box.value || "").length;
-        return { index: at, field: "stem", pos: null, start: stop, end: stop };
-      }
-      var text = String(item.source || "");
-      var ranges = fieldRanges(text);
-      var offset = ranges.stem ? ranges.stem.end : text.length;
-      return { index: at, field: "source", pos: null, start: offset, end: offset };
-    }
-
+    /** 只认老师真的在某个可编辑字段里落过光标的位置；没点过不替老师默认插到题干末尾。 */
     function usableCaret() {
       var info = caret;
-      if (info && state.items[info.index]) {
-        var live = info.field === "source" ? sourceNode(info.index) : boxNode(info);
-        if (live) return info;
+      if (!info || !state.items[info.index]) return null;
+      var live = info.field === "source" ? sourceNode(info.index) : boxNode(info);
+      return live ? info : null;
+    }
+
+    var TARGET_LABELS = { stem: "题干", choice: "选项", solution: "解析" };
+
+    function targetLabel(kind) {
+      return TARGET_LABELS[kind] || "题干";
+    }
+
+    /** 光标落在哪一类位置：题干 / 选项 / 解析（源码与卡片两种格式口径一致）。 */
+    function insertionTarget(info, item) {
+      if (!info) return "stem";
+      var field = String(info.field || "");
+      if (field === "choice") return "choice";
+      if (field === "stem") return "stem";
+      if (field === "analysis" || field === "answer") return "solution";
+      if (field === "source") {
+        var node = sourceNode(info.index);
+        var value = node ? node.value : String((item && item.source) || "");
+        var position = Math.max(0, Number(info.start) || 0);
+        var ranges = fieldRanges ? fieldRanges(value) : null;
+        if (ranges && ((ranges.solution && position >= ranges.solution.start
+              && position <= ranges.solution.end)
+            || (ranges.answer && position >= ranges.answer.start
+              && position <= ranges.answer.end))) {
+          return "solution";
+        }
+        if (sourceContext(value, position) === "choice") return "choice";
+        return "stem";
       }
-      return fallbackCaret();
+      return "stem";
     }
 
     // ---------- 画板 ----------
@@ -120,7 +130,7 @@
 
     // ---------- 浮纸面板：白纸悬浮在遮罩上，可横向拖动 ----------
 
-    function buildShell(index) {
+    function buildShell(index, targetKind, sources, defaultIndex) {
       var mask = el("div", "ed-il-mask");
       var paper = el("section", "ed-il-paper");
       paper.setAttribute("role", "dialog");
@@ -129,7 +139,8 @@
       paper.tabIndex = -1;
 
       var head = el("header", "ed-il-head");
-      var title = el("h2", "ed-il-title", "添加配图 · 第 " + (index + 1) + " 题");
+      var title = el("h2", "ed-il-title",
+        "添加配图 · 第 " + (index + 1) + " 题 · " + targetLabel(targetKind));
       title.id = "edIlTitle";
       var dragNote = el("span", "ed-il-drag-note", "拖标题横向移动");
       var closeBtn = el("button", "ed-il-close", "×");
@@ -141,6 +152,23 @@
       head.appendChild(closeBtn);
 
       var body = el("div", "ed-il-body");
+      // 图源：解析配图默认取原卷答案页（解析可能不在本题裁图范围内）；多页时可在这里切换。
+      var sourceBar = el("div", "ed-il-sources");
+      var sourceLabel = el("span", "ed-il-source-note", "图源");
+      var sourceSelect = document.createElement("select");
+      sourceSelect.className = "ed-il-source-select";
+      sourceSelect.setAttribute("aria-label", "配图图源");
+      (sources || []).forEach(function (source, position) {
+        var option = document.createElement("option");
+        option.value = String(position);
+        option.textContent = String((source && source.label) || ("图源 " + (position + 1)));
+        sourceSelect.appendChild(option);
+      });
+      sourceSelect.value = String(defaultIndex || 0);
+      sourceBar.appendChild(sourceLabel);
+      sourceBar.appendChild(sourceSelect);
+      sourceBar.hidden = !((sources || []).length > 1 || targetKind === "solution");
+      body.appendChild(sourceBar);
       var frame = el("div", "ed-img-frame ed-il-frame");
       body.appendChild(frame);
 
@@ -160,6 +188,7 @@
       mask.appendChild(paper);
       return {
         mask: mask, paper: paper, head: head, body: body, frame: frame,
+        sourceBar: sourceBar, sourceSelect: sourceSelect,
         hint: hint, close: closeBtn, cancel: cancel, ok: ok
       };
     }
@@ -285,6 +314,11 @@
       return Boolean(session) && board === session;
     }
 
+    function boardHint(session) {
+      var label = targetLabel(session.target);
+      return "从图上拖出要插入" + label + "的一块，双击确认；Esc 取消。";
+    }
+
     function mount(session, bitmap) {
       session.bitmap = bitmap;
       session.width = bitmap.width;
@@ -297,7 +331,53 @@
       session.shell.frame.appendChild(canvas);
       bindCanvas(session);
       cropApi.layoutCrop(session);
-      session.hint.textContent = "在图上拖出要插入的一块，双击确认；Esc 取消。";
+      session.hint.textContent = boardHint(session);
+    }
+
+    function showBitmap(session, bitmap) {
+      if (!session.canvas) {
+        mount(session, bitmap);
+        return;
+      }
+      session.bitmap = bitmap;
+      session.width = bitmap.width;
+      session.height = bitmap.height;
+      session.rect = null;
+      session.dragging = false;
+      cropApi.layoutCrop(session);
+      session.hint.textContent = boardHint(session);
+    }
+
+    function loadSource(session, index) {
+      var source = session.sourceList[index];
+      if (!source) return;
+      session.sourceIndex = index;
+      session.source = source;
+      session.rect = null;
+      session.dragging = false;
+      if (session.shell && session.shell.sourceSelect) {
+        session.shell.sourceSelect.value = String(index);
+      }
+      session.hint.textContent = "正在取图…";
+      var token = (session.sourceToken || 0) + 1;
+      session.sourceToken = token;
+      cropApi.loadPageBitmap(source.uri).then(function (bitmap) {
+        if (!isBoard(session) || session.sourceToken !== token) return;
+        showBitmap(session, bitmap);
+      }, function (error) {
+        if (!isBoard(session) || session.sourceToken !== token) return;
+        session.hint.textContent = "这张图取不出来（" + ((error && error.message) || "未知原因") + "）。";
+      });
+    }
+
+    function switchSource(session, index) {
+      if (!isBoard(session) || session.busy) {
+        if (session.shell && session.shell.sourceSelect) {
+          session.shell.sourceSelect.value = String(session.sourceIndex);
+        }
+        return;
+      }
+      loadSource(session, index);
     }
 
     function bindCanvas(session) {
@@ -415,7 +495,8 @@
           field: session.field,
           pos: session.pos,
           start: session.startOffset,
-          end: session.endOffset
+          end: session.endOffset,
+          target: session.target
         };
         closeBoard();
         insertAsset(target, uri);
@@ -434,15 +515,9 @@
       return begin >= 0 && begin > end ? "choice" : "body";
     }
 
-    function centeredSnippet(uri) {
-      return "\\vspace{1ex}\n\\begin{center}\n"
-        + "\\includegraphics[width=" + CENTER_WIDTH + "]{" + uri + "}\n"
-        + "\\end{center}\n";
-    }
-
-    /** 选项里只要这一张图：没有 \\\\、没有 A. 前缀，选项字母由 \item 自己长。 */
-    function optionSnippet(uri) {
-      return "\\includegraphics[width=" + OPTION_WIDTH + "]{" + uri + "}";
+    /** 与识题/回填同一套：Markdown 图片引用，独占一行；题干/解析/选项共用这一个写法。 */
+    function imageSnippet(uri) {
+      return "\n![](" + uri + ")\n";
     }
 
     function spliceValue(value, start, end, snippet) {
@@ -463,11 +538,15 @@
       }
       var node;
       var value;
-      var context;
+      var targetKind = String(info.target || "");
       if (info.field === "source") {
         node = sourceNode(info.index);
         value = node ? node.value : item.source;
-        context = sourceContext(value, info.start);
+        if (!targetKind) {
+          targetKind = insertionTarget({
+            index: info.index, field: info.field, start: info.start
+          }, item);
+        }
       } else {
         node = boxNode(info);
         if (!node) {
@@ -475,9 +554,12 @@
           return;
         }
         value = node.value;
-        context = info.field === "choice" ? "choice" : "body";
+        if (!targetKind) {
+          targetKind = info.field === "choice" ? "choice"
+            : ((info.field === "analysis" || info.field === "answer") ? "solution" : "stem");
+        }
       }
-      var snippet = context === "choice" ? optionSnippet(uri) : centeredSnippet(uri);
+      var snippet = imageSnippet(uri);
       var next = spliceValue(value, info.start, info.end, snippet);
       if (info.field === "source") {
         if (node) {
@@ -494,30 +576,25 @@
         onBoxInput(info.index, info.field, info.pos, next.text);
       }
       dock("配图已插入第 " + (info.index + 1) + " 题的"
-        + (context === "choice" ? "选项" : "题干/解析") + "，还没保存。");
+        + targetLabel(targetKind) + "，还没保存。");
     }
 
     function openBoard() {
       var info = usableCaret();
       if (!info) {
-        dockWarn("先把光标放到题干、解析或选项里，再点【添加配图】。");
+        dockWarn("先在要插入配图的位置（题干、选项或解析）点一下鼠标，再点【添加配图】。");
         return;
       }
       openWith(info, null);
     }
 
-    /** 每题卡片右端的【添加配图】：只取这一题的光标/默认落点，不借别的题。 */
+    /** 每题卡片右端的【添加配图】：只认本题已落下的光标，没点过先请老师选位置。 */
     function openBoardFor(index, anchor) {
       var at = Number(index);
       if (isNaN(at) || at < 0 || !state.items[at]) return;
-      var info = null;
-      if (caret && caret.index === at) {
-        var live = caret.field === "source" ? sourceNode(at) : boxNode(caret);
-        if (live) info = caret;
-      }
-      if (!info) info = fallbackCaret(at);
-      if (!info) {
-        dockWarn("第 " + (at + 1) + " 题没有可插入的位置。");
+      var info = usableCaret();
+      if (!info || Number(info.index) !== at) {
+        dockWarn("第 " + (at + 1) + " 题还没选插入位置：先在题干、选项或解析里点一下鼠标，再点【添加配图】。");
         return;
       }
       openWith(info, anchor);
@@ -538,26 +615,89 @@
       applyOffset(session);
     }
 
+    /** 解析配图图源：批次识别出的答案页里、原卷页图可用的那些页。 */
+    function solutionPageSources() {
+      var route = (state && state.route) || {};
+      var info = route.answer_pages || {};
+      var rawPages = Array.isArray(info.pages) ? info.pages : [];
+      var roles = info.roles && typeof info.roles === "object" ? info.roles : {};
+      var pages = Array.isArray(state.pageImages) ? state.pageImages : [];
+      var list = [];
+      rawPages.forEach(function (rawNo) {
+        var pageNo = Number(rawNo);
+        if (!(pageNo > 0)) return;
+        var entry = null;
+        for (var index = 0; index < pages.length; index += 1) {
+          if (Number(pages[index] && pages[index].page) === pageNo) {
+            entry = pages[index];
+            break;
+          }
+        }
+        var uri = safeAssetUri(entry && entry.uri);
+        if (!uri || /\.svg(?:$|\?)/i.test(uri)) return;
+        var role = String(roles[String(pageNo)] || roles[pageNo] || "");
+        var tag = role === "solution" ? " · 解析" : (role === "table" ? " · 答案表" : "");
+        list.push({
+          uri: uri,
+          page: pageNo,
+          role: role,
+          label: "原卷第 " + pageNo + " 页" + tag
+        });
+      });
+      return list;
+    }
+
+    /** 按插入位置选图源：题干/选项从本题裁图切；解析优先原卷解析页，没有再退回本题裁图。 */
+    function illustrationSources(item, targetKind) {
+      if (targetKind === "solution") {
+        var answerPages = solutionPageSources();
+        if (answerPages.length) return answerPages;
+      }
+      var picture = itemImage(item);
+      if (!picture || !picture.uri) return [];
+      if (/\.svg(?:$|\?)/i.test(String(picture.uri))) return [];
+      return [{
+        uri: picture.uri,
+        page: Number(picture.page) || 0,
+        role: targetKind === "choice" ? "option" : (targetKind === "solution" ? "solution" : "stem"),
+        label: picture.page ? "原卷第 " + Number(picture.page) + " 页" : "本题裁图"
+      }];
+    }
+
     function openWith(info, anchor) {
       var item = state.items[info.index];
       if (!item) return;
       closeBoard();
-      var picture = itemImage(item);
-      if (!picture || !picture.uri) {
-        dockWarn("第 " + (info.index + 1) + " 题还没有原图：先用【重新切题】框出这道题，或在题图里贴一张。");
+      var targetKind = insertionTarget(info, item);
+      var sources = illustrationSources(item, targetKind);
+      if (!sources.length) {
+        if (targetKind === "solution") {
+          dockWarn("第 " + (info.index + 1) + " 题没有可用的解析页图，也没有本题裁图。");
+        } else if (/\.svg(?:$|\?)/i.test(String((itemImage(item) || {}).uri || ""))) {
+          dockWarn("文本还原页是矢量图，框不出像素配图。");
+        } else {
+          dockWarn("第 " + (info.index + 1) + " 题还没有原图：先用【重新切题】框出这道题，或在题图里贴一张。");
+        }
         return;
       }
-      if (/\.svg(?:$|\?)/i.test(String(picture.uri))) {
-        dockWarn("文本还原页是矢量图，框不出像素配图。");
-        return;
+      var defaultIndex = 0;
+      if (targetKind === "solution") {
+        for (var index = 0; index < sources.length; index += 1) {
+          if (sources[index].role === "solution") { defaultIndex = index; break; }
+        }
       }
-      var shell = buildShell(info.index);
+      var shell = buildShell(info.index, targetKind, sources, defaultIndex);
       var session = {
         index: info.index,
         field: info.field,
         pos: info.pos == null ? null : Number(info.pos),
         startOffset: Number(info.start) || 0,
         endOffset: Number(info.end) || 0,
+        target: targetKind,
+        sourceList: sources,
+        sourceIndex: defaultIndex,
+        source: null,
+        sourceToken: 0,
         shell: shell,
         hint: shell.hint,
         bitmap: null,
@@ -592,14 +732,15 @@
       shell.close.addEventListener("click", function () { cancelBoard("已取消添加配图。"); });
       shell.cancel.addEventListener("click", function () { cancelBoard("已取消添加配图。"); });
       shell.ok.addEventListener("click", function () { confirmSelection(session); });
+      if (shell.sourceSelect) {
+        shell.sourceSelect.addEventListener("change", function () {
+          var next = Number(shell.sourceSelect.value);
+          if (isNaN(next) || !session.sourceList[next] || next === session.sourceIndex) return;
+          switchSource(session, next);
+        });
+      }
       shell.paper.focus();
-      cropApi.loadPageBitmap(picture.uri).then(function (bitmap) {
-        if (!isBoard(session)) return;
-        mount(session, bitmap);
-      }, function (error) {
-        if (!isBoard(session)) return;
-        shell.hint.textContent = "这张原图取不出来（" + ((error && error.message) || "未知原因") + "）。";
-      });
+      loadSource(session, defaultIndex);
     }
 
     function cancelBoard(message) {
@@ -634,8 +775,9 @@
       closeBoard: closeBoard,
       isOpen: function () { return Boolean(board); },
       sourceContext: sourceContext,
-      centeredSnippet: centeredSnippet,
-      optionSnippet: optionSnippet
+      insertionTarget: insertionTarget,
+      illustrationSources: illustrationSources,
+      imageSnippet: imageSnippet
     };
   }
 

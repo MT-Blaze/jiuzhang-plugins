@@ -12,6 +12,8 @@
 (function (global) {
   "use strict";
 
+  var instances = [];
+
   function create(deps) {
     var hostCall = deps.hostCall;
     var root = deps.root || document.getElementById("edRoot");
@@ -202,6 +204,17 @@
       return Promise.resolve(null);
     }
 
+    /** 无条件收摊：宿主已退出 portal 却漏掉关闭握手时，把钉在舞台矩形上的根节点放回普通流。 */
+    function reset() {
+      if (timer) { window.clearTimeout(timer); timer = 0; }
+      active = false;
+      full = false;
+      last = null;
+      removePin();
+      clearRoot();
+      stageRect = null;
+    }
+
     function close() {
       if (timer) { window.clearTimeout(timer); timer = 0; }
       var wasActive = active;
@@ -218,22 +231,41 @@
       // 宿主一撤销 portal、iframe 缩回舞台，媒体条件同步失效，页面无感回普通流。
       installPin(stageRect, { width: window.innerWidth, height: window.innerHeight });
       clearRoot();
+      // 宿主回复万一丢失（页签被切走/iframe 被缩回等），定位钉也必须自己失效；
+      // 否则 .ed-root 会永久停在旧舞台矩形里，画布整块错位成「左空一条、右边被截」。
+      var releaseTimer = window.setTimeout(removePin, 1200);
       return hostCall("stage.portal", { on: false }).then(function (result) {
+        window.clearTimeout(releaseTimer);
         removePin();
         if (result) remember(result);
         stageRect = null;
         return result;
       }, function () {
+        window.clearTimeout(releaseTimer);
         removePin();
         stageRect = null;
         return null;
       });
     }
 
-    return {
+    /**
+     * 宿主已经退出 portal（iframe 缩回原舞台尺寸），但本帧仍停在 portal 态：
+     * 说明 on:false 握手或回复丢了，立刻撤销钉位与 ed-sb-portal 类，杜绝残留错位。
+     */
+    function healIfHostLeft() {
+      if (!active || !stageRect) return;
+      var w = window.innerWidth;
+      var h = window.innerHeight;
+      if (Math.abs(w - stageRect.width) <= 2 && Math.abs(h - stageRect.height) <= 2) reset();
+    }
+    window.addEventListener("resize", healIfHostLeft);
+    window.addEventListener("pageshow", healIfHostLeft);
+
+    var api = {
       open: open,
       update: update,
       close: close,
+      reset: reset,
       prepare: prepare,
       cancelPrepare: function () {
         if (!active) { removePin(); clearRoot(); }
@@ -244,7 +276,15 @@
       stage: function () { return stageRect; },
       viewport: function () { return viewport; }
     };
+    instances.push(api);
+    return api;
   }
 
-  global.JzoEditorSplitBoardPortal = { create: create };
+  function resetAll() {
+    instances.forEach(function (api) {
+      try { api.reset(); } catch (error) { /* 逐帧兜底，一个失败不挡其余 */ }
+    });
+  }
+
+  global.JzoEditorSplitBoardPortal = { create: create, resetAll: resetAll };
 })(window);

@@ -67,6 +67,25 @@ class CropPaddingTest(unittest.TestCase):
         self.assertEqual((width, height), (110, 138))
         self.assertEqual(_size_of_png(data), (110, 138))
 
+    def test_enclosing_frame_borders_are_kept_when_model_bbox_skips_them(self) -> None:
+        # 模型只框住框内图形（如韦恩图的两个椭圆），四周方框线隔着一段空白：
+        # 裁片必须扩到方框四条边外，不能把黑框裁掉。
+        image = Image.new("RGB", (1000, 600), (255, 255, 255))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((100, 100, 660, 400), outline=(0, 0, 0), width=3)
+        draw.ellipse((160, 150, 420, 350), outline=(0, 0, 0), width=3)
+        draw.ellipse((330, 150, 600, 350), outline=(0, 0, 0), width=3)
+        # 千分比 bbox 对应像素 (160,150)-(600,350)，只盖住两个椭圆。
+        data, width, height = figures._crop_png(image, (160, 250, 600, 583))
+        # 方框外沿 (100,100)-(660,400) 再留 4px 白边：(96,96)-(665,405)。
+        self.assertEqual((width, height), (569, 309))
+        self.assertEqual(_size_of_png(data), (569, 309))
+        decoded = Image.open(io.BytesIO(data)).convert("L")
+        for box in ((0, 4, width, 7), (0, height - 7, width, height - 4),
+                    (4, 0, 7, height), (width - 7, 0, width - 4, height)):
+            low, _high = decoded.crop(box).getextrema()
+            self.assertLess(low, 128, "四周方框线必须保留在裁片里：%r" % (box,))
+
     def test_transparent_background_is_treated_as_white(self) -> None:
         image = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
         draw = ImageDraw.Draw(image)

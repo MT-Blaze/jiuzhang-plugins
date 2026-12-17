@@ -23,6 +23,13 @@ from typing import Any
 # 2026-12-08 分母改「参与切题的页数」后阈值不变（禁止为了放卷过闸把门槛改小）。
 MIN_QUESTION_DENSITY = 1.0
 _DOUBLE_HEAD_RE = re.compile(r"^\s*\d{1,2}\s*[.．、]\s*\d{1,2}\s*[.．、]")
+# 卷首「注意事项」编号列表不是题号：跳过说明区，直到正式大节标题。
+_INSTRUCTION_HEAD_RE = re.compile(
+    r"^\s*#*\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明)\s*[:：]?\s*$")
+_SECTION_HEAD_RE = re.compile(
+    r"^\s*#*\s*(?:[一二三四五六七八九十]{1,2}\s*[、.．]\s*"
+    r"(?:单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|填空题|解答题|证明题|计算题|应用题)"
+    r"|第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ一二三四五六七八九十\d]+\s*卷)")
 
 
 def _page_no(entry: dict[str, Any]) -> int:
@@ -62,11 +69,19 @@ def _line_evidence(lines_by_page: dict[Any, Any] | None,
     starts: list[int] = []
     heads: list[int] = []
     bad: set[int] = set()
+    in_instructions = False
     for line in _lines_of(lines_by_page, page_no):
         if not isinstance(line, dict):
             continue
         text = str(line.get("text") or "")
         if not text or (line.get("split") and not line.get("head")):
+            continue
+        if in_instructions:
+            if _SECTION_HEAD_RE.match(text):
+                in_instructions = False
+            continue
+        if _INSTRUCTION_HEAD_RE.match(text):
+            in_instructions = True
             continue
         spans = region_rules._head_spans(text)
         if not spans:

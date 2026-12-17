@@ -286,6 +286,9 @@ class SolveAndRecognizeFlowTest(unittest.IsolatedAsyncioTestCase):
         question = result["question"]
         self.assertEqual(question["type"], "multiple_choice")
         self.assertEqual(question["answer"], "BC")
+        self.assertNotIn("先判题型", question["solution"],
+                         "题型判断只是模型内部判定，不回填进解析正文")
+        self.assertTrue(question["solution"].startswith("逐项验证后得"), question["solution"])
         self.assertEqual(question["difficulty"], "L4")
         self.assertEqual(question["module_code"], "function_derivative")
         self.assertEqual(question["knowledge_point_ids"], ["kp_1"])

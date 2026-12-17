@@ -97,15 +97,22 @@ class ParenNormalizeTest(unittest.TestCase):
             once = notation.normalize_parens(sample)
             self.assertEqual(notation.normalize_parens(once), once, sample)
 
-    def test_document_fields_only(self) -> None:
+    def test_document_fields_normalize_stem_and_options_too(self) -> None:
         document = {
-            "stem": "（1）题干（其中 a<b）",
+            "stem": "（1）题干（其中 a<b）\n\n（2）第二问\n\n（3）第三问",
+            "options": [
+                {"key": "A", "content": "（1）$f（x）$"},
+                {"key": "B", "content": "（-∞，2]"},
+            ],
             "answer": {"kind": "text", "content": "（1）$f（x）$",
                        "final": "（1）$f（x）$"},
             "solution": "（1）由（a,b）得\n（2）答",
         }
         notation.normalize_document_parens(document)
-        self.assertEqual(document["stem"], "（1）题干（其中 a<b）")
+        self.assertEqual(document["stem"],
+                         "(1)题干（其中 a<b）\n\n(2)第二问\n\n(3)第三问")
+        self.assertEqual(document["options"][0]["content"], "(1)$f(x)$")
+        self.assertEqual(document["options"][1]["content"], "(-∞，2]")
         self.assertEqual(document["answer"]["content"], "(1)$f(x)$")
         self.assertEqual(document["answer"]["final"], "(1)$f(x)$")
         self.assertEqual(document["solution"], "(1)由(a,b)得\n(2)答")

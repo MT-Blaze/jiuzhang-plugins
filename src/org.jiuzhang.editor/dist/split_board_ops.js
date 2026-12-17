@@ -441,6 +441,7 @@
       loadRegions: loadRegions,
       pagePieces: pagePieces,
       paintBox: paintBox,
+      pointOf: pointOf,
       recOfNode: recOfNode,
       refreshState: refreshState,
       removeBox: removeBox,

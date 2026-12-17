@@ -406,9 +406,15 @@ def _canonicalize_option_images(block: str) -> str:
     first_key = labels[first_label][0]
     slots = ord(first_key) - ord("A")
     leading = [index for index in images if index < first_label]
-    if slots <= 0 or len(leading) != slots:
+    if slots < 0:
         return split_block
-    start = leading[0] if leading else first_label
+    if slots > 0 and len(leading) != slots:
+        return split_block
+    # 首标签是 A 时，A 之前的图片是题干图（如 Q8 的正方形图），不能算进选项区。
+    start = leading[0] if (slots > 0 and leading) else first_label
+    block_images = [index for index in images if index >= start]
+    if len(block_images) < 2:
+        return split_block
     option_lines = set(label_indexes) | set(images)
     for index in range(start, len(lines)):
         if lines[index].strip() and index not in option_lines:
@@ -417,16 +423,26 @@ def _canonicalize_option_images(block: str) -> str:
     head = "\n".join(lines[:start]).rstrip()
     if head.strip():
         built.append(head)
-    for offset, index in enumerate(leading):
+    for offset, index in enumerate(leading if slots > 0 else []):
         key = chr(ord(first_key) - len(leading) + offset)
         built.append("%s. %s" % (key, lines[index].strip()))
+    # 四幅纯图选项（A/B/C/D 都无文字、图片总数恰好等于选项数）：MinerU 有时把某幅图
+    # 排到标签前面（B-017 Q8：A 图、B 图、C 图、C.、D.、D 图），按「图片在文档里的
+    # 顺序 = A→B→C→D 顺序」一一对应，绝不让 B 吞掉 C 的图而 C 空着。
+    if (slots == 0 and len(label_indexes) >= 2
+            and len(block_images) == len(label_indexes)
+            and all(not content for _key, content in labels.values())):
+        for position, index in enumerate(label_indexes):
+            key = labels[index][0]
+            built.append("%s. %s" % (key, lines[block_images[position]].strip()))
+        return "\n".join(built)
     for position, index in enumerate(label_indexes):
         key, content = labels[index]
         end = label_indexes[position + 1] if position + 1 < len(label_indexes) else len(lines)
         parts = ["%s." % key]
         if content:
             parts.append(content)
-        parts.extend(lines[image].strip() for image in images
+        parts.extend(lines[image].strip() for image in block_images
                      if index < image < end)
         built.append(" ".join(parts))
     return "\n".join(built)
@@ -749,7 +765,9 @@ def attach_solution_images(document: dict[str, Any],
     路径写进 solution：前端不认识，只能原样显示地址。这里在结果包里取到字节
     就登记 assets，并把引用换成临时 ``asset://<image_id>``，由
     ``service.save_draft`` 落盘后统一改写成 ``/static/pending/<name>``。
-    取不到字节的引用原样留着，交给渲染层显示「配图未落盘」，绝不伪造空图。
+    结果包里取不到字节的相对路径引用（MinerU 偶尔在文末凭空多写一个
+    ``![](images/<hash>.jpg)``，原卷该处并无图）直接摘掉，绝不把坏路径留给
+    前端渲染成「（配图未落盘）」。已落盘的 /static、asset://、data: 与外链不动。
     """
     if not isinstance(document, dict):
         return []
@@ -764,16 +782,19 @@ def attach_solution_images(document: dict[str, Any],
     assets: list[dict[str, str]] = []
     pattern = re.compile(_IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern, re.I)
     counter = 0
+    dropped = [False]
 
     def replace(match: re.Match[str]) -> str:
         nonlocal counter
         target = str(match.group(1) or match.group(2) or "").strip()
-        if not target or target.startswith(("/static/", "asset://", "data:")):
+        if not target or target.startswith((
+                "/static/", "asset://", "data:", "http://", "https://")):
             return match.group(0)
         raw = _image_bytes(package, target)
         mime = _mime_of(raw)
         if not raw or not mime:
-            return match.group(0)
+            dropped[0] = True
+            return ""
         image_id = "img_sol_%d_%d" % (number, counter)
         counter += 1
         if not any(str(item.get("id") or "") == image_id for item in images
@@ -786,7 +807,11 @@ def attach_solution_images(document: dict[str, Any],
             })
         return "![](asset://%s)" % image_id
 
-    document["solution"] = pattern.sub(replace, solution)
+    text = pattern.sub(replace, solution)
+    if dropped[0]:
+        text = re.sub(r"[ \t]+\n", "\n", text)
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    document["solution"] = text
     return assets
 
 

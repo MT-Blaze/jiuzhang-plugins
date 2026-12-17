@@ -19,6 +19,25 @@ _CHECK_ORDER = ("答案", "解析", "详解", "分析", "解答", "点评")
 _STEP_MAX = 5
 _STEP_CUES_RE = re.compile(
     r"^\s*(?:当|由|因为|所以|则|令|原式|综上|故|即|将|代入|两边|同理|又)")
+# 独立公式块（$$…$$ / \[…\]）里的行可能以数字开头（如换行后的
+# `3 \left(2^{n-1}-1\right)+3=…`），那是公式内容不是题号题头。
+_DISPLAY_TOGGLE_RE = re.compile(r"(?<!\\)\$\$|\\\[|\\\]")
+
+
+def _display_math_lines(lines: list[str]):
+    """逐行给出 ``(是否位于独立公式块内, 行文本)``；同一行开闭的 $$ 不算跨行。"""
+    in_dollar = False
+    in_bracket = False
+    for raw_line in lines:
+        masked = in_dollar or in_bracket
+        yield masked, raw_line
+        for token in _DISPLAY_TOGGLE_RE.findall(raw_line):
+            if token == "$$":
+                in_dollar = not in_dollar
+            elif token == "\\[":
+                in_bracket = True
+            else:
+                in_bracket = False
 
 
 def _line_head_parts(raw_line: str, found: re.Match[str] | None,
@@ -46,7 +65,9 @@ def merged_problem(text: Any, no: int, strict: bool = False) -> str:
         own = int(no)
     except (TypeError, ValueError):
         own = -1
-    for raw_line in text.splitlines():
+    for masked, raw_line in _display_math_lines(text.splitlines()):
+        if masked:
+            continue
         found = question_head.match(raw_line)
         number = question_head.number_of(found)
         if number is None or number == own:

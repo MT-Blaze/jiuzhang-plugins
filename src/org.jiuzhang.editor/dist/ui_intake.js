@@ -277,10 +277,15 @@
       // ingest.files 的 name 才是后端 source_name / 批次名的来源。
       var name = String(fallbackName || "") || String((file && file.name) || "");
       if (!name) { resolve(null); return; }
+      // 源文件修改/创建时间（毫秒）：传给宿主 ingest.files，后端只在文件名没写
+      // 月份时用它兜底填批次月份；拿不到就传 0，绝不拿当前时间瞎填。
+      var stamp = Number(file && file.lastModified);
+      var fileTime = isFinite(stamp) && stamp > 0 ? stamp : 0;
       var reader = new FileReader();
       reader.onerror = function () { resolve(null); };
       reader.onload = function () {
-        resolve({ name: name, data_url: String(reader.result || ""), meta: (file && file.jzoMeta) || {} });
+        resolve({ name: name, data_url: String(reader.result || ""),
+          meta: (file && file.jzoMeta) || {}, file_mtime: fileTime });
       };
       reader.readAsDataURL(file);
     });

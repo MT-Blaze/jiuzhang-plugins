@@ -45,16 +45,18 @@
     var moduleCache = {};
     var modulePending = {};
 
-    // 四个显示字段（2026-12-15 用户定稿）：题号 / 题型 / 难度 / 知识点。
-    // 一级大模块（module_code）不再放在这一行显示，只作为草稿/存库字段保留并由知识点自动带出；
-    // 知识点一格直接展示二级标签 + 末级知识点胶囊。
+    // 行内显示字段（2026-12-17 用户定稿）：左侧固定「题号 / 题型 / 难度」，
+    // 中间优先显示「模块」再排「知识点」；右侧是 AI识题 / AI解析 / 保存 / 删除。
+    // 中间放不下时换到第二行浮在题图上，不把这一行撑高（高度在 CSS 里写死）。
     // kind 决定点开时造哪种控件（text 文本框 / pick 下拉 / knowledge 胶囊串）。
     var FIELDS = [
       { key: "question_no", label: "题号", kind: "text", max: 20, numbered: true },
       { key: "type", label: "题型", kind: "pick" },
       { key: "difficulty", label: "难度", kind: "pick" },
+      { key: "module_code", label: "模块", kind: "pick" },
       { key: "knowledge", label: "知识点", kind: "knowledge" }
     ];
+    var LEFT_FIELDS = { question_no: true, type: true, difficulty: true };
 
     function moduleRows() {
       var rows = typeof deps.modules === "function" ? deps.modules() : null;
@@ -410,6 +412,41 @@
       if (input.select) input.select();
     }
 
+    // ---------- 中间标签流：首行让开左侧题号与右侧按钮，折行后铺满整宽 ----------
+    function syncMetaLayout(wrap) {
+      if (!wrap || !wrap.querySelector || !global.document) return;
+      var left = wrap.querySelector(".ed-q-meta-left");
+      var acts = wrap.querySelector(".ed-q-meta-acts");
+      if (!left || !acts) return;
+      var box = wrap.getBoundingClientRect ? wrap.getBoundingClientRect() : null;
+      var leftBox = left.getBoundingClientRect ? left.getBoundingClientRect() : null;
+      var actsBox = acts.getBoundingClientRect ? acts.getBoundingClientRect() : null;
+      if (!box || !leftBox || !actsBox || !box.width || !leftBox.width || !actsBox.width) return;
+      wrap.style.setProperty("--meta-left-w", Math.ceil(leftBox.width + 6) + "px");
+      wrap.style.setProperty("--meta-right-reserve", Math.ceil(actsBox.width + 6) + "px");
+    }
+
+    function scheduleMetaLayout(wrap) {
+      if (!wrap) return;
+      if (!global.requestAnimationFrame) {
+        syncMetaLayout(wrap);
+        return;
+      }
+      global.requestAnimationFrame(function () { syncMetaLayout(wrap); });
+      if (global.ResizeObserver && !wrap.__metaRO) {
+        wrap.__metaRO = new global.ResizeObserver(function () { syncMetaLayout(wrap); });
+        wrap.__metaRO.observe(wrap);
+      }
+    }
+
+    if (global.addEventListener && global.document && !global.__metaLayoutResizeBound) {
+      global.__metaLayoutResizeBound = true;
+      global.addEventListener("resize", function () {
+        if (!global.document.querySelectorAll) return;
+        Array.prototype.forEach.call(global.document.querySelectorAll(".ed-q-meta"), syncMetaLayout);
+      });
+    }
+
     // ---------- 单题两钮：保存 / 删除（写库与二次确认都在辅助栏） ----------
 
     /**
@@ -493,14 +530,21 @@
         "第 " + (index + 1) + " 题元数据：" + FIELDS.map(function (field) {
           return field.label;
         }).join(" / ") + "（点胶囊就地改）");
-      var grid = el("div", "ed-q-meta-grid");
+      var left = el("div", "ed-q-meta-left");
+      var mid = el("div", "ed-q-meta-mid");
+      var flow = el("div", "ed-q-meta-flow");
+      // 有知识点标签时优先展示二级标签/末级知识点，不再把一级大模块（如「集合与常用逻辑用语」）
+      // 塞进中间那行；只有知识点为空（没有二级标签可展示）时才用一级模块兜底。
+      var hasKnowledge = pointIdsOf(data).length > 0;
       FIELDS.forEach(function (field) {
+        if (field.key === "module_code" && hasKnowledge) return;
         var cell = el("span", "ed-q-meta-cell");
         cell.setAttribute("data-field", field.key);
+        var target = LEFT_FIELDS[field.key] ? left : flow;
         if (field.kind === "knowledge") {
           var chips = el("span", "ed-q-meta-chips");
           cell.appendChild(chips);
-          grid.appendChild(cell);
+          target.appendChild(cell);
           knowledge.paintKnowledge(chips, cell, index, item);
           return;
         }
@@ -509,10 +553,13 @@
         paintButton(button, field, data, item);
         button.addEventListener("click", function () { beginEdit(cell, field, index, item); });
         cell.appendChild(button);
-        grid.appendChild(cell);
+        target.appendChild(cell);
       });
-      wrap.appendChild(grid);
+      mid.appendChild(flow);
+      wrap.appendChild(left);
+      wrap.appendChild(mid);
       wrap.appendChild(buildActions(index, item));
+      scheduleMetaLayout(wrap);
       return wrap;
     }
 
