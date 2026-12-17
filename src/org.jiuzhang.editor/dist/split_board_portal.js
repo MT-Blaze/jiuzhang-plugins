@@ -69,14 +69,13 @@
      * 媒体查询就在同一次样式计算里生效/失效，跟宿主 DOM 改动同一个绘制帧。
      */
     function pinCondition(stage, vp) {
-      if (!stage || !vp) return "";
-      if (vp.width > stage.width + 0.5) {
-        return "(min-width: " + ((stage.width + vp.width) / 2).toFixed(2) + "px)";
-      }
-      if (vp.height > stage.height + 0.5) {
-        return "(min-height: " + ((stage.height + vp.height) / 2).toFixed(2) + "px)";
-      }
-      return "";
+      // 只在 iframe 被宿主撑到「完整视口」时成立：只要宿主把 iframe 缩回正常舞台
+      // （哪怕侧栏/底栏收起导致正常舞台变宽变高），媒体条件立刻失效，定位钉自动松开。
+      if (!stage || !vp || !(vp.width > 0) || !(vp.height > 0)) return "";
+      if (vp.width <= stage.width + 0.5 && vp.height <= stage.height + 0.5) return "";
+      var w = Math.max(0, vp.width - 0.5).toFixed(2);
+      var h = Math.max(0, vp.height - 0.5).toFixed(2);
+      return "(min-width: " + w + "px) and (min-height: " + h + "px)";
     }
 
     /** 用媒体查询把根节点钉在舞台矩形，只在 iframe 处于全视口期间生效。 */
@@ -104,13 +103,20 @@
       if (!stage) return;
       htmlEl.classList.remove("ed-sb-portal-wait");
       htmlEl.classList.add("ed-sb-portal");
+      // 不再把 left/top/width/height 写死成内联样式：内联钉位在宿主收回全屏
+      // 后万一漏清，会让 .ed-root 永久停在旧舞台矩形，整块画布向左错位。
+      // 改为只挂带「完整视口」媒体条件的样式表，iframe 一缩回舞台自动失效。
+      clearInlineRoot();
       if (!root) return;
-      root.style.position = "fixed";
-      root.style.left = Math.round(stage.left) + "px";
-      root.style.top = Math.round(stage.top) + "px";
-      root.style.width = Math.round(stage.width) + "px";
-      root.style.height = Math.round(stage.height) + "px";
-      root.style.zIndex = "1";
+      if (!installPin(stage, viewport)) {
+        // 极端环境拿不到视口尺寸时的兜底：仍用内联钉位，但尺寸本就不比舞台大。
+        root.style.position = "fixed";
+        root.style.left = Math.round(stage.left) + "px";
+        root.style.top = Math.round(stage.top) + "px";
+        root.style.width = Math.round(stage.width) + "px";
+        root.style.height = Math.round(stage.height) + "px";
+        root.style.zIndex = "1";
+      }
     }
 
     function clearInlineRoot() {
@@ -167,7 +173,6 @@
             remember(result);
             active = true;
             applyRoot(stageRect);
-            removePin();
             return { stage: stageRect, viewport: viewport };
           });
         }

@@ -49,10 +49,10 @@
       ? (window.JzoEditorSplitBoardPrefs || window.JzoEditorSplitBoardZoom).create({
         hostCall: hostCall, key: ZOOM_KEY, min: ZOOM_MIN, max: ZOOM_MAX, delay: ZOOM_SAVE_MS
       }) : null;
-    var portal = window.JzoEditorSplitBoardPortal
-      ? window.JzoEditorSplitBoardPortal.create({
-        hostCall: hostCall, root: (deps.dom && deps.dom.root) || null
-      }) : null;
+    // 切题画板是画布帧内的独立浮层：不再向宿主借「全屏 portal」把整个 iframe
+    // 撑满视口再钉回原舞台矩形——那会把弹窗生命周期绑到画布根节点排版上，
+    // 任一关闭握手/清理遗漏都会让画布永久错位。弹窗关掉，画布一个像素都没动过。
+    var portal = null;
     var session = null;
 
     function clamp(value, min, max) {
