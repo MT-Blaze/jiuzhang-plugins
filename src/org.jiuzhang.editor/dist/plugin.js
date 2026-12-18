@@ -358,6 +358,8 @@
     refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
     refreshSourceCell: function () { return uiColumns.refreshSourceCell.apply(uiColumns, arguments); },
     markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
+    // 循环引用：重新切图画板归更下面的 uiIllustration，点击时才取。
+    recropImage: function () { return uiIllustration.openReplaceBoard.apply(uiIllustration, arguments); },
   }) : null;
 
   // 整题裁图原地裁边（可整块下架）：点一下图出八向框，松手重切并写回页框。
@@ -675,6 +677,9 @@
     fieldRanges: fieldRanges, growTextarea: uiColumns.growTextarea, hostCall: hostCall,
     itemImage: itemImage, onBoxInput: uiColumns.onBoxInput,
     onSourceInput: uiColumns.onSourceInput, safeAssetUri: safeAssetUri,
+    markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
+    refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
+    refreshSourceCell: function () { return uiColumns.refreshSourceCell.apply(uiColumns, arguments); },
   });
   var uiLayout = window.JzoEditorLayout.create({
     dom: dom,

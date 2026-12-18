@@ -7,6 +7,7 @@ PNG 只落到调用方给的临时目录，主进程确认子进程正常退出�
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Callable
 
@@ -22,6 +23,10 @@ _MISSING_RENDER = "内置 PDF 渲染器（pypdfium2）没有装上，原卷页�
 _MISSING_CROP = "内置 PDF 渲染器（pypdfium2）没有装上，自动切图未执行"
 # PDFium 的页面对象类型编号（FPDF_PAGEOBJ_IMAGE）：枚举行内位图公式用。
 _PAGEOBJ_IMAGE = 3
+# 扫描卷/组卷站常见的隐藏文字层不是题面：整页只压着二维码占位串 `{#QQAB...=}#`
+# （B-033 实测 7 页 × 58 字）。它不承载任何题目文字，体检时先剥掉；剥完若整页
+# 无字，has_text_layer 必须为假，否则扫描卷会被误判成「有文本层」跳过 OCR 主路。
+_TEXT_LAYER_NOISE = re.compile(r"\{#[\s\S]*?#\}|\ufeff|\u200b")
 
 
 def _mark(progress: Progress, page: int, phase: str) -> None:
@@ -148,7 +153,10 @@ def text_health_raw(data: bytes) -> dict[str, Any]:
                 continue
             pages += 1
             for line in lines:
-                line_text = str(line.get("text") or "")
+                line_text = _TEXT_LAYER_NOISE.sub(
+                    "", str(line.get("text") or "")).strip()
+                if not line_text:
+                    continue
                 line_missing = int(line.get("missing") or 0)
                 text_chars += len(line_text)
                 missing += line_missing

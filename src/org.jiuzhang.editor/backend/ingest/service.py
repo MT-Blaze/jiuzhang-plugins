@@ -634,7 +634,9 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
         scan_mode = page_only
         image_ocr = False
         notes: list[str] = []
-        route = {}
+        # 一开工就把 route 标成解析中：第一条「开始解析」进度会立刻落盘，不能写成
+        # 一个没有 done/phase 的空 route，否则空批次卡片会被前端当成已完成（✅ 0/0）。
+        route = start_route({})
         job_started = time.monotonic()
         # 本套卷的 AI token 账：每个文件各开一份，别把同批别的卷算进来。
         job_tokens = ai_usage.begin_tally()

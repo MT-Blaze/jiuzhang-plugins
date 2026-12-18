@@ -40,7 +40,7 @@ _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。负责判定一
 - "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（先填上面三项，再严格按下面「难度分档标准」与定档校准判定）
 - "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入 module_candidates 中选最贴切的一个 code；都不合适就留空串
-- "knowledge_points": 从输入 knowledge_candidates 中选 1–4 个最贴切的 id/code/名称；都不合适就给空数组
+- "knowledge_points": 从输入 knowledge_candidates 中选 1–4 个最贴切的末级知识点（写候选的 id/code/名称）；只选与本题考点真正对应的条目，不要选二级标签/章节名，也不要为了凑数选只沾字的无关项；候选都不贴切就给空数组
 - "answer": 输入里的 answer 已有内容时原样照抄（或留空串）；当题型是 solution / proof 且 answer 为空、solution 有完整解析时，从 solution 的推导中提炼最终结论/结果（多小问用分号或换行分开，公式用 $...$，只写结论，不照抄推导过程；无法确定就留空串）
 输入里的 solution（参考答案解析）只用于判断实际解法步骤与提炼最终答案，不要整段照抄或复述。
 __DIFFICULTY_RULES__
@@ -275,14 +275,17 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             except Exception:  # noqa: BLE001 - 探测失败不影响主流程
                 probe = {}
             picked = str(probe.get("module_code") or "").strip()
-            if not (probe.get("knowledge_point_ids") or []):
+            selected = list(probe.get("knowledge_point_ids") or [])
+            if selected and not meta_catalog.points_match_module(selected, candidates, picked):
+                selected = []
+            if not selected:
                 scoped = [row for row in points if isinstance(row, dict)
                           and picked in (row.get("module_codes") or [])] if picked else []
-                scoped = meta_catalog.prefer_secondary(scoped)[:80]
+                scoped = meta_catalog.prefer_leaf(scoped)[:80]
                 if not scoped:
-                    # 模块也没选中时把全部知识点交给模型重选一次，短题干也不留空；
-                    # 有二级标签时不再把一级章节点塞给模型，只有全是章节点才兜底。
-                    scoped = meta_catalog.prefer_secondary(
+                    # 模块也没选中时把全部末级知识点交给模型重选一次，短题干也不留空；
+                    # 二级标签/章节点只是展示胶囊，不借它凑知识点。
+                    scoped = meta_catalog.prefer_leaf(
                         [row for row in points if isinstance(row, dict)])[:300]
                 if scoped and (picked or len(scoped) != len(candidates)):
                     retry_payload = dict(payload)

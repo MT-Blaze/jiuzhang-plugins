@@ -374,6 +374,9 @@ def connect() -> sqlite3.Connection:
         con.row_factory = sqlite3.Row
         con.execute("PRAGMA foreign_keys = ON")
         con.execute("PRAGMA busy_timeout = 5000")
+        # 临时表/语句日志放内存，不走系统 TEMP：TEMP 被安全软件钉住的机器上
+        # 开临时文件会直接报 unable to open database file。
+        con.execute("PRAGMA temp_store = MEMORY")
         try:
             con.execute("PRAGMA journal_mode = WAL")
         except sqlite3.Error:

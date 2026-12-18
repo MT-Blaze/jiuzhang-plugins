@@ -251,7 +251,12 @@ def _bare_page_footer_lines(lines: list[dict[str, Any]],
     median = (heights[middle] if len(heights) % 2
               else (heights[middle - 1] + heights[middle]) / 2)
     limit = median * _BARE_PAGE_HEIGHT_RATIO
-    return [line for line in candidates if line["top"] - line["bottom"] < limit]
+    # 页脚裸页码必须真的在正文最低行之下；OCR 常把末题分式里的分子「1」
+    # 单独认成一行并落在底边带，若它比正文最低行还高，就不是页脚（B-034 Q7）。
+    lowest_body_top = min((float(line["top"]) for line in body), default=0.0)
+    return [line for line in candidates
+            if line["top"] <= lowest_body_top
+            and line["top"] - line["bottom"] < limit]
 
 
 def _required_pages(page_count: int) -> int:

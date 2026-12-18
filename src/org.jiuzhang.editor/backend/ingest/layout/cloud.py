@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import re
 from typing import Any
@@ -33,8 +34,43 @@ _MIME = {".png": "image/png", ".jpg": "image/jpeg",
          ".jpeg": "image/jpeg", ".webp": "image/webp"}
 
 
+async def _local_line_layout(request: dict[str, Any]) -> dict[str, Any] | None:
+    """先走本地 OCR 行链定位题块（PDF）：坐标准、有题号与行文，门禁/跨页/答案页都靠它。
+
+    云端视觉模型对整页千分比坐标很不准，还只能给每页 1..N 的局部序号；把
+    本地行链排前面，云端模型只在这条路探不出时兜底（如非 PDF 或 OCR 失败）。
+    """
+    data = request.get("data")
+    if not isinstance(data, (bytes, bytearray)) or not bytes(data).startswith(b"%PDF"):
+        return None
+    try:
+        from ..recognize import ocr as recognize_ocr
+    except Exception:  # noqa: BLE001 - 本地 OCR 缺装就走云端原路
+        return None
+    try:
+        local = await asyncio.to_thread(
+            recognize_ocr.detect, str(request.get("name") or "原卷.pdf"),
+            bytes(data), request.get("pages") or [], "auto", request.get("on_crash"))
+    except Exception:  # noqa: BLE001 - 本地 OCR 失败不拦云端兜底
+        return None
+    if not isinstance(local, dict) or not local.get("ok") or not local.get("pages"):
+        return None
+    return {
+        "ok": True,
+        "engine": "cloud",
+        "pages": local.get("pages") or {},
+        "columns": local.get("columns") or {},
+        "lines_by_page": local.get("lines_by_page") or {},
+        "status": local.get("status") or [],
+        "detail": "云端 AI OCR 版面：本地 OCR 行链已定位题块（%s）" % str(local.get("detail") or ""),
+    }
+
+
 async def detect(request: dict[str, Any]) -> dict[str, Any]:
-    """逐页问云端要题块；单页失败只丢那一页。"""
+    """整卷 PDF 先用本地 OCR 行链定位；非 PDF/本地探不出再逐页问云端。"""
+    local = await _local_line_layout(request)
+    if local is not None:
+        return local
     binding = ai_center.resolve_task("ocr")
     if not binding.is_configured:
         return _fail("「视觉识别(OCR)」还没指派可用模型，云端版面用不了")

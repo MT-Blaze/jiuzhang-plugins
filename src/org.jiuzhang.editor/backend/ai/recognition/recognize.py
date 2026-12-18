@@ -65,7 +65,7 @@ _SYSTEM_PROMPT_TEMPLATE = (
 - "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（必须严格按下面「难度分档标准」与定档校准判定：先按标准解法判断 property_count、是否实质跨节、是否结构性新定义，再落档；不要因题目较长、计算多、出现参数或前置知识就升档；只有完全无法判断才留空串）
 - "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
-- "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
+- "knowledge_points": 从输入里给出的末级知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；只选与本题考点真正对应的末级条目，不要选二级标签/章节名，也不要为了凑数选只沾字的无关项；没有候选或都不贴切就给空数组
 __DIFFICULTY_RULES__
 - "figures": 题干/选项/解析里的图片清单，没有图就给空数组。每一项：
   {"id":"F1","role":"stem"|"option"|"solution","option_key":"A"|"","image_index":0,
@@ -106,7 +106,7 @@ _SOLVE_SYSTEM_PROMPT_TEMPLATE = r"""你是数学解题助手。老师已经录�
 - "difficulty": "L1" | "L2" | "L3" | "L4" | "L5"（必须严格按下面「难度分档标准」与定档校准判定：先按标准解法判断 property_count、是否实质跨节、是否结构性新定义，再落档；不要因题目较长、计算多、出现参数或前置知识就升档；只有完全无法判断才留空串）
 - "difficulty_reason": "一句话写出判定依据（用到几个性质/是否跨节/是否分类讨论或构造）"
 - "module_code": 从输入里给出的模块候选中选最贴切的一个 code；没有候选或都不合适就留空串
-- "knowledge_points": 从输入里给出的知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；没有候选或都不合适就给空数组
+- "knowledge_points": 从输入里给出的末级知识点候选中选 1–4 个最贴切的（写候选的 id/code/名称）；只选与本题考点真正对应的末级条目，不要选二级标签/章节名，也不要为了凑数选只沾字的无关项；没有候选或都不贴切就给空数组
 __DIFFICULTY_RULES__
 - "option_checks": 选择题必须输出数组并逐个覆盖每个选项：{"key":"A","verdict":"true"|"false","reason":"具体依据"}；
   非选择题给空数组。verdict=true 要写出成立的计算/推导/性质依据；verdict=false 要写出不成立的具体反例或验证；
@@ -237,6 +237,110 @@ def _candidate_context(context: dict[str, Any] | None) -> dict[str, Any]:
     if difficulty:
         result["difficulty"] = difficulty
     return result
+
+
+_KNOWLEDGE_RETRY_PROMPT = r"""你是数学题目知识点标注助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+字段："knowledge_points"：从输入 knowledge_candidates 中选 1–4 个最贴切的知识点（写候选的 id/code/名称）。
+候选全部是末级知识点；只选与本题考点真正对应的条目，不要选二级标签/章节名，也不要为了凑数选只沾字的无关项；都不贴切就给空数组 []。"""
+
+
+async def _fill_missing_knowledge(
+    *,
+    client: OpenAICompatibleProvider,
+    binding: Any,
+    catalog_data: dict[str, Any],
+    context: dict[str, Any],
+    question: dict[str, Any],
+    solution: str,
+    module_code: str,
+    reasoning_difficulty: str,
+) -> tuple[list[str], dict[str, str], int]:
+    """首轮没选中末级知识点时，按已选模块补问一次（只发表该模块的末级知识点）。
+
+    题干字面往往不含知识点名称（如集合题只写 A⊆B、A∪B），词面 top30 候选里
+    不会有「集合间的基本关系」这类末级点；模型首轮会留空或只挑大标签。模块
+    由模型自己判定（通常准确），按模块把该模块的末级点全给出来再选一次即可。
+    """
+    catalog_points = catalog_data.get("knowledge_points") if isinstance(catalog_data, dict) else None
+    ctx_points = context.get("knowledge_points") if isinstance(context, dict) else None
+    raw_points = catalog_points if isinstance(catalog_points, list) and catalog_points else (
+        ctx_points if isinstance(ctx_points, list) else [])
+    raw_points = [row for row in raw_points if isinstance(row, dict)]
+    if not raw_points:
+        return [], {}, 0
+    scoped: list[dict[str, Any]] = []
+    if module_code:
+        scoped = [row for row in raw_points
+                  if module_code in [str(each) for each in (row.get("module_codes") or [])]]
+    scoped = meta_catalog.prefer_leaf(scoped if scoped else raw_points)
+    if not scoped:
+        return [], {}, 0
+    existing = [row for row in (ctx_points if isinstance(ctx_points, list) else [])
+                if isinstance(row, dict)]
+    existing_ids = {str(row.get("id") or row.get("code") or "") for row in existing}
+    scoped_ids = {str(row.get("id") or row.get("code") or "") for row in scoped}
+    if existing_ids and scoped_ids <= existing_ids:
+        return [], {}, 0
+    modules = catalog_data.get("modules") if isinstance(catalog_data, dict) else None
+    if not isinstance(modules, list) or not modules:
+        modules = context.get("modules") if isinstance(context, dict) else []
+    module_name = ""
+    for row in modules if isinstance(modules, list) else []:
+        if isinstance(row, dict) and str(row.get("code") or "") == module_code:
+            module_name = str(row.get("name") or "")
+            break
+    payload: dict[str, Any] = {
+        "stem": str(question.get("stem") or "")[:3000],
+        "question_type": str(question.get("type") or ""),
+    }
+    options = question.get("options")
+    if isinstance(options, list) and options:
+        payload["options"] = [
+            {"key": str(row.get("key") or ""), "content": str(row.get("content") or "")}
+            for row in options[:8] if isinstance(row, dict)]
+    if solution.strip():
+        payload["solution"] = solution[:2000]
+    if module_code:
+        payload["module_code"] = module_code
+        if module_name:
+            payload["module_name"] = module_name
+    payload["knowledge_candidates"] = [
+        {"id": str(row.get("id") or row.get("code") or ""),
+         "code": str(row.get("code") or row.get("id") or ""),
+         "name": str(row.get("name") or "")}
+        for row in scoped if row.get("id") or row.get("code")]
+    try:
+        result = await client.chat_completion(
+            system_prompt=_KNOWLEDGE_RETRY_PROMPT,
+            user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
+            temperature=0.1,
+            max_tokens=400,
+            task=binding.task,
+            reasoning_difficulty=reasoning_difficulty,
+        )
+    except Exception as exc:  # noqa: BLE001 - 补问失败不影响主结果
+        logger.warning("知识点补问失败：%s", exc)
+        return [], {}, 0
+    used = result.get("usage") or {}
+    tokens = int(used.get("prompt_tokens") or 0) + int(used.get("completion_tokens") or 0)
+    try:
+        data = wire.loads(_strip_fences(str(result.get("content") or "")))
+    except (TypeError, ValueError):
+        logger.warning("知识点补问返回非 JSON：%s", str(result.get("content") or "")[:200])
+        return [], {}, tokens
+    raw = None
+    if isinstance(data, dict):
+        raw = data.get("knowledge_points")
+        if raw is None and data.get("knowledge_point_ids") is not None:
+            raw = data.get("knowledge_point_ids")
+    elif isinstance(data, list):
+        raw = data
+    if raw is None:
+        return [], {}, tokens
+    normalized = fields.normalize_ai_fields(
+        {"knowledge_points": raw}, {"knowledge_points": scoped}, [])
+    return (list(normalized.get("knowledge_point_ids") or []),
+            dict(normalized.get("knowledge_names") or {}), tokens)
 
 
 def _mark_answer(question: dict[str, Any], task: str) -> dict[str, Any]:
@@ -734,6 +838,23 @@ async def solve(context: dict[str, Any] | None = None,
     solution_text = str(solver_doc.get("solution") or "")
     if solver_doc.get("images"):
         question["images"] = solver_doc["images"]
+    module_code = str(normalized.get("module_code") or "")
+    if normalized["knowledge_point_ids"] and not meta_catalog.points_match_module(
+            normalized["knowledge_point_ids"],
+            (context or {}).get("knowledge_points") if isinstance(context, dict) else [],
+            module_code):
+        # 模型选了模块，却挑了候选里别的模块的点（词面 top30 的无关项）：当没选，按模块补问。
+        normalized["knowledge_point_ids"] = []
+        normalized["knowledge_names"] = {}
+    if not normalized["knowledge_point_ids"]:
+        retry_ids, retry_names, _retry_tokens = await _fill_missing_knowledge(
+            client=client, binding=binding, catalog_data=catalog_data,
+            context=context or {}, question=question, solution=solution_text,
+            module_code=module_code,
+            reasoning_difficulty=reasoning_difficulty)
+        if retry_ids:
+            normalized["knowledge_point_ids"] = retry_ids
+            normalized["knowledge_names"] = retry_names
     old_kind = question["type"]
     type_source = "ai"
     type_conflict = old_kind in QUESTION_TYPES and old_kind != kind
@@ -868,11 +989,22 @@ async def recognize(
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
 
         content = str(result.get("content") or "")
+        if not content.strip():
+            if attempt == 0:
+                corrective = "\n上一次没有返回任何内容（choices 为空）。请重新看题，只输出完整 JSON 对象。"
+                continue
+            return {"ok": False, "detail": "模型没有返回任何内容（服务端可能拦下或空响应）"}
         try:
             document = wire.loads(_strip_fences(content))
         except (TypeError, ValueError):
+            if attempt == 0:
+                corrective = "\n上一次没有返回可解析的 JSON。请只输出一个完整 JSON 对象，不要 Markdown 代码块。"
+                continue
             return {"ok": False, "detail": "模型没有返回可解析的 JSON：" + content[:500]}
         if not isinstance(document, dict):
+            if attempt == 0:
+                corrective = "\n上一次返回的 JSON 不是对象。请只输出一个 JSON 对象。"
+                continue
             return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
         if not str(document.get("stem") or "").strip():
             return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
@@ -895,6 +1027,23 @@ async def recognize(
             }
         if not question["stem"]:
             return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
+        module_code = str(question.get("module_code") or "")
+        if question.get("knowledge_point_ids") and not meta_catalog.points_match_module(
+                question.get("knowledge_point_ids"),
+                raw_context.get("knowledge_points") if isinstance(raw_context, dict) else [],
+                module_code):
+            question.pop("knowledge_point_ids", None)
+            question.pop("knowledge_names", None)
+        if not question.get("knowledge_point_ids"):
+            retry_ids, retry_names, _retry_tokens = await _fill_missing_knowledge(
+                client=client, binding=binding, catalog_data=catalog_data,
+                context=raw_context, question=question,
+                solution=str(question.get("solution") or ""),
+                module_code=module_code,
+                reasoning_difficulty=reasoning_difficulty)
+            if retry_ids:
+                question["knowledge_point_ids"] = retry_ids
+                question["knowledge_names"] = retry_names
         _mark_answer(question, binding.task)
         source = build_exam_source(question)
         note = str(result.get("note") or "")[:200]

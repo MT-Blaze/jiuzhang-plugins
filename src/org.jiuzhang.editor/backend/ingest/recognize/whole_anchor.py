@@ -42,6 +42,9 @@ _BARE_LABEL_RE = re.compile(r"^\s*([A-Ha-hＡ-Ｈ])\s*[.．、:：)）]?\s*$")
 # 公式内部与 LaTeX 命令名里的字母/数字不碰。
 _INLINE_LABEL_CANDIDATE = re.compile(r"([A-HＡ-Ｈ])\s*[.．、:：)）]")
 _INLINE_LABEL_BOUNDARY = set(" \t\u3000\u00a0；;：:（(）)】]},，、")
+# 选项 A 紧贴在题干汉字后面（B-037 第 11 题：`则下列结论正确的是A.b<c B.a<b…`）：
+# 只对 A 这一个链头放宽，且仍要凑齐 A→B→C→D 连续链才拆。
+_CJK_BEFORE_LABEL = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 _CHOICE_CHAIN = ("A", "B", "C", "D")
 _IMAGE_LINE_RE = re.compile(
     r"^\s*(?:" + _IMAGE_REF_RE.pattern + "|" + _HTML_IMAGE_RE.pattern + r")\s*$", re.I)
@@ -146,7 +149,8 @@ def _line_option_candidates(line: str, spans: list[tuple[int, int, bool]]
                 continue
             token_start = start
         elif position > 0 and line[position - 1] not in _INLINE_LABEL_BOUNDARY:
-            continue
+            if not (key == "A" and _CJK_BEFORE_LABEL.match(line[position - 1])):
+                continue
         candidates.append({
             "key": key, "token_start": token_start,
             "label_end": match.end(), "delimiter": delimiter,

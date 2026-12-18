@@ -44,6 +44,18 @@
     return svg;
   }
 
+  /** 解析是否还在跑：route.done===false 是显式标记；刚开工的扫描批次可能只落了
+   *  started_at + progress/phase 还没来得及写 done（B-057 空批次 0/0 显示成已完成的根因）。
+   *  老批次只有 started_at 一个键（探针 legacy 行）不算在跑，仍不打状态标。 */
+  function isRouteRunning(route) {
+    if (!route || typeof route !== "object") return false;
+    if (route.done === true) return false;
+    if (route.done === false) return true;
+    if (route.phase) return true;
+    if (route.recognize_progress) return true;
+    return Array.isArray(route.progress) && route.progress.length > 0;
+  }
+
   function create(deps) {
     var batchListEl = deps.batchListEl;
     var batchesEl = deps.batchesEl;
@@ -118,7 +130,8 @@
    *  老批次 route 为空不算识别中，不打标；失败由原有失败徽标表达，不影响 done 的对号。 */
   function batchRecogState(card) {
     var route = (card && card.route && typeof card.route === "object") ? card.route : null;
-    if (route && (route.done === true || route.done === false)) return route.done ? "done" : "running";
+    if (route && route.done === true) return "done";
+    if (isRouteRunning(route)) return "running";
     return (card && card.queued) ? "waiting" : "";
   }
 
@@ -268,9 +281,10 @@
   }
 
   /** 审核完成＝待审归零且不是纯图卷待框选（与卡片变灰同一判据）；
-   *  解析还没开工的（已排队）不算完成。 */
+   *  解析还没开工的（已排队）或解析仍在跑的不算完成。 */
   function batchDone(card) {
-    return (Number(card.pending_count) || 0) === 0 && !card.page_only && !card.queued;
+    return (Number(card.pending_count) || 0) === 0 && !card.page_only && !card.queued
+      && !isRouteRunning(card && card.route);
   }
 
   /** 名称列：中文按拼音序（zh-Hans-CN），数字按数值；不自己造比较函数。 */
@@ -528,5 +542,6 @@
     };
   }
 
-  global.JzoEditorBatchView = { create: create, icon: batchIcon };
+  global.JzoEditorBatchView = { create: create, icon: batchIcon,
+    isRouteRunning: isRouteRunning };
 })(window);

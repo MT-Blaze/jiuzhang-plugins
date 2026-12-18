@@ -39,6 +39,10 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA journal_mode = WAL")
+    # 临时表/触发器语句日志一律放内存：部分机器的系统 TEMP 被安全软件钉住，
+    # SQLite 开临时文件失败会回 OperationalError: unable to open database file
+    # （写入带触发器的 questions 时必现，导致存入主库 500）。同 migrate_v23/v24。
+    conn.execute("PRAGMA temp_store = MEMORY")
     return conn
 
 

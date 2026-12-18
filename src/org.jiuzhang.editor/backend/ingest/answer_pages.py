@@ -475,37 +475,100 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
     pages = detect_answer_pages(page_images, items,
                                 (layout or {}).get("lines_by_page"), stored_route)
     tail = _mineru_tail(route)
-    if not tail.strip():
-        if pages:
-            _warn(route, "答案页 %d 页未回填：本批没有 MinerU 返回的整卷文本"
-                  % len(pages))
-        return {"handled": False}
-    expected = _expected_numbers(items)
-    conflicts: list[str] = []
-    max_no = max(expected) if expected else 99
-    entries = solutions.parse(tail, detailed=True, conflicts=conflicts,
-                              max_no=max_no, kinds=_kind_of(items))
-    records = _entry_records(entries)
-    gaps = _gaps_of(expected, records)
     stats: dict[str, Any] = {"calls": 0, "prompt_tokens": 0,
                              "completion_tokens": 0}
-    notes: list[str] = list(conflicts)
-    if gaps:
-        binding = ai_center.resolve_task("solve")
-        if binding.is_configured:
-            attributed = await _attribute_with_ai(
-                tail, items, set(gaps), _client(binding), stats, notes)
-            for number, record in attributed.items():
-                target = records.setdefault(number, {
-                    "no": number, "answer": "", "solution": ""})
-                if not target["answer"] and record["answer"]:
-                    target["answer"] = record["answer"]
-                if not target["solution"] and record["solution"]:
-                    target["solution"] = record["solution"]
-        else:
-            notes.append("答案区归属判定未执行：未指派可用的文本模型（解题）")
+    notes: list[str] = []
+    extra_cost: dict[str, Any] = {}
+    # 答案页是整页速查表/答案册时，MinerU 常把多题压成一行（B-036「1. A2. A3.…」）；
+    # 视觉模型整页逐字转录更稳，所以表格型答案页优先走视觉（未配视觉模型再回退 MinerU）。
+    table_pages = bool(pages) and all(
+        str(page.get("role") or "") == "table" for page in pages)
+    vision_binding = ai_center.resolve_task("ocr") if (not tail.strip() or table_pages) else None
+    use_vision = (not tail.strip()) or (
+        table_pages and vision_binding is not None and vision_binding.is_configured)
+    if use_vision:
+        if not pages:
+            return {"handled": False}
+        # 没有 MinerU 整卷原文（云端 AI OCR / 本地 VLM 等），或答案页是整页表格时，
+        # 答案页由视觉模型整页逐字转录，再走同一套 answer_join 校验与回填。
+        from . import answer_pages_vision
+
+        binding = vision_binding or ai_center.resolve_task("ocr")
+        if not binding.is_configured:
+            _warn(route, "答案页 %d 页未识别：未指派【视觉识别(OCR)】可用模型，未回填"
+                  % len(pages))
+            return {"handled": False, "pages": pages}
+        outcome = await answer_pages_vision.recognize_page_batch(pages, binding=binding)
+        stats = {"calls": int(outcome["calls"]),
+                 "prompt_tokens": int(outcome["prompt_tokens"]),
+                 "completion_tokens": int(outcome["completion_tokens"])}
+        notes = list(outcome["notes"])
+        extra_cost = {"elapsed_ms": int(outcome.get("elapsed_ms") or 0)}
+        roles = {int(page["page"]): str(page.get("role") or "") for page in pages}
+        by_page: dict[int, list[dict[str, Any]]] = {}
+        for entry in outcome["answers"]:
+            try:
+                page_no = int(entry.get("page") or 0)
+            except (TypeError, ValueError):
+                page_no = 0
+            by_page.setdefault(page_no, []).append(entry)
+        # 整页只有结论、没有任何过程（如速查表/简明答案页）→ answer_only：
+        # 解答题的多小问结论也留在 answer，不被 answer_join 当解析挪进 solution。
+        concise_pages = {
+            page_no for page_no, rows in by_page.items()
+            if rows and all(not str(row.get("solution") or "").strip() for row in rows)
+        }
+        records: dict[int, dict[str, Any]] = {}
+        for entry in outcome["answers"]:
+            number = int(entry["no"])
+            page_no = int(entry.get("page") or 0) if str(entry.get("page") or "").isdigit() else 0
+            target = records.setdefault(number, {
+                "no": number, "answer": "", "solution": ""})
+            if not target["answer"] and entry["answer"]:
+                target["answer"] = entry["answer"]
+            if not target["solution"] and entry["solution"]:
+                target["solution"] = entry["solution"]
+            if roles.get(page_no) == "table" or page_no in concise_pages:
+                target["answer_only"] = True
+        if not outcome["ok"]:
+            for note in notes:
+                _warn(route, note)
+            route["answer_pages"] = {
+                "source": "vision",
+                "pages": [page["page"] for page in pages],
+                "roles": {page["page"]: page["role"] for page in pages},
+                "calls": stats["calls"],
+                "answered": 0,
+                **extra_cost,
+            }
+            return {"handled": False, "pages": pages}
+        source = "vision"
+    else:
+        expected = _expected_numbers(items)
+        conflicts: list[str] = []
+        max_no = max(expected) if expected else 99
+        entries = solutions.parse(tail, detailed=True, conflicts=conflicts,
+                                  max_no=max_no, kinds=_kind_of(items))
+        records = _entry_records(entries)
+        gaps = _gaps_of(expected, records)
+        notes = list(conflicts)
+        if gaps:
+            binding = ai_center.resolve_task("solve")
+            if binding.is_configured:
+                attributed = await _attribute_with_ai(
+                    tail, items, set(gaps), _client(binding), stats, notes)
+                for number, record in attributed.items():
+                    target = records.setdefault(number, {
+                        "no": number, "answer": "", "solution": ""})
+                    if not target["answer"] and record["answer"]:
+                        target["answer"] = record["answer"]
+                    if not target["solution"] and record["solution"]:
+                        target["solution"] = record["solution"]
+            else:
+                notes.append("答案区归属判定未执行：未指派可用的文本模型（解题）")
+        source = "mineru"
     cost = {
-        "source": "mineru",
+        "source": source,
         "pages": [page["page"] for page in pages],
         "roles": {page["page"]: page["role"] for page in pages},
         "calls": int(stats["calls"]),
@@ -513,6 +576,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
         "completion_tokens": int(stats["completion_tokens"]),
         "answered": sum(1 for record in records.values()
                         if record["answer"] or record["solution"]),
+        **extra_cost,
     }
     payload = [record for _number, record in sorted(records.items())]
     if not payload:
@@ -563,8 +627,9 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
             _warn(route, "答案页回填写回失败（%s），补好的 %d 题未落库"
                   % (exc, len(unique)), severity="error")
             return {"handled": True, "pages": pages, "cost": cost}
-    summary = ("答案页回填（MinerU 原文）：补 %d 题（第 %s 题）"
-               % (len(filled_numbers), _numbers(filled_numbers)))
+    source_label = "MinerU 原文" if source == "mineru" else "答案页整页识别"
+    summary = ("答案页回填（%s）：补 %d 题（第 %s 题）"
+               % (source_label, len(filled_numbers), _numbers(filled_numbers)))
     if plan_data["missing_answer_numbers"]:
         summary += "；答案区没覆盖第 %s 题" % _numbers(plan_data["missing_answer_numbers"])
     if plan_data["dropped"]:

@@ -43,6 +43,7 @@ from typing import Any
 
 from jzo_plugin_sdk import wire
 from ..ingest import answer_extract
+from ..ingest.answer_join import strip_relative_images
 from ..ingest.intake import math_wrap, notation
 from .dedupe import engine as dedupe
 from .dedupe import exam_dup
@@ -439,6 +440,14 @@ def _prepare_document(payload: Any, assets: Any,
     # 题面与选项走保守口径；解析与答案允许把裸 LaTeX 命令包成公式，否则答案栏
     # 与解析会把 ``\frac`` 原样露出来。已有公式段与作答位不动，重复执行不变。
     math_wrap.apply_document(document)
+    # 未落盘的相对图片引用（如 MinerU 的 ![](images/xxx.jpg)）在入库前统一摘掉：
+    # 前端只认 /static、asset:// 等托管地址，留着只会渲染成「（配图未落盘）」。
+    for _field in ("stem", "solution"):
+        if isinstance(document.get(_field), str):
+            document[_field] = strip_relative_images(document[_field])
+    for _option in document.get("options") or []:
+        if isinstance(_option, dict) and isinstance(_option.get("content"), str):
+            _option["content"] = strip_relative_images(_option["content"])
     # 只有解析也能进池子（2026-12-08 主公裁）：能从解析里认出答案就补上去并挂
     # answer_from = "solution" 的来源标记；认不出就让它空着。解答/证明题的答案
     # 本来就是解析本身，一条都不抽。这一步必须在契约校验之前——抽出来的答案要过同一道校验。

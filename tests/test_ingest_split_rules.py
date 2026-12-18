@@ -217,6 +217,23 @@ class PageInternalSplitTest(unittest.TestCase):
         self.assertGreater(q2["y"] + q2["h"], 690)
         self.assertLess(q2["y"] + q2["h"], PIXEL_H * 0.97)
 
+    def test_ocr_pixel_rows_with_skewed_left_margins_keep_heads(self):
+        # B-038：OCR 行坐标是像素（page_width==pixel_width），页眉/倾斜让题号行
+        # 比页面最左行偏 50–130px；按像素口径放大左沿容差后 1/2/3 题都要认出来。
+        lines = [
+            {**_line("考试说明：本试卷分选择题和非选择题两部分", 4400, 4300),
+             "left": 32.0, "right": 2800.0},
+            {**_line("1. 设集合 A={1,2}.", 3000, 2900),
+             "left": 105.0, "right": 2700.0},
+            {**_line("2. 命题的否定为（ ）", 2600, 2500),
+             "left": 121.0, "right": 2700.0},
+            {**_line("3. 阶梯水价如表所示.", 2200, 2100),
+             "left": 155.0, "right": 2700.0},
+        ]
+        result = regions._question_regions(
+            lines, 3000.0, 4500.0, 3000, 4500)
+        self.assertEqual([item["no"] for item in result], [1, 2, 3])
+
     def test_same_top_thin_box_does_not_overlap_next_question(self):
         lines = [
             _line("13. 已知函数 f(x)=x+1.", 500, 450),

@@ -3,8 +3,9 @@
    整块独立，删掉本文件与 index.html 的引用、src_card_tools.css 入口、
    ui_split_board.js 及 split_board_* / split_board_portal.js 模块即下架。 */
 
-/* 顶层 portal：插件舞台 .ed-root 由脚本钉回原舞台矩形，html/body 透明。
-   开/关瞬间的同步由 split_board_portal.js 注入的媒体查询负责，这里只留类名状态。 */
+/* 顶层 portal：插件舞台 .ed-root 钉回原舞台矩形，html/body 透明。
+   定位值只走 html.ed-sb-portal 这个单一开关＋CSS 变量：去掉类名根节点立刻回普通流，
+   不再依赖「iframe 是否恰好缩回旧尺寸」的媒体查询，也不会在关闭握手丢失时残留内联定位。 */
 html.ed-sb-portal-wait,
 html.ed-sb-portal-wait body,
 html.ed-sb-portal,

@@ -183,9 +183,9 @@ def _ink(arr: Any) -> bytearray:
     return bytearray((arr.min(axis=2) < 245).any(axis=1).astype(np.uint8))
 
 
-def _analyze(engine: Any, arr: Any, first_page: bool) -> dict[str, Any]:
-    import numpy as np
-    rows = _rows(engine, arr)
+def _analyze_rows(rows: list[dict[str, Any]], arr: Any,
+                  first_page: bool) -> dict[str, Any]:
+    """行清单 → 题块（不含再跑 OCR）。分块复检把多块结果合回来时也走这里。"""
     height, width = arr.shape[:2]
     up, _fixed = _repair_dotless(_up_lines(rows, height))
     regions, columns, score = _chain(up, width, height, _ink(arr), first_page)
@@ -193,6 +193,62 @@ def _analyze(engine: Any, arr: Any, first_page: bool) -> dict[str, Any]:
     median = ratios[len(ratios) // 2] if ratios else 99.0
     return {"rows": rows, "regions": regions, "columns": columns,
             "score": score, "median": median, "rot": 0}
+
+
+def _analyze(engine: Any, arr: Any, first_page: bool) -> dict[str, Any]:
+    return _analyze_rows(_rows(engine, arr), arr, first_page)
+
+
+# 分块复检（2026-12-17，B-033 扫描卷实测）：整页 RapidOCR 在低清扫描页上会漏检
+# 个别整行（第 2 页漏了第 10、13 题的行首），题号链出现缺号。把页图按横向窄条
+# 切开再 OCR：短边变短后 det 前处理会把文字放大，漏掉的行就能认出来；相邻条
+# 留足重叠，跨条的文字至少有一条完整包住，按框重叠去重后并回整页坐标。
+_TILE_HEIGHT = 800
+_TILE_OVERLAP = 120
+
+
+def _rows_tiled(engine: Any, arr: Any, tile_height: int = _TILE_HEIGHT,
+                overlap: int = _TILE_OVERLAP) -> list[dict[str, Any]]:
+    height = int(arr.shape[0])
+    if height <= tile_height:
+        return _rows(engine, arr)
+    rows: list[dict[str, Any]] = []
+    top = 0
+    while top < height:
+        bottom = min(height, top + tile_height)
+        for row in _rows(engine, arr[top:bottom]):
+            shifted = dict(row)
+            shifted["y0"] = row["y0"] + top
+            shifted["y1"] = row["y1"] + top
+            rows.append(shifted)
+        if bottom >= height:
+            break
+        top += tile_height - overlap
+    return _dedupe(rows)
+
+
+def _gap_count(numbers: list[int]) -> int:
+    return sum(1 for previous, current in zip(numbers, numbers[1:])
+               if current > previous + 1)
+
+
+def _heads_improved(new: list[int], old: list[int]) -> bool:
+    """缺号变少、且不能比整页少认行首，才算分块复检有收益。"""
+    if not new:
+        return False
+    if old and len(new) < len(old):
+        return False
+    return (_gap_count(new), -len(new)) < (_gap_count(old), -len(old))
+
+
+def _tiled_merge(engine: Any, arr: Any, base_rows: list[dict[str, Any]],
+                 first_page: bool) -> dict[str, Any] | None:
+    """整页行清单＋分块行清单并集 → 重新切块；分块没认出任何行时返回 None。"""
+    tile_rows = _rows_tiled(engine, arr)
+    if not tile_rows:
+        return None
+    merged = _dedupe(list(base_rows) + tile_rows)
+    return _analyze_rows(merged, arr, first_page)
 
 
 def _orient(engine: Any, arr: Any, first_page: bool) -> dict[str, Any]:
@@ -295,12 +351,23 @@ def detect(name: str, data: bytes,
         # 答案/解析区从 1 重新编号：题号回跳不是漏号，别为它反复起准档。
         if (not answer_mode and previous_max >= 8 and 0 < first_head <= 3):
             answer_mode = True
-        needs_medium = (
+        needs_retry = (
             auto_tier and not answer_mode
             and ((heads and _has_gap(heads))
                  or (not heads and bool(result["rows"])))
         )
-        if needs_medium:
+        if needs_retry and result["rot"] == 0:
+            # 先试快档分块复检（B-033 扫描卷：整页漏行的页分块后补齐，免起 90s 准档）。
+            tiled = _tiled_merge(engine, arr, result["rows"], page_no == 1)
+            tiled_heads = _head_numbers(tiled["rows"]) if tiled else []
+            if tiled and _heads_improved(tiled_heads, heads):
+                result = tiled
+                heads = tiled_heads
+                status.append({"text": "第 %d 页题号缺号，已用分块 OCR 复检补齐" % page_no,
+                               "level": "info"})
+                needs_retry = ((heads and _has_gap(heads))
+                               or (not heads and bool(result["rows"])))
+        if needs_retry:
             try:
                 alt = _orient(_engine("medium"), arr, page_no == 1)
                 alt_heads = _head_numbers(alt["rows"])

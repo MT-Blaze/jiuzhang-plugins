@@ -142,6 +142,11 @@ _VOLUME_HEAD_RE = re.compile(
 # 答案速查行：「1-4 BBDA 5-8 DCCA」，容忍全角数字/字母与空格。
 _ANSWER_KEY_RE = re.compile(
     r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
+# 答案区没有「参考答案」标题、直接以「1.B 【解析】…」重新从 1 编号（B-037 双鸭山）：
+# 题号已在前面题面出现过、且小于当前最大题号时，判为答案区起点截断。
+_ANSWER_RESTART_RE = re.compile(
+    r"^\s*#{0,6}\s*(\d{1,2})\s*[.．、:：]\s*"
+    r"(?:[A-H]{1,8}(?![A-Za-z])|【(?:解析|答案|详解|分析)】)")
 # 卷首「注意事项：1. … 5. …」的编号不是题号（B-030 实测：五条说明被当成 1～5 题，
 # 真题 1～5 又因同号被并进第 5 块）。从说明标题开始跳过，直到出现正式大节标题。
 _INSTRUCTION_HEAD_RE = re.compile(
@@ -189,13 +194,31 @@ def _section_of(line: str) -> tuple[str, str]:
         return "", ""
     from jzo_plugin_sdk.content import question_text
 
-    if not question_text.is_section_head(text):
-        return "", ""
-    kind = question_text.section_kind(text)
+    label = ""
+    if question_text.is_section_head(text):
+        kind = question_text.section_kind(text)
+    else:
+        # 括号编号的大题标题（B-038「## (二)多项选择题（共4小题…）」）底座
+        # section_head 不认；转成「二、多项选择题」再问同一份题型映射。
+        paren = re.match(
+            r"^[（(]\s*([一二三四五六七八九十]{1,2})\s*[)）]\s*"
+            r"(单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|"
+            r"填空题|解答题|证明题|单项选择|多项选择|不定项选择|选择|填空|解答|证明)",
+            text)
+        if not paren:
+            return "", ""
+        label = "(" + paren.group(1) + ")"
+        kind = question_text.section_kind(paren.group(1) + "、" + paren.group(2))
     if not kind:
         return "", ""
+    # 新高考卷常写「二、选择题：…有多项符合题目要求」：section_head 只看标题词
+    # 会归单选，说明文字已明确多选，按多选收（B-037 第 9/10 题）。
+    if kind == "single_choice" and ("多项符合" in text or "有多项" in text
+                                    or "部分选对" in text):
+        kind = "multiple_choice"
     head = re.match(r"([一二三四五六七八九十]{1,2})", text)
-    label = head.group(1) if head else text[:4]
+    if not label:
+        label = head.group(1) if head else text[:4]
     return kind, label + "|" + kind
 
 
@@ -241,6 +264,12 @@ def split_with_tail_kinds(
             break
         if _VOLUME_HEAD_RE.match(line):
             continue
+        restart = _ANSWER_RESTART_RE.match(line)
+        if restart and blocks:
+            restart_no = int(restart.group(1))
+            if max(seen) > restart_no:
+                cut = index
+                break
         kind, title = _section_of(line)
         if kind:
             if title in sections:  # 同名小节第二次出现＝答案区从头再来
@@ -623,7 +652,8 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         if match:
             queues.setdefault(int(match.group()), []).append(index)
     # 无号题（原卷/ Markdown 里没有题号）按本地页区域文字锚点切出，只搬原文。
-    parsed, repairs = repair_with_kinds(parsed, sorted(queues), region_anchors(batch_id))
+    anchors = region_anchors(batch_id)
+    parsed, repairs = repair_with_kinds(parsed, sorted(queues), anchors)
     if repairs:
         route["markdown_repairs"] = repairs
     route["markdown_questions"] = [number for number, _text, _kind in parsed]
@@ -669,22 +699,35 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         # 云端题干图只作正文原位补充。图片字节随 save_back 落进
         # pending_assets/，uri 由 save_draft 统一改写。
         if base:
-            document = recognize_shared.merge_local(document, base)
+            document = recognize_shared.merge_local(
+                document, base, question_no=number)
+        if (not document.get("options")
+                and str(document.get("type") or "") in ("single_choice", "multiple_choice")):
+            # MinerU 偶尔漏掉整行选项（B-038 Q7 只剩①②③④）：本地 OCR 区域文字里有
+            # A-D 时补回选项，避免选择题因「必须提供选项」被契约整题拒收。
+            picked = _options_from_anchor(anchors.get(number), number, section)
+            if picked:
+                document["options"] = picked
+        document_package = _augment_package_images(
+            base, package_images, stem_refs, option_refs)
         stem_assets = attach_stem_images(
-            document, stem_refs, package_images,
+            document, stem_refs, document_package,
             layout=package_layout, page_no=page_no or None,
             pages=package_pages)
-        option_assets = attach_option_images(document, option_refs, package_images)
+        option_assets = attach_option_images(document, option_refs, document_package)
         entry = entries.get(number)
         if entry is not None:
             from ..intake import text as intake_text
 
             intake_text.apply_entry(document, entry, backfill_notes)
         # 解析图要等答案区回填之后才出现在 solution 里，同一包字节一起落盘。
-        solution_assets = attach_solution_images(document, package_images)
+        document_package = _augment_package_images(
+            base, document_package, solution_text=document.get("solution"))
+        solution_assets = attach_solution_images(document, document_package)
         item = items[index] if index is not None else {"page_no": page_no or 1}
         if index is None:
-            # 本地没切出这一题：仍按云端题干/选项/答案建题，缺的只是本地对照图。
+            # 本地没切出图只是缺对照图：题干/选项/答案仍以整卷文本为准，
+            # 不逐题记 warn（B-038 页倾斜导致的缺图曾被放大成整批失败）。
             _mark_local_missing(document, number)
         failure: list[str] = []
         if recognize_shared.save_back(item, document, batch_id,
@@ -693,11 +736,6 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             whole_text.mark(route, number, "whole")
             if index is None:
                 missing_local.append(number)
-                _append_failure(
-                    route, MISSING_IMAGE_STEP,
-                    "整卷第 %d 题云端认出、本地未切出图：已按云端题干/答案建题，"
-                    "缺本地对照图，建议对照原卷核对" % number,
-                    severity="warn", code=MISSING_IMAGE_CODE, question_no=number)
             else:
                 filled_indexes.append(index)
         else:
@@ -734,6 +772,101 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             "missing_local": missing_local,
             "detail": "" if filled == total_cloud
                       else "只有 %d/%d 道回来了" % (filled, total_cloud)}
+
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)")
+_INLINE_IMAGE_ID_PREFIXES = ("img_auto_", "img_crop_", "img_split_")
+
+
+def _asset_bytes(uri: Any) -> bytes:
+    """池内待审资产地址 → 原始字节；读不到返回空串，绝不造图。"""
+    text = str(uri or "")
+    if not text.startswith("/static/pending/"):
+        return b""
+    try:
+        from ...pending import assets
+
+        return assets.asset_path(text.rsplit("/", 1)[-1]).read_bytes()
+    except Exception:  # noqa: BLE001 - 旧资产丢了就交给正常缺图路径
+        return b""
+
+
+def _augment_package_images(base: Any, package: Any, stem_refs: Any = None,
+                            option_refs: Any = None,
+                            solution_text: Any = None) -> dict[str, bytes]:
+    """整卷结果包缺图时，用本地旧题的整卷内嵌图补齐（重切/重跑不丢配图）。
+
+    本地单题裁图（img_auto_/img_crop_/img_split_）永远不冒充整卷内嵌图；
+    只按题干、选项、解析三类顺序回填整卷 Markdown 里的同位置引用。
+    """
+    merged = dict(package) if isinstance(package, dict) else {}
+    if not isinstance(base, dict) or not base:
+        return merged
+    stem: list[str] = []
+    option: dict[str, list[str]] = {}
+    solution: list[str] = []
+    for image in base.get("images") or []:
+        if not isinstance(image, dict):
+            continue
+        uri = str(image.get("uri") or "")
+        image_id = str(image.get("id") or "")
+        if not uri or image_id.startswith(_INLINE_IMAGE_ID_PREFIXES):
+            continue
+        role = str(image.get("role") or "")
+        if role == "option":
+            key = str(image.get("option_key") or "").upper()
+            if key:
+                option.setdefault(key, []).append(uri)
+        elif role == "solution":
+            solution.append(uri)
+        elif role in ("", "stem"):
+            stem.append(uri)
+
+    def fill(refs: list[str], uris: list[str]) -> None:
+        for ref, uri in zip(refs, uris):
+            ref = str(ref or "")
+            if ref and ref not in merged:
+                data = _asset_bytes(uri)
+                if data:
+                    merged[ref] = data
+
+    if isinstance(stem_refs, dict):
+        ordered = [stem_refs[pos] for pos in sorted(stem_refs)]
+        fill(ordered, stem)
+    if isinstance(option_refs, dict):
+        for key, refs in option_refs.items():
+            fill([str(ref) for ref in (refs or [])],
+                 option.get(str(key or "").upper(), []))
+    text = str(solution_text or "")
+    if text:
+        refs = _MD_IMAGE_RE.findall(text)
+        relative = [ref for ref in refs if not ref.startswith(_INLINE_IMAGE_ID_PREFIXES)
+                    and not ref.startswith("/static/") and "://" not in ref]
+        fill(relative, solution)
+    return merged
+
+
+def _options_from_anchor(anchor: Any, number: int, section: str = "") -> list[dict[str, str]]:
+    """本地 OCR 区域原文 → 选项清单（仅整卷 Markdown 选项缺失时兜底）。"""
+    if not str(anchor or "").strip():
+        return []
+    try:
+        parsed, _refs = document_of_with_images(str(anchor), number, section)
+    except Exception:  # noqa: BLE001 - 兜底解析失败就保持缺选项原样
+        return []
+    options: list[dict[str, str]] = []
+    for option in parsed.get("options") or []:
+        key = str(option.get("key") or "").strip().upper()
+        content = str(option.get("content") or "").strip()
+        lines = [line for line in content.splitlines() if line.strip()]
+        # 区域文字可能把下一题公式碎片（纯数字行）一起带进来，从选项尾剥掉。
+        while len(lines) > 1 and re.fullmatch(
+                r"[0-9０-９\s.,，+＋\-−*/×xX()（）]+", lines[-1].strip()):
+            lines.pop()
+        content = "\n".join(lines).strip()
+        if key and content:
+            options.append({"key": key, "content": content})
+    return options if len(options) >= 2 else []
+
 
 def _mark_local_missing(document: dict[str, Any], number: int) -> None:
     """在题目的编辑器扩展里落下「本地未切图」标记（审核页据此亮提醒）。"""

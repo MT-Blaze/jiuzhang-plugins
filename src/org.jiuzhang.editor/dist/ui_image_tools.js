@@ -28,9 +28,11 @@
     // 圆圈 + 斜杠：一眼看出「这张图不要」。
     blacklist: "M12 4.5a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15zM7 17 17 7",
     trash: "M4 7h16M9.5 4.5h5V7h-5z"
-      + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6"
+      + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
+    // 裁切框：两条直角边交叉，表示从原卷上重新框一块。
+    recrop: "M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"
   };
-  var GLYPHS = { "zoom-in": "＋", "zoom-out": "－", blacklist: "⊘", trash: "删" };
+  var GLYPHS = { "zoom-in": "＋", "zoom-out": "－", blacklist: "⊘", trash: "删", recrop: "切" };
 
   // 两颗红按钮都要二次确认：删除只摘本题，拉黑还要落库。文案分开写，
   // 老师一眼能看出自己点的是哪一件事，不会被「拉黑必删除」吓错。
@@ -58,6 +60,7 @@
     var refreshRow = deps.refreshRow || function () {};
     var refreshSourceCell = deps.refreshSourceCell || function () {};
     var markDirty = deps.markDirty || function () {};
+    var recropImage = deps.recropImage || null;
     var doc = deps.document || global.document;
     var win = deps.window || global;
     var batchIcon = deps.icon || global.JzoEditorBatchView && global.JzoEditorBatchView.icon;
@@ -423,10 +426,15 @@
       var zoomOut = button("zoom-out", "缩小", "zoom-out");
       var blacklist = button("blacklist", "加入黑名单", "blacklist");
       var remove = button("delete", "删除", "trash");
+      var recrop = button("recrop", "重新切图", "recrop");
+      recrop.className += " is-wide";
+      var recropLabel = el("span", "ed-img-tool-label", "重新切图");
+      recrop.appendChild(recropLabel);
       toolbar.appendChild(zoomIn);
       toolbar.appendChild(zoomOut);
       toolbar.appendChild(blacklist);
       toolbar.appendChild(remove);
+      toolbar.appendChild(recrop);
 
       var info = {
         block: block, img: img, item: item, index: index,
@@ -461,7 +469,7 @@
         if (!uri) { toast("这张图没有托管地址，无法加入黑名单"); return; }
         openConfirm("blacklist", blacklist, function () {
           info.busy = true;
-          [zoomIn, zoomOut, blacklist, remove].forEach(function (node) { setOff(node, true); });
+          [zoomIn, zoomOut, blacklist, remove, recrop].forEach(function (node) { setOff(node, true); });
           hostCall("asset.blacklist", { uri: uri }).then(function () {
             info.busy = false;
             removeTarget(info, "已加入黑名单，并从本题移除");
@@ -470,6 +478,7 @@
             syncBounds();
             setOff(blacklist, false);
             setOff(remove, false);
+            setOff(recrop, false);
             toast("加入黑名单失败：" + ((error && error.message) || error));
           });
         });
@@ -481,6 +490,23 @@
         openConfirm("delete", remove, function () {
           removeTarget(info, "已从本题删除这张配图");
         });
+      });
+      recrop.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (info.busy) return;
+        if (typeof recropImage !== "function") {
+          toast("重新切图通道没有接上");
+          return;
+        }
+        var opened = recropImage(item, index, {
+          field: info.field,
+          optionKey: info.optionKey,
+          uri: info.uri,
+          imageId: info.imageId
+        });
+        if (opened === false) return;
+        hide();
       });
 
       block.appendChild(toolbar);

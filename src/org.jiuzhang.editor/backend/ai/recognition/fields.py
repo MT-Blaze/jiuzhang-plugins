@@ -98,12 +98,25 @@ def _is_chapter_row(row: dict[str, Any]) -> bool:
     return bool(re.search(r"\.M\d+$", code, re.I))
 
 
+def _prefer_leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """与 catalog.prefer_leaf 同口径：有末级知识点时只认末级，拒绝二级标签/章节节点。"""
+    non_chapter = [row for row in rows if not _is_chapter_row(row)]
+    base = non_chapter if non_chapter else rows
+    codes = [_text(row.get("code") or row.get("id") or row.get("point_id")).casefold()
+             for row in base]
+    wanted = [code for code in codes if code]
+    leaves: list[dict[str, Any]] = []
+    for row, code in zip(base, codes):
+        if code and any(other != code and other.startswith(code + ".")
+                        for other in wanted):
+            continue
+        leaves.append(row)
+    return leaves if leaves else base
+
+
 def _knowledge_candidates(context: dict[str, Any] | None
                           ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    rows = _candidate_list(context, "knowledge_points", "knowledge_options")
-    secondary = [row for row in rows if not _is_chapter_row(row)]
-    if secondary:
-        rows = secondary
+    rows = _prefer_leaf_rows(_candidate_list(context, "knowledge_points", "knowledge_options"))
     index: dict[str, dict[str, Any]] = {}
     cleaned: list[dict[str, Any]] = []
     for row in rows:

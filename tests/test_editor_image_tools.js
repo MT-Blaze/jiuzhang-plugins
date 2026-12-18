@@ -232,6 +232,7 @@ function toolButtons(block) {
     zoomOut: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "zoom-out"),
     blacklist: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "blacklist"),
     remove: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "delete"),
+    recrop: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "recrop"),
   };
 }
 
@@ -288,14 +289,16 @@ async function main() {
     const buttons = toolButtons(dom.block);
     assert(buttons, "单击图片必须浮出工具条");
     assert.strictEqual(confirmParts(), null, "单击图片只浮工具条，不许弹确认框");
-    assert(buttons.zoomIn && buttons.zoomOut && buttons.blacklist && buttons.remove);
+    assert(buttons.zoomIn && buttons.zoomOut && buttons.blacklist && buttons.remove && buttons.recrop);
     assert.strictEqual(buttons.zoomIn.getAttribute("title"), "放大");
     assert.strictEqual(buttons.zoomOut.getAttribute("title"), "缩小");
     assert.strictEqual(buttons.blacklist.getAttribute("title"), "加入黑名单");
     assert.strictEqual(buttons.remove.getAttribute("title"), "删除");
+    assert.strictEqual(buttons.recrop.getAttribute("title"), "重新切图");
+    assert.strictEqual(textOf(buttons.recrop), "重新切图", "重新切图必须带可见文字标签");
 
-    // 四颗按钮是同一套内联 SVG 图标：同网格、同尺寸、同线宽、同圆头端点。
-    [buttons.zoomIn, buttons.zoomOut, buttons.blacklist, buttons.remove].forEach((each) => {
+    // 五颗按钮是同一套内联 SVG 图标：同网格、同尺寸、同线宽、同圆头端点。
+    [buttons.zoomIn, buttons.zoomOut, buttons.blacklist, buttons.remove, buttons.recrop].forEach((each) => {
       const icon = find(each, (node) => node.tagName === "SVG");
       assert(icon, "每颗按钮都必须挂内联 SVG 图标");
       assert.strictEqual(icon.getAttribute("class"), "ed-img-icon", "图标必须带 ed-img-icon 类");
@@ -572,6 +575,50 @@ async function main() {
     assert.strictEqual(confirmParts(), null, "缩放按钮不许弹确认框");
   }
 
+  // 9b. 【重新切图】：带上当前图的归属信息调重新切图画板，成功即收起工具条；通道缺失给出提示。
+  {
+    const item = makeItem();
+    const dom = makeBlock(item);
+    const calls = [];
+    const { tools } = makeTools({
+      recropImage(targetItem, index, target) {
+        calls.push({ same: targetItem === item, index, target });
+        return true;
+      },
+    });
+    tools.decorate(dom.block, item, 0);
+    fire(dom.stemImg, "click");
+    const buttons = toolButtons(dom.block);
+    fire(buttons.recrop, "click");
+    assert.strictEqual(calls.length, 1, "点重新切图必须调画板一次");
+    assert(calls[0].same && calls[0].index === 0);
+    assert.deepStrictEqual(calls[0].target, {
+      field: "stem", optionKey: "", uri: STEM_URI, imageId: "",
+    });
+    assert.strictEqual(toolButtons(dom.block), null, "画板打开后工具条收起");
+
+    fire(dom.analysisImg, "click");
+    const second = toolButtons(dom.block);
+    fire(second.recrop, "click");
+    assert.strictEqual(calls[1].target.field, "analysis");
+    assert.strictEqual(calls[1].target.uri, ANALYSIS_URI);
+  }
+  {
+    const item = makeItem();
+    const dom = makeBlock(item);
+    const events = [];
+    const { tools } = makeTools({
+      recropImage() { return false; },
+      toast(message) { events.push(message); },
+    });
+    tools.decorate(dom.block, item, 0);
+    fire(dom.optionImg, "click");
+    const buttons = toolButtons(dom.block);
+    fire(buttons.recrop, "click");
+    assert.strictEqual(events.length, 0, "重新切图不可用时不额外 toast");
+    assert(toolButtons(dom.block), "画板没打开时保留工具条");
+  }
+
   // 10. 旧数据把题干图误包成 `$![](path)$`：渲染层必须认成图片，不许原样露文字。
   {
     const line = makeEl("p", "ed-line");
@@ -598,6 +645,19 @@ async function main() {
   assert(toolRule, "必须有 .ed-img-tool 基础规则");
   assert(/color\s*:\s*#3a3a3a\s*(?:;|\})/i.test(toolRule[0]),
     "四颗按钮基础色必须是同一深灰 #3A3A3A");
+  assert(/\.ed-img-tool\.is-wide\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/.test(css),
+    "重新切图必须是整行宽按钮");
+  const pluginJs = fs.readFileSync(path.join(ROOT, "src/org.jiuzhang.editor/dist/plugin.js"), "utf8");
+  assert(pluginJs.indexOf("recropImage") >= 0 && pluginJs.indexOf("openReplaceBoard") >= 0,
+    "plugin.js 必须把重新切图通道接到配图工具条");
+  const illustrationJs = fs.readFileSync(
+    path.join(ROOT, "src/org.jiuzhang.editor/dist/ui_illustration.js"), "utf8");
+  assert(illustrationJs.indexOf("function openReplaceBoard(") >= 0
+    && illustrationJs.indexOf("function replaceAsset(") >= 0,
+  "重新切图必须复用配图画板并原地替换配图引用");
+  const mathCss = css.match(/\.ed-math\s*\{[^}]*\}/);
+  assert(mathCss && /text-indent\s*:\s*0\s*(?:;|\})/.test(mathCss[0]),
+    "行内公式 inline-block 必须重置继承的 text-indent，避免缩进行内公式前出现空白");
 
   console.log("ok - 配图工具条：显示/收起；缩放 0.5–3；删除/拉黑二次确认（取消/Esc/遮罩/连点）；拉黑确认后记账再删；按钮不串行为");
 }

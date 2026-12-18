@@ -26,6 +26,7 @@ __all__ = [
     "document_no",
     "plan",
     "repair_misplaced_solutions",
+    "strip_relative_images",
 ]
 
 # 解答/证明题的答案超过这个字数就按解析正文处理，绝不写进 answer。
@@ -35,6 +36,37 @@ _SOLUTION_TYPES = ("solution", "proof")
 _LETTERS_RE = re.compile(r"[A-H]+")
 _SEPARATORS_RE = re.compile(r"[\s,，、;；/]+")
 _NUMBER_RE = re.compile(r"\d{1,3}")
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)[^)]*\)")
+_HTML_IMAGE_RE = re.compile(
+    r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"'][^>]*>", re.I)
+_LANDED_IMAGE_PREFIXES = ("/static/", "asset://", "data:", "http://", "https://")
+
+
+def strip_relative_images(text: Any) -> str:
+    """删掉正文里未落盘的相对图片引用，已托管/外链图片原样保留。
+
+    答案页回填只拿得到 MinerU 的整卷 Markdown，拿不到结果包里的图片字节；
+    ``![](images/<hash>.jpg)`` 这类相对路径既不能当真实地址给前端，也不该
+    留成「（配图未落盘）」。能落盘的图由整卷识别链路的
+    ``attach_solution_images`` 提前换成 ``asset://`` / ``/static/...``。
+    """
+    if not isinstance(text, str) or not text:
+        return text if isinstance(text, str) else ""
+    dropped = [False]
+
+    def replace(match: re.Match[str]) -> str:
+        target = str(match.group(1) or "").strip()
+        if target.startswith(_LANDED_IMAGE_PREFIXES):
+            return match.group(0)
+        dropped[0] = True
+        return ""
+
+    cleaned = _MD_IMAGE_RE.sub(replace, text)
+    cleaned = _HTML_IMAGE_RE.sub(replace, cleaned)
+    if dropped[0]:
+        cleaned = re.sub(r"[ \t]+\n", "\n", cleaned)
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned
 
 
 def document_no(document: dict[str, Any]) -> int | None:
@@ -418,7 +450,7 @@ def apply(items: list[dict[str, Any]], plan_data: dict[str, Any],
                 touched = True
         elif answer:
             warnings.append("第 %d 题已有合法答案，保留不覆盖" % number)
-        solution = str(write.get("solution") or "").strip()
+        solution = strip_relative_images(str(write.get("solution") or "").strip())
         solution_problem = ownership.merged_problem(solution, number, strict=True)
         if solution_problem:
             warnings.append("第 %d 题：解析%s，已拒收" % (number, solution_problem))
@@ -471,13 +503,14 @@ def repair_misplaced_solutions(items: list[dict[str, Any]],
                             % (number, problem))
             continue
         existing = str(document.get("solution") or "").strip()
+        text = strip_relative_images(text)
         if existing and text in existing:
             document.pop("answer", None)
         elif existing and existing in text:
             document["solution"] = text
             document.pop("answer", None)
         elif existing:
-            document["solution"] = text + "\n\n" + existing
+            document["solution"] = text + "\n\n" + strip_relative_images(existing)
             document.pop("answer", None)
         else:
             document["solution"] = text

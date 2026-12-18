@@ -97,6 +97,26 @@
         }
         return;
       }
+      if (message.event === "stage.portal.stage") {
+        // 宿主舞台矩形变了（退出沉浸全屏/折叠侧栏）：同步钉位，画布不被旧矩形带偏。
+        if (window.JzoEditorSplitBoardPortal
+            && typeof window.JzoEditorSplitBoardPortal.updateStage === "function") {
+          window.JzoEditorSplitBoardPortal.updateStage(message.payload || {});
+        }
+        return;
+      }
+      if (message.event === "stage.escape") {
+        // 焦点在宿主侧（点了侧栏/辅助栏）时按 Esc：宿主转成插件内的 Esc 键事件，
+        // 与在浮窗里直接按 Esc 走同一条关闭路径（切题画板/弹层各自处理）。
+        try {
+          var escapeEvent = new KeyboardEvent("keydown", {
+            key: "Escape", code: "Escape", keyCode: 27, which: 27,
+            bubbles: true, cancelable: true
+          });
+          document.dispatchEvent(escapeEvent);
+        } catch (error) { /* 老环境没有 KeyboardEvent 时忽略 */ }
+        return;
+      }
       if (message.event === "system.open_editor") {
         if (state.slot !== "stage.center") return;
         var wanted = (message.payload && message.payload.question_id) || "";

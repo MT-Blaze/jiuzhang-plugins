@@ -102,6 +102,10 @@ _REGION_GAP_PT = 5.0
 # 题号行必须贴正文左沿：分式「1/9. 已知…」的分母会以「9.」落成一行，
 # 左沿比正文缩进一大截（B-003 第 3 页实测差 170pt），不能当第 9 题。
 _HEAD_LEFT_TOL_PT = 48.0
+# OCR 行链的坐标本身就是页面像素（page_width==pixel_width）。扫描卷题号行常因
+# 页面倾斜/扫描留白整体左移 50–130px（B-038 P1/P3/P5），48px 只够 16pt 会把
+# 真题头全挡掉；按 A4 纸宽 595pt 等比放大到像素口径（3000px→约 242px）。
+_HEAD_LEFT_TOL_REF_WIDTH = 595.0
 # 页底 3% 内的行一律当页脚/角标：竖排水印、裸页码既滤不干净，也不能
 # 拿来当末题的下沿（否则框底拖到页脚）。
 _BOTTOM_BAND_RATIO = 0.03
@@ -467,7 +471,10 @@ def _is_furniture_line(line: dict[str, Any], page_height: float) -> bool:
     if _PDF_FOOTER.search(text) or _is_watermark_line(line):
         return True
     try:
-        if float(line.get("bottom") or 0) <= page_height * _BOTTOM_BAND_RATIO:
+        # 底边带只剔短小的页码/边注；题干行（尤其页底刚开头的末题题头）即使落进
+        # 底部 3% 也是正文，不能当页脚家具吞掉（B-034 第 1 页第 7 题实测）。
+        if (float(line.get("bottom") or 0) <= page_height * _BOTTOM_BAND_RATIO
+                and not _PDF_HEAD.match(text) and len(text.strip()) <= 12):
             return True
     except (TypeError, ValueError):
         pass
@@ -526,6 +533,9 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
             start_at = section
     heads: list[tuple[int, int]] = []
     margin_left = min(float(line["left"]) for line in content) if content else 0.0
+    head_left_tol = _HEAD_LEFT_TOL_PT
+    if page_width > 0 and abs(float(pixel_width) - float(page_width)) <= 1.0:
+        head_left_tol *= max(1.0, float(page_width) / _HEAD_LEFT_TOL_REF_WIDTH)
     for position, line in enumerate(content):
         if position < start_at:
             continue
@@ -539,7 +549,7 @@ def _question_regions(lines: list[dict[str, Any]], page_width: float, page_heigh
                 usable = (bool(line.get("head"))
                           and not _ANSWER_FRAGMENT.search(text))
             else:
-                usable = float(line["left"]) - margin_left <= _HEAD_LEFT_TOL_PT
+                usable = float(line["left"]) - margin_left <= head_left_tol
             if usable:
                 heads.append((position, int(matched.group(1))))
                 continue
@@ -836,18 +846,27 @@ def _trim_to_ink(top: float, height: float, ink_rows: bytearray | None,
     if not ink_rows:
         return top, height
     start = max(0, int(round(top)))
-    # 页底 3% 是页脚/水印带：那里的墨迹不能把末题框重新拉回页脚。
-    limit = int(round(page_height * (1.0 - _BOTTOM_BAND_RATIO)))
-    stop = min(page_height, int(round(top + height)), max(start, limit))
-    first = None
-    last = None
+    stop = min(page_height, int(round(top + height)))
+    # 墨迹按「大空白」切成几段：页底 3% 一带若出现一段与正文隔开很远的
+    # 孤立墨迹（页脚/水印），丢掉那段；扫描卷末题贴着页底排（B-034 Q7）时
+    # 墨迹与上方正文连成一段，照常保留，不被固定 3% 页底带砍掉半行。
+    gap_limit = max(24, int(round(page_height * 0.12)))
+    runs: list[list[int]] = []
     for row in range(start, stop):
-        if ink_rows[row]:
-            if first is None:
-                first = row
-            last = row
-    if first is None or last is None:
+        if not ink_rows[row]:
+            continue
+        if runs and row - runs[-1][1] <= gap_limit:
+            runs[-1][1] = row
+        else:
+            runs.append([row, row])
+    if len(runs) > 1:
+        band = page_height * (1.0 - _BOTTOM_BAND_RATIO * 2)
+        if runs[-1][0] >= band:
+            runs = runs[:-1]
+    if not runs:
         return top, height
+    first = runs[0][0]
+    last = runs[-1][1]
     # 只许往框内收，不许向外扩：相邻两题的墨迹 padding 一旦外溢，
     # 绿框又会首尾叠在一起，正是这次要修掉的样子。
     new_top = max(start, first - _INK_PAD_PX)

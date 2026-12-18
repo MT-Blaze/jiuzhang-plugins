@@ -35,6 +35,9 @@
     var state = coreState.state;
     var sourceBodyEl = deps.dom.sourceBodyEl;
     var addButton = deps.dom.addIllustrationEl;
+    var markDirty = deps.markDirty || function () {};
+    var refreshRow = deps.refreshRow || function () {};
+    var refreshSourceCell = deps.refreshSourceCell || function () {};
 
     var MIN_SIDE = 6;             // 最小选区边长（CSS 像素）
     var board = null;
@@ -92,6 +95,10 @@
       return TARGET_LABELS[kind] || "题干";
     }
 
+    function actionLabel(mode) {
+      return mode === "replace" ? "重新切图" : "添加配图";
+    }
+
     /** 光标落在哪一类位置：题干 / 选项 / 解析（源码与卡片两种格式口径一致）。 */
     function insertionTarget(info, item) {
       if (!info) return "stem";
@@ -130,7 +137,8 @@
 
     // ---------- 浮纸面板：白纸悬浮在遮罩上，可横向拖动 ----------
 
-    function buildShell(index, targetKind, sources, defaultIndex) {
+    function buildShell(index, targetKind, sources, defaultIndex, mode) {
+      var replacing = mode === "replace";
       var mask = el("div", "ed-il-mask");
       var paper = el("section", "ed-il-paper");
       paper.setAttribute("role", "dialog");
@@ -140,13 +148,13 @@
 
       var head = el("header", "ed-il-head");
       var title = el("h2", "ed-il-title",
-        "添加配图 · 第 " + (index + 1) + " 题 · " + targetLabel(targetKind));
+        actionLabel(mode) + " · 第 " + (index + 1) + " 题 · " + targetLabel(targetKind));
       title.id = "edIlTitle";
       var dragNote = el("span", "ed-il-drag-note", "拖标题横向移动");
       var closeBtn = el("button", "ed-il-close", "×");
       closeBtn.type = "button";
-      closeBtn.title = "取消添加配图（Esc）";
-      closeBtn.setAttribute("aria-label", "取消添加配图");
+      closeBtn.title = "取消" + actionLabel(mode) + "（Esc）";
+      closeBtn.setAttribute("aria-label", "取消" + actionLabel(mode));
       head.appendChild(title);
       head.appendChild(dragNote);
       head.appendChild(closeBtn);
@@ -176,7 +184,7 @@
       var hint = el("p", "ed-illustration-hint", "正在取图…");
       var cancel = el("button", "ed-il-cancel", "取消");
       cancel.type = "button";
-      var ok = el("button", "ed-il-ok", "插入选区");
+      var ok = el("button", "ed-il-ok", replacing ? "替换这张图" : "插入选区");
       ok.type = "button";
       foot.appendChild(hint);
       foot.appendChild(cancel);
@@ -316,7 +324,8 @@
 
     function boardHint(session) {
       var label = targetLabel(session.target);
-      return "从图上拖出要插入" + label + "的一块，双击确认；Esc 取消。";
+      var verb = session.mode === "replace" ? "替换" : "插入";
+      return "从图上拖出要" + verb + label + "的一块，双击确认；Esc 取消。";
     }
 
     function mount(session, bitmap) {
@@ -444,8 +453,9 @@
       session.onKey = function (event) {
         if (!isBoard(session) || event.key !== "Escape") return;
         event.preventDefault();
+        var cancelText = "已取消" + actionLabel(session.mode) + "。";
         closeBoard();
-        dock("已取消添加配图。");
+        dock(cancelText);
       };
       session.onResize = function () {
         if (!isBoard(session) || !session.canvas || !session.canvas.parentNode) return;
@@ -498,8 +508,11 @@
           end: session.endOffset,
           target: session.target
         };
+        var mode = session.mode || "insert";
+        var replaceInfo = session.replace || null;
         closeBoard();
-        insertAsset(target, uri);
+        if (mode === "replace" && replaceInfo) replaceAsset(replaceInfo, uri);
+        else insertAsset(target, uri);
       }, function (error) {
         if (!isBoard(session)) return;
         session.busy = false;
@@ -577,6 +590,67 @@
       }
       dock("配图已插入第 " + (info.index + 1) + " 题的"
         + targetLabel(targetKind) + "，还没保存。");
+    }
+
+    function escapeRe(text) {
+      return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    /** 把正文/源码里指向旧图的引用换成新图：Markdown 保留 alt，裸地址也一并换。 */
+    function replaceRefText(text, oldUri, newUri) {
+      var value = String(text == null ? "" : text);
+      var oldTarget = String(oldUri || "").trim();
+      if (!oldTarget || oldTarget === newUri) return value;
+      var escaped = escapeRe(oldTarget);
+      value = value.replace(new RegExp("!\\[([^\\]]*)\\]\\(\\s*" + escaped + "\\s*\\)", "g"),
+        function (whole, alt) { return "![" + alt + "](" + newUri + ")"; });
+      return value.replace(new RegExp(escaped, "g"), newUri);
+    }
+
+    /**
+     * 行内配图「重新切图」：新图已上传，把本题里这张旧图的引用原地换掉——
+     * 源码、题干/选项/解析字段、images 清单里的同一张图一起改，id 保持不变，
+     * 不改变它在题干/解析/选项里的渲染身份。
+     */
+    function replaceAsset(info, newUri) {
+      var item = state.items[info.index];
+      if (!item) {
+        dockWarn("新图已存好，但第 " + (info.index + 1) + " 题已经不在画布上，没法替换。");
+        return;
+      }
+      var oldUri = String(info.uri || "").trim();
+      var oldId = String(info.imageId || "").trim();
+      var question = item.question || (item.question = {});
+      var images = Array.isArray(question.images) ? question.images : [];
+      var matched = false;
+      images.forEach(function (image) {
+        if (!image || typeof image !== "object") return;
+        var sameId = oldId && String(image.id || "") === oldId;
+        var sameUri = oldUri && String(image.uri || "") === oldUri;
+        if (!sameId && !sameUri) return;
+        image.uri = newUri;
+        matched = true;
+      });
+      if (typeof question.stem === "string") {
+        question.stem = replaceRefText(question.stem, oldUri, newUri);
+      }
+      if (typeof question.solution === "string") {
+        question.solution = replaceRefText(question.solution, oldUri, newUri);
+      }
+      (Array.isArray(question.options) ? question.options : []).forEach(function (option) {
+        if (option && typeof option.content === "string") {
+          option.content = replaceRefText(option.content, oldUri, newUri);
+        }
+      });
+      var nextSource = replaceRefText(item.source, oldUri, newUri);
+      if (nextSource !== item.source) item.source = nextSource;
+      item.parsed = null;
+      item.dirty = true;
+      markDirty();
+      refreshSourceCell(info.index);
+      refreshRow(info.index);
+      dock("第 " + (info.index + 1) + " 题配图已重新切图并替换"
+        + (matched ? "" : "（源码引用已更新）") + "。");
     }
 
     function openBoard() {
@@ -664,21 +738,70 @@
       }];
     }
 
-    function openWith(info, anchor) {
+    /** 重新切图可用的整页图源：本题所在原卷页（与本题裁图互为补充）。 */
+    function pageImageSources(item, targetKind) {
+      var pages = Array.isArray(state.pageImages) ? state.pageImages : [];
+      var pageNo = Number(item && item.pageImage && item.pageImage.page) || 0;
+      var list = [];
+      function push(uri, page) {
+        var safe = safeAssetUri(uri);
+        if (!safe || /\.svg(?:$|\?)/i.test(String(safe))) return;
+        list.push({
+          uri: safe, page: page,
+          role: targetKind === "choice" ? "option" : (targetKind === "solution" ? "solution" : "stem"),
+          label: page ? "原卷第 " + page + " 页（整页）" : "原卷页"
+        });
+      }
+      pages.forEach(function (entry) {
+        var no = Number(entry && entry.page) || 0;
+        if (pageNo && no && no !== pageNo) return;
+        push(entry && entry.uri, no || pageNo);
+      });
+      if (!list.length && item && item.pageImage) push(item.pageImage.uri, pageNo);
+      return list;
+    }
+
+    /** 重新切图图源顺序：解析优先答案页；其余优先本题裁图，再给整页原卷。 */
+    function replaceSources(item, targetKind) {
+      var list = [];
+      var seen = {};
+      function push(source) {
+        if (!source || !source.uri || seen[source.uri]) return;
+        seen[source.uri] = true;
+        list.push(source);
+      }
+      if (targetKind === "solution") solutionPageSources().forEach(push);
+      var picture = itemImage(item);
+      if (picture && picture.uri && !/\.svg(?:$|\?)/i.test(String(picture.uri))) {
+        push({
+          uri: picture.uri, page: Number(picture.page) || 0,
+          role: targetKind === "choice" ? "option" : (targetKind === "solution" ? "solution" : "stem"),
+          label: picture.page ? "原卷第 " + Number(picture.page) + " 页" : "本题裁图"
+        });
+      }
+      pageImageSources(item, targetKind).forEach(push);
+      return list;
+    }
+
+    function openWith(info, anchor, options) {
       var item = state.items[info.index];
-      if (!item) return;
+      if (!item) return false;
+      var opts = options || {};
+      var mode = opts.mode === "replace" ? "replace" : "insert";
       closeBoard();
-      var targetKind = insertionTarget(info, item);
-      var sources = illustrationSources(item, targetKind);
+      var targetKind = opts.targetKind || insertionTarget(info, item);
+      var sources = Array.isArray(opts.sources) ? opts.sources : illustrationSources(item, targetKind);
       if (!sources.length) {
-        if (targetKind === "solution") {
+        if (mode === "replace") {
+          dockWarn("第 " + (info.index + 1) + " 题没有可用于重新切图的原图。");
+        } else if (targetKind === "solution") {
           dockWarn("第 " + (info.index + 1) + " 题没有可用的解析页图，也没有本题裁图。");
         } else if (/\.svg(?:$|\?)/i.test(String((itemImage(item) || {}).uri || ""))) {
           dockWarn("文本还原页是矢量图，框不出像素配图。");
         } else {
           dockWarn("第 " + (info.index + 1) + " 题还没有原图：先用【重新切题】框出这道题，或在题图里贴一张。");
         }
-        return;
+        return false;
       }
       var defaultIndex = 0;
       if (targetKind === "solution") {
@@ -686,7 +809,7 @@
           if (sources[index].role === "solution") { defaultIndex = index; break; }
         }
       }
-      var shell = buildShell(info.index, targetKind, sources, defaultIndex);
+      var shell = buildShell(info.index, targetKind, sources, defaultIndex, mode);
       var session = {
         index: info.index,
         field: info.field,
@@ -694,6 +817,8 @@
         startOffset: Number(info.start) || 0,
         endOffset: Number(info.end) || 0,
         target: targetKind,
+        mode: mode,
+        replace: opts.replace || null,
         sourceList: sources,
         sourceIndex: defaultIndex,
         source: null,
@@ -722,15 +847,16 @@
       bindPaperDrag(session);
       applyOffset(session);
       if (anchor) alignToAnchor(session, anchor);
+      var cancelText = "已取消" + actionLabel(mode) + "。";
       // 取图完成前也要能 Esc 取消：画布还没挂上，bindCanvas 的键盘通道尚未接好。
       session.onPendingKey = function (event) {
         if (!isBoard(session) || session.canvas || event.key !== "Escape") return;
         event.preventDefault();
-        cancelBoard("已取消添加配图。");
+        cancelBoard(cancelText);
       };
       document.addEventListener("keydown", session.onPendingKey, true);
-      shell.close.addEventListener("click", function () { cancelBoard("已取消添加配图。"); });
-      shell.cancel.addEventListener("click", function () { cancelBoard("已取消添加配图。"); });
+      shell.close.addEventListener("click", function () { cancelBoard(cancelText); });
+      shell.cancel.addEventListener("click", function () { cancelBoard(cancelText); });
       shell.ok.addEventListener("click", function () { confirmSelection(session); });
       if (shell.sourceSelect) {
         shell.sourceSelect.addEventListener("change", function () {
@@ -741,6 +867,32 @@
       }
       shell.paper.focus();
       loadSource(session, defaultIndex);
+      return true;
+    }
+
+    /** 行内配图工具条的【重新切图】：开同一块画板，选图后原地替换这张配图。 */
+    function openReplaceBoard(item, index, target, anchor) {
+      var at = Number(index);
+      if (isNaN(at) || at < 0 || !state.items[at]) return false;
+      if (state.ai && state.ai.busy) {
+        dockWarn("AI 正在处理，稍后再重新切图。");
+        return false;
+      }
+      var field = String((target && target.field) || "stem");
+      var targetKind = field === "option" ? "choice" : (field === "analysis" ? "solution" : "stem");
+      var sources = replaceSources(item || state.items[at], targetKind);
+      var replace = {
+        index: at,
+        field: field,
+        optionKey: String((target && target.optionKey) || ""),
+        uri: String((target && target.uri) || ""),
+        imageId: String((target && target.imageId) || "")
+      };
+      return openWith({
+        index: at, field: "image", pos: null, start: 0, end: 0
+      }, anchor || null, {
+        mode: "replace", targetKind: targetKind, sources: sources, replace: replace
+      });
     }
 
     function cancelBoard(message) {
@@ -772,6 +924,7 @@
     return {
       openBoard: openBoard,
       openBoardFor: openBoardFor,
+      openReplaceBoard: openReplaceBoard,
       closeBoard: closeBoard,
       isOpen: function () { return Boolean(board); },
       sourceContext: sourceContext,

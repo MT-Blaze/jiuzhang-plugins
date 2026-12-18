@@ -178,8 +178,10 @@ def _scan_line(line: str, entries: dict[int, AnswerEntry], kind: str = "",
         # 题号从 1 起；「0.1」这类小数不是速查表的第 0 题。
         if no < 1:
             continue
-        # 以汉字开头的是题干正文（逐题块块头），不是填空题答案；空值才留缺号。
-        if value and _CJK_RE.match(value[0]):
+        # 以汉字开头且较长/带题面特征的是题干正文（逐题块块头），不是填空题
+        # 答案；但「必要不充分」这类短结论词是合法填空题答案。
+        if (value and _CJK_RE.match(value[0])
+                and (len(value) > 10 or _QUESTION_HINT_RE.search(value))):
             continue
         if no not in entries:
             entries[no] = AnswerEntry(no, value, "", kind or "fill",
@@ -325,6 +327,68 @@ def _expand_inline_answer_blocks(lines: list[str]) -> list[str]:
     return out
 
 
+_INLINE_HEAD_START = re.compile(r"^\s*(\d{1,2})\s*[.．、:：]\s*(?!\d)")
+_INLINE_HEAD_ANY = re.compile(r"(?<!\d)(\d{1,2})\s*[.．、:：]\s*(?!\d)")
+_QUICK_VALUE_BAD = re.compile(
+    r"[，。；;：:]|【|解\s*[:：]|已知|求|证明|计算|判断|如图|下列|因为|所以|解得|设")
+
+
+def _inline_quick_segments(line: str) -> list[tuple[int, str]]:
+    """MinerU 压扁的速查行 → [(题号, 答案原文)]：只按 +1 的题号顺序切，不猜。
+
+    ``1. A2. A3. D…`` / ``13. $…$ 14. 必要不充分 15. $…$`` 都在这里还原成
+    一题一段；式子里的小数、分数不满足「下一题号 = 当前 + 1」就不会被当题头。
+    """
+    start = _INLINE_HEAD_START.match(line)
+    if start is None:
+        return []
+    number = int(start.group(1))
+    if number < 1 or number > _MAX_BLOCK_NO:
+        return []
+    segments: list[tuple[int, str]] = []
+    cursor = start.end()
+    current = number
+    while True:
+        following = None
+        for match in _INLINE_HEAD_ANY.finditer(line, cursor):
+            value = int(match.group(1))
+            if value == current + 1 and value <= _MAX_BLOCK_NO:
+                following = match
+                break
+        end = following.start() if following else len(line)
+        segments.append((current, line[cursor:end].strip(_TRAIL_PUNCT)))
+        if following is None:
+            break
+        current += 1
+        cursor = following.end()
+    return segments
+
+
+def _quick_value_ok(value: str) -> bool:
+    text = str(value or "").strip(_TRAIL_PUNCT)
+    if not text:
+        return False
+    if re.fullmatch(r"[A-H]{1,8}", text.translate(_FW).upper()):
+        return True
+    if len(text) > 80 or _QUICK_VALUE_BAD.search(text):
+        return False
+    return True
+
+
+def _expand_inline_quick_lines(lines: list[str]) -> list[str]:
+    """把被 MinerU 并成一行的一串速查答案拆回每道题一行；认不准的原样保留。"""
+    out: list[str] = []
+    for line in lines:
+        segments = _inline_quick_segments(line)
+        if len(segments) >= 2 and all(_quick_value_ok(value)
+                                     for _number, value in segments[:-1]):
+            for number, value in segments:
+                out.append("%d. %s" % (number, value) if value else "%d." % number)
+        else:
+            out.append(line)
+    return out
+
+
 def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, AnswerEntry]:
     entries: dict[int, AnswerEntry] = {}
     current_kind = ""
@@ -363,8 +427,10 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
             continue
         if len(raw) > _QUICK_LINE_MAX:
             break
-        if _BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw):
-            break  # 已经进逐题块正文，速查表收尾
+        starts_math = _BLOCK_PREFIX.sub("", raw, count=1).lstrip().startswith("$")
+        if (_BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw)
+                and (_CJK_RE.search(raw) or "分" in raw or not starts_math)):
+            break  # 已经进逐题块正文，速查表收尾；纯公式答案行不算正文
         if _clean_title(raw).startswith("题号"):
             index = _table_pair(lines, index, entries, current_kind,
                                 current_sectioned)
@@ -400,8 +466,52 @@ def _sections_of(body: str, kind: str = "", brief: bool = False) -> tuple[str, s
             answer.append(value)
         else:
             solution.append(value)
+    if not answer:
+        lead = _leading_answer(parts[0], kind)
+        if lead:
+            answer.append(lead)
     return (" ".join(answer).strip(_TRAIL_PUNCT),
             "\n".join(solution).strip())
+
+
+_LEAD_STEM_CUES = re.compile(
+    r"已知|下列|如图|计算|证明|判断|正确的是|解\s*[:：]|因为|所以|解得|求")
+
+
+def _leading_answer(lead: str, kind: str = "") -> str:
+    """【解析】前的块首文字：``1.B 【解析】`` / ``22.（1）…【详解】`` 里的答案。
+
+    有【答案】标记时以标记为准；这里只接「标记前直接写答案」的版式。选择题只认
+    纯选项字母；其他题型认短结论（不含题面词、分值说明）。认不准返回空串。
+    """
+    text = _BLOCK_PREFIX.sub("", str(lead or ""), count=1)
+    text = _IMAGE_LINE_RE.sub("", text).strip(_TRAIL_PUNCT).strip()
+    if not text or len(text) > 200:
+        return ""
+    if _SCORE_HINT_RE.search(text) or _LEAD_STEM_CUES.search(text):
+        return ""
+    if kind == "choice":
+        compact = re.sub(r"[\s,，、;；]+", "", text).upper()
+        return compact if re.fullmatch(r"[A-H]{1,8}", compact) else ""
+    if _CJK_RE.search(text) and len(text) > 40 and "。" in text:
+        return ""
+    return text
+
+
+_GLUED_BLOCK_HEAD_RE = re.compile(
+    r"([。！？；;])\s*(?=\d{1,2}\s*[.．、]\s*"
+    r"(?:[（(][1-9]\d?[)）]|【(?:答案|解析|详解|分析|解答)】|[A-H](?![A-Za-z])|\\?\$))")
+
+
+def _split_glued_block_heads(lines: list[str]) -> list[str]:
+    """句末同行的新题块头（B-036 ``…转型。22.（1）…【详解】``）拆成独立行。"""
+    out: list[str] = []
+    for line in lines:
+        if _GLUED_BLOCK_HEAD_RE.search(line):
+            out.extend(part for part in _GLUED_BLOCK_HEAD_RE.sub("\\1\n", line).split("\n"))
+        else:
+            out.append(line)
+    return out
 
 
 def _has_marker(body: str) -> bool:
@@ -553,7 +663,8 @@ def parse(data, detailed: bool = True,
     ``max_no`` 是本次试卷的合法最大题号（调用方知道题面题号时传入）；
     逐题块的新块号必须落在该范围内，避免把解析正文里的大号步骤当新题。
     """
-    lines = _expand_inline_answer_blocks(_lines(data))
+    lines = _expand_inline_quick_lines(_split_glued_block_heads(
+        _expand_inline_answer_blocks(_lines(data))))
     entries = _quick_table(lines, conflicts)
     if not detailed:
         return entries
@@ -574,5 +685,6 @@ def parse(data, detailed: bool = True,
             answer = block.answer
         entries[no] = AnswerEntry(
             no, answer, block.solution, block.kind or quick.kind,
-            block.from_section if block.kind else quick.from_section)
+            block.from_section if block.kind else quick.from_section,
+            block.answer_only or quick.answer_only)
     return entries

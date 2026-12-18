@@ -436,13 +436,14 @@
     }, 1200);
   }
 
-  /** 列表里明确还在解析（route.done===false）的批次并入现有轮询：完成后自动重画卡片，
-   *  状态标从沙漏变绿对号。排队中不单开轮询，免得失联旧批次常驻定时器。 */
+  /** 列表里明确还在解析（route.done===false 或已落进度但未收口的 route）的批次并入现有轮询：
+   *  完成后自动重画卡片，状态标从沙漏变绿对号。排队中不单开轮询，免得失联旧批次常驻定时器。 */
   function watchRecognizing(cards) {
     if (typeof deps.watchRoute !== "function") return;
+    var isRunning = (window.JzoEditorBatchView && window.JzoEditorBatchView.isRouteRunning)
+      || function (route) { return Boolean(route && typeof route === "object" && route.done === false); };
     var ids = (cards || []).filter(function (card) {
-      var route = card && card.route;
-      return route && typeof route === "object" && route.done === false;
+      return isRunning(card && card.route);
     }).map(function (card) { return String(card.batch_id || ""); }).filter(Boolean);
     if (ids.length) deps.watchRoute(ids);
   }
@@ -456,8 +457,10 @@
       renderBatchBar();
       watchRecognizing(cards);
       var card = currentBatch();
+      var runningNow = window.JzoEditorBatchView && window.JzoEditorBatchView.isRouteRunning
+        && window.JzoEditorBatchView.isRouteRunning(card && card.route);
       if (state.mode === "review" && card && !card.page_only
-          && Number(card.pending_count) === 0 && !state.items.length) {
+          && Number(card.pending_count) === 0 && !state.items.length && !runningNow) {
         backToList("这一批已审完，卡片变灰沉到列表最底下。");
       }
       // 首屏要把最新的批次卡片推给辅助栏：它据此显示原文件名、标准名与公共元数据。
@@ -563,7 +566,10 @@
       // 解析路由体检（终极军令 任务二）：通道与乱码提示照实转达，绝不自动调 AI。
       state.route = (result && result.route && typeof result.route === "object") ? result.route : {};
       // F5 后重开仍在跑的批次：路由明确未完成才恢复观看，已完成/无路由不添定时器。
-      if (state.route.done === false && typeof deps.watchRoute === "function") {
+      var runningRoute = window.JzoEditorBatchView && window.JzoEditorBatchView.isRouteRunning
+        ? window.JzoEditorBatchView.isRouteRunning(state.route)
+        : state.route.done === false;
+      if (runningRoute && typeof deps.watchRoute === "function") {
         deps.watchRoute([id]);
       }
       state.items = rows.map(function (row, index) {

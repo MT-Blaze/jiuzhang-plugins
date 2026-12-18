@@ -76,13 +76,24 @@
 
   /** 按题干（可附解析）与知识点名称的汉字片段重合度挑候选，口径与后端 catalog 一致。 */
   function selectKnowledge(stem, rows, limit) {
-    // 有二级标签/末级知识点候选时，不把一级大模块（math.M01）发给模型；
-    // 只有候选里全是 level-1 标签时，才回退用一级标签兜底。
+    // AI 打标签只发末级知识点：一级章节（math.M01）与二级标签（math.M01.S01）
+    // 只是展示用分组胶囊，发给模型会让它图省事只选大标签，末级知识点就空了。
     var allRows = normalizeKnowledge(rows);
-    var pool = allRows.filter(function (row) {
+    var nonChapter = allRows.filter(function (row) {
       return !/\.M\d+$/i.test(row.code || row.id);
     });
-    if (!pool.length) pool = allRows;
+    var base = nonChapter.length ? nonChapter : allRows;
+    var codes = base.map(function (row) {
+      return String(row.code || row.id || "").toLowerCase();
+    }).filter(Boolean);
+    var leaves = base.filter(function (row) {
+      var code = String(row.code || row.id || "").toLowerCase();
+      if (!code) return true;
+      return !codes.some(function (other) {
+        return other !== code && other.indexOf(code + ".") === 0;
+      });
+    });
+    var pool = leaves.length ? leaves : base;
     if (!pool.length) return [];
     var haystack = matchText(stem);
     var stop = "的与和及其中之或为是对把";

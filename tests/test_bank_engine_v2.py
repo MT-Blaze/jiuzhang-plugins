@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend.bank_engine import builder, compat_api, models, runtime, service
+from backend.bank_engine import builder, compat_api, dao_base, models, runtime, service
 from backend.bank_engine import paths as engine_paths
 from backend.bank_engine.seeding import EXPECTED_COUNTS
 from backend.bank_engine.writer import EntryRejected
@@ -269,6 +269,15 @@ class EngineDaoTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls) -> None:
         shutil.rmtree(cls.tmp, True)
+
+    def test_connection_keeps_temp_tables_in_memory(self) -> None:
+        # 系统 TEMP 被安全软件钉住的机器上，SQLite 开临时文件会 CANTOPEN；
+        # 写入带触发器的 questions 时直接 500（B-038 存入主库失败）。连接一律走内存临时库。
+        conn = dao_base.connect(self.db_path)
+        try:
+            self.assertEqual(int(conn.execute("PRAGMA temp_store").fetchone()[0]), 2)
+        finally:
+            conn.close()
 
     def test_questions_by_knowledge_point(self) -> None:
         page = service.questions_of_point(SAMPLE_POINT, db_path=self.db_path)

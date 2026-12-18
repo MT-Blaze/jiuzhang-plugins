@@ -177,10 +177,20 @@ def document_from_ai(question: dict[str, Any], base: dict[str, Any],
     return document
 
 
-def merge_local(incoming: dict[str, Any], local: dict[str, Any]) -> dict[str, Any]:
-    """云端正文字段替换，题图、来源与页面定位仍用本地那一条。"""
+def merge_local(incoming: dict[str, Any], local: dict[str, Any], *,
+                question_no: Any = None) -> dict[str, Any]:
+    """整卷文本定正文；本地裁图与来源只作对照/元数据。
+
+    本地切题壳里的占位题干、选项、答案一律不搬，只保留本地对照图与来源字段
+    （补年度/地区/学校等公共元数据）。``question_no`` 给了就以整卷题号为准，
+    不让本地切题编号覆盖整卷文本的题号。
+    """
     if local.get("source"):
         incoming["source"] = dict(local["source"])
+    if question_no is not None:
+        source = dict(incoming.get("source") or {})
+        source["question_no"] = str(question_no)
+        incoming["source"] = source
     images = merge_images(local.get("images"), incoming.get("images"))
     if images:
         incoming["images"] = images

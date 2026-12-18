@@ -118,6 +118,70 @@ class MetaCatalogTest(unittest.TestCase):
             "求最小值\n根据基本不等式乘以1法可求解", rows, 1)
         self.assertEqual(with_solution[0]["id"], "kp_ineq")
 
+    def test_leaf_knowledge_points_are_preferred_and_sections_rejected(self) -> None:
+        rows = [
+            {"id": "math.M01", "code": "math.M01", "name": "集合与常用逻辑用语"},
+            {"id": "math.M01.S01", "code": "math.M01.S01", "name": "集合"},
+            {"id": "math.M01.S01.K02", "code": "math.M01.S01.K02",
+             "name": "集合间的基本关系"},
+            {"id": "math.M01.S01.K03", "code": "math.M01.S01.K03",
+             "name": "集合的基本运算"},
+        ]
+        self.assertEqual([row["code"] for row in catalog.prefer_leaf(rows)],
+                         ["math.M01.S01.K02", "math.M01.S01.K03"])
+        picked = catalog.select_knowledge("集合间的基本关系与运算", rows, 10)
+        self.assertEqual([row["code"] for row in picked],
+                         ["math.M01.S01.K02", "math.M01.S01.K03"])
+        warnings: list[str] = []
+        dropped = fields.normalize_ai_fields(
+            {"knowledge_points": ["math.M01.S01"]},
+            {"knowledge_points": rows}, warnings)
+        self.assertEqual(dropped["knowledge_point_ids"], [],
+                         "有末级候选时二级标签不再算知识点")
+        self.assertTrue(any("不在候选字典" in item for item in warnings))
+
+    def test_missing_knowledge_retries_with_module_leaf_candidates(self) -> None:
+        import asyncio
+        import json
+        from types import SimpleNamespace
+
+        leaves = [
+            {"id": "math.M01.S01.K02", "code": "math.M01.S01.K02",
+             "name": "集合间的基本关系", "module_codes": ["set_logic"]},
+            {"id": "math.M01.S01.K03", "code": "math.M01.S01.K03",
+             "name": "集合的基本运算", "module_codes": ["set_logic"]},
+            {"id": "math.M01.S02.K01", "code": "math.M01.S02.K01",
+             "name": "充分条件与必要条件", "module_codes": ["set_logic"]},
+            {"id": "math.M02.S01.K01", "code": "math.M02.S01.K01",
+             "name": "不等式的基本性质", "module_codes": ["inequality"]},
+        ]
+        catalog_data = {
+            "modules": [{"code": "set_logic", "name": "集合与常用逻辑用语"}],
+            "knowledge_points": leaves,
+        }
+        captured: list[dict] = []
+
+        class FakeClient:
+            async def chat_completion(self, **kwargs):
+                captured.append(kwargs)
+                return {"content": json.dumps(
+                    {"knowledge_points": ["math.M01.S01.K02", "math.M01.S01.K03"]},
+                    ensure_ascii=False)}
+
+        ids, names, _tokens = asyncio.run(recognize._fill_missing_knowledge(
+            client=FakeClient(), binding=SimpleNamespace(task="solve"),
+            catalog_data=catalog_data,
+            context={"knowledge_points": [leaves[3]]},
+            question={"stem": "设 A⊆B，A∪B={1,2,3}，求参数", "type": "solution"},
+            solution="", module_code="set_logic", reasoning_difficulty="L1"))
+        self.assertEqual(ids, ["math.M01.S01.K02", "math.M01.S01.K03"])
+        self.assertEqual(names["math.M01.S01.K02"], "集合间的基本关系")
+        self.assertEqual(len(captured), 1)
+        user_message = captured[0]["user_message"]
+        self.assertIn("math.M01.S01.K02", user_message)
+        self.assertNotIn("math.M02.S01.K01", user_message,
+                         "补问只发已选模块下的末级知识点")
+
     def test_needs_fill_respects_force(self) -> None:
         doc = {
             "stem": "已知集合 A 与集合 B，求 A∩B",

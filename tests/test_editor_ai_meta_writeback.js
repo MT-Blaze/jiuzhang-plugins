@@ -58,6 +58,18 @@ check("候选只挑相关知识点且不把 module_codes 发给模型", function
   assert.ok(candidates.knowledge_points.every((row) => !("module_codes" in row)));
 });
 
+check("AI 知识点候选只发末级点，不发一级章节/二级标签", function () {
+  const rows = [
+    { id: "math.M01", code: "math.M01", name: "集合与常用逻辑用语" },
+    { id: "math.M01.S01", code: "math.M01.S01", name: "集合" },
+    { id: "math.M01.S01.K02", code: "math.M01.S01.K02", name: "集合间的基本关系" },
+    { id: "math.M01.S01.K03", code: "math.M01.S01.K03", name: "集合的基本运算" }
+  ];
+  const picked = meta.selectKnowledge("集合间的基本关系与集合的基本运算", rows, 10);
+  assert.deepStrictEqual(picked.map((row) => row.code),
+    ["math.M01.S01.K02", "math.M01.S01.K03"]);
+});
+
 check("元数据补丁只收合法字段并标 AI 来源", function () {
   const patch = meta.patchFromQuestion({
     type: "multiple_choice",

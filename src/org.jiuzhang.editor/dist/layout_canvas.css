@@ -711,18 +711,24 @@
 .ed-math,
 .ed-math-block {
   max-width: 100%;
-  overflow-x: auto;
   background: #fff59d; /* 公式黄色高亮，删这一行即回滚 */
   /* 字距归零：正文的 --ed-letter-spacing 不许渗进公式，公式里的中文保持原宽。 */
   letter-spacing: 0;
+  /* 行首缩进会继承进块容器，在公式左侧凭空撑出空白（2026-12-18 B-021）。 */
+  text-indent: 0;
   /* 公式原子节点允许拖选/复制；单键 Backspace/Delete 由 ui_render_edit 接管整块删除。 */
   -webkit-user-select: text;
   user-select: text;
 }
 
+/* 行内公式：inline-block + overflow:visible，MathJax SVG 伸到基线下方的部分
+   （\subseteq 底横线、\dfrac 分母等）不再被裁；横向滚动只留给块级公式。 */
+.ed-math {
+  display: inline-block; overflow: visible; vertical-align: baseline; text-indent: 0;
+}
+
 .ed-math-block {
-  display: block;
-  margin: 6px 0;
+  display: block; overflow-x: auto; margin: 6px 0;
 }
 
 /* 双击公式后的原地源码输入框：保留公式黄色高亮语境，随内容自适应宽度。 */
@@ -846,6 +852,14 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+/* 重新切图：整行宽按钮，图标 + 文字标签，和上排四颗图标区分开。 */
+.ed-img-tool.is-wide {
+  grid-column: 1 / -1; width: auto; padding: 0 10px; gap: 5px; font-size: 11.5px;
+  color: var(--accent); border-color: var(--line); background: var(--card);
+}
+.ed-img-tool.is-wide:hover { border-color: var(--accent); }
+.ed-img-tool-label { line-height: 1; white-space: nowrap; }
 
 .ed-img-tool[data-action="delete"]:hover {
   background: #fbeeec;

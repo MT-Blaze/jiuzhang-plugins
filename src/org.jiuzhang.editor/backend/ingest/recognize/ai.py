@@ -110,7 +110,7 @@ async def run(batch_id: str, items: list[dict[str, Any]], scope: str = "bad",
             try:
                 document = recognize_shared.merge_local(
                     whole_text.document(block, number, section),
-                    item.get("question") or {})
+                    item.get("question") or {}, question_no=number)
             except Exception:  # noqa: BLE001 - 块解析不了才退回裁图，绝不吞成空题
                 document = None
             if document is not None:

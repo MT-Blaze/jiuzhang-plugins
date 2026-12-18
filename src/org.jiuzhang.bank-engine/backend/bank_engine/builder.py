@@ -231,6 +231,8 @@ def _build_into(path: Path, schema: Path) -> dict[str, int]:
     conn = sqlite3.connect(temp, timeout=30.0)
     try:
         conn.execute("PRAGMA foreign_keys = ON")
+        # 临时表/语句日志放内存，不走系统 TEMP（被安全软件钉住时 SQLite 会 CANTOPEN）。
+        conn.execute("PRAGMA temp_store = MEMORY")
         # 建库期就落 WAL：否则首启并发连接各自切日志模式抢排它锁致 database is locked。
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(body)
@@ -266,6 +268,8 @@ def build_engine(
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON")
+            # 临时表/语句日志放内存，不走系统 TEMP（被安全软件钉住时 SQLite 会 CANTOPEN）。
+            conn.execute("PRAGMA temp_store = MEMORY")
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             migrate(conn, version)
             conn.commit()

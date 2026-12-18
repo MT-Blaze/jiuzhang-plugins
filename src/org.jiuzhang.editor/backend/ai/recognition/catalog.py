@@ -155,11 +155,67 @@ def _is_chapter_row(row: dict[str, Any]) -> bool:
     return bool(re.search(r"\.M\d+$", str(row.get("code") or row.get("id") or ""), re.I))
 
 
+def _row_code(row: dict[str, Any]) -> str:
+    return str(row.get("code") or row.get("id") or row.get("point_id") or "").strip()
+
+
+def _leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """只留末级节点：code 不是同批任何其它 code 的前缀（math.M01.S01 → math.M01.S01.K01）。"""
+    codes = [_row_code(row).lower() for row in rows if _row_code(row)]
+    wanted = set(codes)
+    leaves: list[dict[str, Any]] = []
+    for row in rows:
+        code = _row_code(row).lower()
+        if code and any(other != code and other.startswith(code + ".") for other in wanted):
+            continue
+        leaves.append(row)
+    return leaves
+
+
+def prefer_leaf(rows: Any) -> list[dict[str, Any]]:
+    """AI 打标签只发末级知识点；没有末级时才退回二级标签，再没有才用一级章节点。
+
+    二级标签（math.M01.S01「集合」）只是展示用的分组胶囊，不是考点本身；把它当
+    候选发给模型，模型会图省事只选大标签，落池后只剩一颗橙色胶囊、末级知识点全空。
+    """
+    items = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
+    if not items:
+        return []
+    non_chapter = [row for row in items if not _is_chapter_row(row)]
+    base = non_chapter if non_chapter else items
+    leaves = _leaf_rows(base)
+    return leaves if leaves else base
+
+
 def prefer_secondary(rows: Any) -> list[dict[str, Any]]:
     """优先保留二级标签/末级知识点；全是一级章节点时才回退保留一级。"""
     items = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
     secondary = [row for row in items if not _is_chapter_row(row)]
     return secondary if secondary else items
+
+
+def points_match_module(point_ids: Any, rows: Any, module_code: Any) -> bool:
+    """所选知识点里至少有一个挂在已选模块下；没有模块信息时按匹配处理（不误杀）。"""
+    code = str(module_code or "").strip()
+    if not code:
+        return True
+    wanted = {str(item) for item in (point_ids or []) if str(item or "").strip()}
+    if not wanted:
+        return True
+    known = False
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        keys = {str(row.get("id") or ""), str(row.get("code") or "")}
+        if not (wanted & keys):
+            continue
+        modules = row.get("module_codes")
+        if not isinstance(modules, list) or not modules:
+            continue
+        known = True
+        if code in [str(each) for each in modules]:
+            return True
+    return not known
 
 
 def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) -> list[dict[str, Any]]:
@@ -168,12 +224,10 @@ def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) ->
     数学题干往往不直接写知识点名称（例如基本不等式题只写“最小值”），
     所以除整名命中外，还奖连续三字/二字片段与单字重合；调用方把解析一并
     传入时，解法里出现的方法名能把真正相关的知识点排到前面。
-    候选优先二级标签/末级知识点；没有任何二级候选时才回退一级章节点。
+    候选只发末级知识点；字典里没有末级节点时才回退二级标签/一级章节点。
     """
     normalized = _normalized_points(rows)
-    pool = [row for row in normalized if not _is_chapter_row(row)]
-    if not pool:
-        pool = normalized
+    pool = prefer_leaf(normalized)
     if not pool:
         return []
     haystack = _match_text(stem)
@@ -238,7 +292,9 @@ def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
 
 
 __all__ = [
+    "prefer_leaf",
     "prefer_secondary",
+    "points_match_module",
     "FALLBACK_DIFFICULTIES",
     "KNOWLEDGE_SEND_LIMIT",
     "catalog",
