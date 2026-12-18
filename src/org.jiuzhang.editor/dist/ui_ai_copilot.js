@@ -14,7 +14,6 @@
  */
 (function (global) {
   "use strict";
-
   function create(deps) {
     var bindSwitcher = deps.bindSwitcher, setSwitcher = deps.setSwitcher;
     var coreState = deps.coreState;
@@ -42,7 +41,6 @@
     var refreshQMeta = deps.refreshQMeta;
     // 元数据候选/写回的纯函数住在兄弟文件；旧测试只加载本文件时自动跳过。
     var aiMeta = global.JzoEditorAiMeta || null;
-
     // 宿主中继把识别请求放宽到 125 秒，插件这侧必须比它更耐心。
     var AI_TIMEOUT_MS = 135000;
     // 旧测试/精简接线可能不带 TYPE_VALUES，这里留同一份契约白名单兜底。
@@ -59,42 +57,35 @@
       { key: "meta", label: "元数据" },
       { key: "mineru", label: "MinerU 云端解析" }
     ];
-
     var cluster = null;
     var editingId = "";
     var poolStatus = Object.create(null);  // 账号 id → { state: idle|busy|ok|fail, detail }
     var askChoice = null;      // 覆盖确认窗正在等的那次裁决
 
     // ---------------------------------------------------------------- 通用
-
     function text(node) {
       return node ? String(node.value == null ? "" : node.value).trim() : "";
     }
-
     function setMsg(message, tone) {
       var node = document.getElementById("epAiConfigMsg");
       if (!node) return;
       node.textContent = String(message == null ? "" : message).slice(0, 300);
       node.setAttribute("data-tone", tone || "info");
     }
-
     function shortError(error) {
       var message = String((error && error.message) || "未知原因");
       return message.length > 120 ? message.slice(0, 120) + "…" : message;
     }
-
     function imagesOf(item) {
       var picture = itemImage ? itemImage(item) : null;
       return picture && picture.uri ? [picture.uri] : [];
     }
-
     /** 人工修改的判据：AI 上次落笔之后又被改过；从没跑过 AI 就看脏标记。 */
     function hasHumanEdits(item) {
       if (!item) return false;
       if (item.aiSource != null) return item.source !== item.aiSource;
       return item.dirty === true;
     }
-
     /**
      * 来源标记跟着答案走（2026-12-08 三档口径）：后端给 AI 产出的答案挂了
      * `answer_from = "ai_solved"`，这里把它并进当前题的 extensions——不并就会在
@@ -119,7 +110,6 @@
       else delete extensions[EDITOR_NS];
       item.question = Object.assign({}, current, { extensions: extensions });
     }
-
     /**
      * 两颗按钮各管各的块：识题只换题干/选项，解析只换答案/解析。
      * 底座交回来的 source 是「自己那一半 + 旧内容的完整壳」——这里按块缝合，
@@ -203,7 +193,6 @@
         item.figureAssets = result.figure_assets;
       }
     }
-
     /** 落池后把暂存的 asset:// id 换成底座回执里的真实地址。 */
     function applySavedAssetUris(item, built, assets) {
       var mapping = Object.create(null);
@@ -242,7 +231,6 @@
         });
       });
     }
-
     function applyResult(index, result, task) {
       var item = state.items[index];
       var incoming = String((result && result.source) || "");
@@ -280,7 +268,6 @@
       refreshRow(index);
       return true;
     }
-
     /** 模型回传的题型/难度/模块/知识点落进元数据草稿；先同步 item.question 兜底。 */
     function applyAiMeta(index, result) {
       var item = state.items[index];
@@ -295,7 +282,6 @@
         return patch;
       }, function () { return null; });
     }
-
     /**
      * 静默存回待审池（终极军令 任务三）：识别/解析成功后不再让老师手动点【存为待审】。
      * 只写中转站，不碰主库；校验不过就如实失败，绝不把半截题塞进池子。
@@ -341,8 +327,6 @@
         });
       });
     }
-
-
     function askOverwrite(message, onChoice) {
       if (!dom.aiOverwriteModalEl) { onChoice("cancel"); return; }
       if (dom.aiOverwriteModalEl.querySelector(".ep-modal-text")) {
@@ -351,7 +335,6 @@
       askChoice = onChoice;
       openModal(dom.aiOverwriteModalEl);
     }
-
     function settleAsk(choice) {
       var callback = askChoice;
       askChoice = null;
@@ -360,12 +343,12 @@
     }
 
     // ---------------------------------------------------------------- 单题识别
-
-    function callRecognize(index, mode) {
+    function callRecognize(index, mode, options) {
+      var opts = options || {};
       var item = state.items[index];
-      var task = mode === "solve" ? "solve" : "ocr";
+      var task = opts.task || (mode === "solve" ? "solve" : "ocr");
       // 解析也带题图：有图才允许复用图里真实看得见的图；没图就纯文字解题。
-      var images = imagesOf(item);
+      var images = Array.isArray(opts.images) ? opts.images.slice() : imagesOf(item);
       if (task === "ocr" && !images.length) {
         var missing = new Error("这一题没有题图可识别：先框选切题，或挂上原卷页图");
         missing.detail = "";
@@ -389,6 +372,7 @@
         return Promise.reject(noStem);
       }
       function contextWithMeta() {
+        if (opts.context !== undefined) return Promise.resolve(opts.context || {});
         if (!aiMeta) return Promise.resolve(context);
         var modules = typeof deps.modules === "function" ? deps.modules() : [];
         var loader = deps.loadKnowledgeCandidates;
@@ -421,14 +405,12 @@
         return result;
       });
     }
-
     function markBusy(button, busy) {
       if (!button) return;
       button.disabled = Boolean(busy);
       if (busy) button.setAttribute("aria-busy", "true");
       else button.removeAttribute("aria-busy");
     }
-
     function runSingle(index, button, force, mode) {
       var item = state.items[index];
       if (!item) return;
@@ -484,7 +466,6 @@
     }
 
     // ---------------------------------------------------------------- 批量识别
-
     // 批量队列住在兄弟文件 ui_ai_copilot_batch.js；旧测试不加载它时退化成空入口。
     var batchApi = global.JzoEditorAiBatch ? global.JzoEditorAiBatch.create({
       state: state, publish: publish, toast: toast, dockWarn: dockWarn,
@@ -494,12 +475,10 @@
     }) : { runBatch: function () {}, runBatchSolve: function () {} };
 
     // ---------------------------------------------------------------- 配置中心
-
     function taskList() {
       var list = cluster && Array.isArray(cluster.tasks) ? cluster.tasks : [];
       return list.length ? list : FALLBACK_TASKS;
     }
-
     function resetAccountForm(collapse) {
       editingId = "";
       var name = document.getElementById("epAiName");
@@ -510,12 +489,10 @@
       if (key) { key.value = ""; key.placeholder = "留空＝保留旧 Key"; }
       if (collapse) setAccountFormOpen(false);
     }
-
     /** 新增表单默认收起：只有点【+ 新增接口】或编辑某行时才铺开。 */
     function setAccountFormOpen(open) {
       setSwitcher("epAiAccountForm", "epAiNewAccount", open, "+ 新增接口", "收起表单");
     }
-
     function fillAccountForm(account) {
       editingId = String((account && account.id) || "");
       var name = document.getElementById("epAiName");
@@ -527,7 +504,6 @@
       setAccountFormOpen(true);
       setMsg("正在编辑「" + ((account && account.name) || "") + "」：Key 留空表示不改。", "info");
     }
-
     /** 图标按钮的四种状态：待测 / 旋转中 / 通过 / 失败；失败原因只进悬停提示。 */
     function paintTestButton(button, status) {
       if (!button) return;
@@ -558,7 +534,6 @@
         button.setAttribute("aria-label", "测试连通性");
       }
     }
-
     function setPoolStatus(accountId, state, detail) {
       poolStatus[accountId] = { state: state, detail: detail || "" };
       var list = document.getElementById("epAiPoolList");
@@ -570,7 +545,6 @@
         return;
       }
     }
-
     /** 连通性＝让底座代持 Key 去读一次 GET {base}/models；插件始终碰不到原文。 */
     function testAccount(accountId) {
       if (!accountId) return Promise.resolve(false);
@@ -590,7 +564,6 @@
         }
       );
     }
-
     function renderPool() {
       var list = document.getElementById("epAiPoolList");
       if (!list) return;
@@ -608,7 +581,6 @@
         var name = el("strong", "ep-ai-acc-name", accountName);
         name.title = accountName;
         row.appendChild(name);
-
         var acts = el("div", "ep-ai-acc-acts");
         var test = el("button", "ep-btn ep-icon-btn ep-ai-test");
         test.type = "button";
@@ -617,13 +589,11 @@
           if (test.disabled) return;
           testAccount(accountId);
         });
-
         var edit = el("button", "ep-btn ep-icon-btn", "✎");
         edit.type = "button";
         edit.title = "编辑「" + accountName + "」";
         edit.setAttribute("aria-label", "编辑 " + accountName);
         edit.addEventListener("click", function () { fillAccountForm(account); });
-
         var del = el("button", "ep-btn ep-icon-btn ep-ai-del", "🗑");
         del.type = "button";
         del.title = "删除「" + accountName + "」";
@@ -646,7 +616,6 @@
           window.clearTimeout(timer);
           removeAccount(accountId);
         });
-
         acts.appendChild(test);
         acts.appendChild(edit);
         acts.appendChild(del);
@@ -654,7 +623,6 @@
         list.appendChild(row);
       });
     }
-
     function removeAccount(accountId) {
       if (!accountId) return;
       hostCall("ai.account_delete", { account_id: accountId }, CONFIG_TIMEOUT_MS)
@@ -666,7 +634,6 @@
           setMsg("账号已删除；它的指派与 .env 密钥一并清掉。", "ok");
         }, configFailed("删除账号失败"));
     }
-
     function fillModels(datalist, models) {
       if (!datalist) return;
       datalist.textContent = "";
@@ -676,7 +643,6 @@
         datalist.appendChild(option);
       });
     }
-
     function renderAssignments() {
       var list = document.getElementById("epAiAssignList");
       if (!list) return;
@@ -696,7 +662,6 @@
         ready.setAttribute("data-ready", assignment.ready ? "true" : "false");
         head.appendChild(ready);
         row.appendChild(head);
-
         var select = document.createElement("select");
         select.className = "ep-ai-select";
         select.setAttribute("aria-label", label + " · 账号");
@@ -724,7 +689,33 @@
         model.setAttribute("aria-label", label + " · 模型");
         row.appendChild(model);
         row.appendChild(datalist);
-
+        var effortLevels = Object.create(null);
+        var effortList = document.createElement("datalist");
+        effortList.id = "epAiEfforts-" + key;
+        var effort = document.createElement("input");
+        effort.className = "ep-ai-input ep-ai-effort";
+        effort.type = "text";
+        effort.maxLength = 32;
+        effort.value = String(assignment.reasoning_effort || "");
+        effort.setAttribute("list", effortList.id);
+        effort.setAttribute("placeholder", "思考档位（自动）");
+        effort.setAttribute("aria-label", label + " · 思考档位");
+        if (!isMineru) {
+          row.appendChild(effort);
+          row.appendChild(effortList);
+        }
+        function refreshEffort() {
+          var current = String(model.value || "").trim();
+          var base = current === String(assignment.model || "").trim()
+            && Array.isArray(assignment.reasoning_options) ? assignment.reasoning_options : [];
+          var extra = effortLevels[current] || [];
+          fillModels(effortList, base.concat(extra).filter(function (name, index, list) {
+            return name && list.indexOf(name) === index;
+          }));
+        }
+        model.addEventListener("input", refreshEffort);
+        model.addEventListener("change", refreshEffort);
+        refreshEffort();
         var acts = el("div", "ep-actions ep-ai-job-acts");
         var pull = el("button", "ep-btn ep-mini-btn", "拉取模型");
         pull.type = "button";
@@ -733,7 +724,6 @@
         if (!isMineru) acts.appendChild(pull);
         acts.appendChild(save);
         row.appendChild(acts);
-
         pull.addEventListener("click", function () {
           var accountId = String(select.value || "");
           if (!accountId) { setMsg("先给「" + label + "」选一个账号，再拉模型。", "warn"); return; }
@@ -748,6 +738,12 @@
             }
             pull.removeAttribute("data-error");
             fillModels(datalist, result.models);
+            var levels = result.reasoning_levels && typeof result.reasoning_levels === "object"
+              ? result.reasoning_levels : {};
+            Object.keys(levels).forEach(function (name) {
+              effortLevels[name] = Array.isArray(levels[name]) ? levels[name] : [];
+            });
+            refreshEffort();
             setMsg((result.host ? result.host + " · " : "") + "拉到 "
               + ((result.models || []).length) + " 个模型；下拉里没有就直接手输。", "ok");
           }, function (error) {
@@ -757,23 +753,29 @@
             dockWarn("拉取模型失败", errorDetail(error));
           });
         });
-
         save.addEventListener("click", function () {
           var accountId = String(select.value || "");
           var modelName = String(model.value || "").trim() || (isMineru ? "mineru" : "");
+          var effortValue = isMineru ? "" : String(effort.value || "").trim();
+          if (effortValue && !/^[A-Za-z0-9_.-]{1,32}$/.test(effortValue)) {
+            setMsg("思考档位只收字母、数字、下划线、点或横线（最长 32 字符），留空＝自动。", "warn");
+            return;
+          }
           if (!accountId) { setMsg("先给「" + label + "」选一个账号。", "warn"); return; }
           if (!modelName) { setMsg("模型名不能为空；下拉里没有就手动输入。", "warn"); return; }
           hostCall("ai.assign", {
-            task: key, account_id: accountId, model: modelName
+            task: key, account_id: accountId, model: modelName, reasoning_effort: effortValue
           }, CONFIG_TIMEOUT_MS).then(function (result) {
             var saved = result && result.assignments ? result.assignments[key] : null;
             var backAccount = String((saved && saved.account_id) || "");
             var backModel = String((saved && saved.model) || "").trim();
+            var backEffort = String((saved && saved.reasoning_effort) || "");
             if (result && Array.isArray(result.tasks)) cluster = result;
             renderPool();
             renderAssignments();
             // 只认服务端回读：提交值与回读对不上就报错，绝不拿本地变量拼「已指派」。
-            if (!saved || backAccount !== accountId || backModel !== modelName) {
+            if (!saved || backAccount !== accountId || backModel !== modelName
+                || backEffort !== effortValue) {
               var submittedName = accountId;
               accounts.forEach(function (item) {
                 if (String(item.id || "") === accountId) {
@@ -783,34 +785,33 @@
               var backName = String((saved && saved.account_name) || backAccount || "空");
               setMsg("指派没有落地：「" + label + "」提交的是 " + submittedName + " / "
                 + modelName + "，服务端回读是 " + backName + " / "
-                + (backModel || "空") + "。请重试或检查账号是否还在。", "error");
+                + (backModel || "空") + "（档位 " + (effortValue || "自动") + " → "
+                + (backEffort || "自动") + "）。请重试或检查账号是否还在。", "error");
               dockWarn("指派未生效", "task=" + key + "，提交 " + accountId + "/" + modelName
-                + "，回读 " + (backAccount || "空") + "/" + (backModel || "空"));
+                + "，回读 " + (backAccount || "空") + "/" + (backModel || "空")
+                + "（档位 " + (effortValue || "自动") + " → " + (backEffort || "自动") + "）");
               return;
             }
             var accountName = String((saved && saved.account_name) || accountId);
-            setMsg("已把「" + label + "」指派到 " + modelName + "。", "ok");
+            setMsg("已把「" + label + "」指派到 " + modelName
+              + (effortValue ? "（思考档位 " + effortValue + "）" : "") + "。", "ok");
             dock("指派已更新：" + label + " → " + accountName + " / " + modelName,
               "note", "ai.assign");
           }, configFailed("保存指派失败"));
         });
-
         list.appendChild(row);
       });
     }
-
     function configFailed(prefix) {
       return function (error) {
         setMsg(prefix + "：" + shortError(error), "error");
         dockWarn(prefix, errorDetail(error));
       };
     }
-
     function renderCluster() {
       renderPool();
       renderAssignments();
     }
-
     function loadCluster() {
       return hostCall("ai.center", {}, CONFIG_TIMEOUT_MS).then(function (result) {
         cluster = result && typeof result === "object" ? result : { accounts: [], assignments: {} };
@@ -818,7 +819,6 @@
         return cluster;
       });
     }
-
     function saveAccount() {
       var name = text(document.getElementById("epAiName"));
       var baseUrl = text(document.getElementById("epAiBase"));
@@ -847,7 +847,6 @@
         });
       }, configFailed("保存账号失败"));
     }
-
     function openConfig() {
       if (!dom.aiConfigModalEl) return;
       if (state.mode === "ai_config") { closeView(); return; }
@@ -860,7 +859,6 @@
     }
 
     // ---------------------------------------------------------------- 装配
-
     /** 只读条不许自己挂事件（契约），单题识别的点击统一由渲染容器委托。 */
     function wireMetaAi() {
       var body = dom.renderBodyEl;
@@ -870,15 +868,20 @@
         var node = event.target;
         while (node && node !== body) {
           if (node.classList && node.classList.contains("ed-q-meta-ai")) {
-            runSingle(Number(node.getAttribute("data-index")) || 0, node, false,
-              node.getAttribute("data-mode") || "ocr");
+            var mode = node.getAttribute("data-mode") || "ocr";
+            var index = Number(node.getAttribute("data-index")) || 0;
+            if ((mode === "ocr" || mode === "solution_ocr")
+                && typeof deps.onBoxAction === "function") {
+              deps.onBoxAction(index, mode, node);
+              return;
+            }
+            runSingle(index, node, false, mode);
             return;
           }
           node = node.parentNode;
         }
       });
     }
-
     function wireCanvas() {
       wireMetaAi();
       var listConfig = document.getElementById("epAiConfigList");
@@ -899,7 +902,6 @@
       var cancel = document.getElementById("epAiOverwriteCancel");
       if (cancel) cancel.addEventListener("click", function () { settleAsk("cancel"); });
     }
-
     function wirePanel() {
       var config = dom.panelAiConfigEl;
       if (config) {
@@ -910,7 +912,6 @@
       wireBatchButton(dom.panelAiBatchEl, "ai_batch", "正在逐题识别…");
       wireBatchButton(document.getElementById("epAiBatchSolve"), "ai_batch_solve", "正在逐题解析…");
     }
-
     function wireBatchButton(button, action, busyText) {
       if (!button) return;
       button.addEventListener("click", function () {
@@ -927,7 +928,6 @@
         publish("editor.batch_review", { action: action, from: "panel" });
       });
     }
-
     function releaseBatchButtons() {
       [dom.panelAiBatchEl, document.getElementById("epAiBatchSolve")].forEach(function (node) {
         if (!node) return;
@@ -935,7 +935,6 @@
         node.removeAttribute("aria-busy");
       });
     }
-
     /** 画布把每一题的进度与结果回投辅助栏：话在那边说，红点也亮在那颗钮上。 */
     function onBatchReport(payload) {
       var note = dom.panelAiBatchNoteEl;
@@ -969,10 +968,12 @@
       }
       if (failed && payload.message) dockWarn("批量 AI " + verb + "有题目失败。", String(payload.message));
     }
-
     return {
       applyResult: applyResult,
+      applyAiMeta: applyAiMeta,
+      callRecognize: callRecognize,
       hasHumanEdits: hasHumanEdits,
+      stashQuietly: stashQuietly,
       onBatchReport: onBatchReport,
       openConfig: openConfig,
       runBatch: batchApi.runBatch,
@@ -982,6 +983,5 @@
       wirePanel: wirePanel,
     };
   }
-
   global.JzoEditorAiCopilot = { create: create };
 })(window);

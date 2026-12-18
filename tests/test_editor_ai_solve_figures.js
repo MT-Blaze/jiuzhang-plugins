@@ -176,10 +176,12 @@ setTimeout(() => {
     assert.deepStrictEqual(recognizePayload.images, ["/static/pending/base.png"]);
     assert.deepStrictEqual(captured.questions[0].assets.map((asset) => asset.id),
       ["img_fig_9_s1"]);
+    const expectedHeader = OLD_SOURCE.slice(0, OLD_SOURCE.indexOf("\\begin{solution}"))
+      .replace(/\n+$/, "\n");
     assert.strictEqual(
       item.source.slice(0, item.source.indexOf("\\begin{solution}")),
-      OLD_SOURCE.slice(0, OLD_SOURCE.indexOf("\\begin{solution}")),
-      "题干与选项必须逐字保留");
+      expectedHeader,
+      "题干与选项必须逐字保留（环境之间不留空行）");
     assert(item.source.includes("答案：B"));
     assert(item.source.includes("/static/pending/s1.png"));
     assert(!item.source.includes("asset://"));

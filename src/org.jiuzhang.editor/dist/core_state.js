@@ -61,7 +61,6 @@
     { code: "complex_number", name: "复数" }
   ];
   var DIFFICULTY_LABELS = {};
-  var FORMATS = { latex: true, boxed: true };
   var AI_STATE_LABELS = {
     idle: "未发起", sending: "等模型回话", cleaning: "清洗中",
     ready: "待老师裁决", error: "改写失败"
@@ -95,7 +94,7 @@
     active: 0,
     batches: [],
     batchId: "",
-    format: "latex",
+    originOpen: false,
     swap: false,
     widths: { source: DEFAULT_SOURCE_RATIO },
     dirty: false,
@@ -115,8 +114,8 @@
     meta: {},
     uiRevisions: null,
     receipts: [],
-    format: "latex",
     swap: false,
+    originOpen: false,
     examPoints: { roots: null, children: {}, open: {}, loading: {} },
     saving: false,
     // 弹窗正在处置的那道题（查重 / 彻底删除共用）
@@ -168,7 +167,6 @@
       DRAFT_RECEIPT_KEY: DRAFT_RECEIPT_KEY,
       DRAFT_WORKLIST_KEY: DRAFT_WORKLIST_KEY,
       FIELD_MAX: FIELD_MAX,
-      FORMATS: FORMATS,
       GHOST_DELAY_MS: GHOST_DELAY_MS,
       GHOST_SCROLL_MS: GHOST_SCROLL_MS,
       IDLE_MS: IDLE_MS,

@@ -214,10 +214,9 @@
     // 循环引用：renderAll 归更下面的 uiColumns，本块排得靠前，只能等它就位后再取。
     renderAll: function () { return uiColumns.renderAll.apply(uiColumns, arguments); },
     saveWorklist: saveWorklist,
-    // 循环引用：setFormat 归更下面的 uiFormat，本块排得靠前，只能等它就位后再取。
-    setFormat: function () { return uiFormat.setFormat.apply(uiFormat, arguments); },
-    // 循环引用：setFormatButtons 归更下面的 uiFormat，本块排得靠前，只能等它就位后再取。
-    setFormatButtons: function () { return uiFormat.setFormatButtons.apply(uiFormat, arguments); },
+    // 循环引用：原卷浮窗与显隐按钮归更下面的 uiOriginViewer / uiFormat，调用时再取。
+    applyOrigin: function (open) { if (uiOriginViewer) uiOriginViewer.setOpen(open); },
+    setOriginButton: function (on) { if (uiFormat) uiFormat.setOriginButton(on); },
     // 循环引用：setSwapButton 归更下面的 uiFormat，本块排得靠前，只能等它就位后再取。
     setSwapButton: function () { return uiFormat.setSwapButton.apply(uiFormat, arguments); },
     // 循环引用：showSaved 归更下面的 coreSave，本块排得靠前，只能等它就位后再取。
@@ -308,6 +307,12 @@
     jumpTo: function () { return uiColumns.jumpTo.apply(uiColumns, arguments); },
     // 循环引用：watchRoute 归更下面的 uiIntake，组合根执行时它还没建，只能懒取。
     watchRoute: function () { return uiIntake.watchRoute.apply(uiIntake, arguments); },
+    // 原卷浮窗随批次页图与审核屏切换显示/收起。
+    onModeChange: function (mode) { if (uiOriginViewer) uiOriginViewer.onModeChange(mode); },
+    onBatchPages: function (id, pages) {
+      if (uiOriginViewer) uiOriginViewer.enterBatch(id, pages);
+      publishSelectionSoon();
+    },
     // 独立的整批删除按钮模块（可整块下架）。
     renderDeleteBatchButton: function (card, row) { uiBatchDelete.renderDeleteBatchButton(card, row); uiBatchReturn.renderReturnBatchButton(card, row); }, // §2 打回按钮住删除旁（整块下架：还原本行单调用）
     // 失败徽标+清单（可整块下架）。
@@ -330,6 +335,7 @@
     // 循环引用：alignRows 归更下面的 uiColumns，本块排得靠前，只能等它就位后再取。
     alignRows: function () { return uiColumns.alignRows.apply(uiColumns, arguments); },
     hostCall: hostCall,
+    publish: publish,
     publishSelection: publishSelection,
     // 循环引用：queueLayoutSave 归更下面的 uiLayout，本块排得靠前，只能等它就位后再取。
     queueLayoutSave: function () { return uiLayout.queueLayoutSave.apply(uiLayout, arguments); },
@@ -339,10 +345,10 @@
   });
   var applySwap = uiFormat.applySwap;
   var backToListFromPanel = uiFormat.backToListFromPanel;
-  var chooseFormatFromPanel = uiFormat.chooseFormatFromPanel;
   var noteFieldNode = uiFormat.noteFieldNode;
-  var setFormatButtons = uiFormat.setFormatButtons;
+  var setOriginButton = uiFormat.setOriginButton;
   var setSwapButton = uiFormat.setSwapButton;
+  var toggleOriginFromPanel = uiFormat.toggleOriginFromPanel;
   var toggleSwapFromPanel = uiFormat.toggleSwapFromPanel;
 
 
@@ -362,18 +368,7 @@
     recropImage: function () { return uiIllustration.openReplaceBoard.apply(uiIllustration, arguments); },
   }) : null;
 
-  // 整题裁图原地裁边（可整块下架）：点一下图出八向框，松手重切并写回页框。
-  // 循环引用：updatePageRegion 归更下面的 uiCrop，调用时它早已就位。
-  var cropTrim = window.JzoEditorCropTrim ? window.JzoEditorCropTrim.create({
-    el: el,
-    coreState: coreState,
-    hostCall: hostCall,
-    toast: toast,
-    dockWarn: dockWarn,
-    renderBodyEl: dom.renderBodyEl,
-    updatePageRegion: function () { return uiCrop.updatePageRegion.apply(uiCrop, arguments); },
-  }) : null;
-
+  // 整题裁图原地裁边已停用：自动切题关闭，渲染栏不再显示整题对照图。
   var uiColumns = window.JzoEditorColumns.create({
     dom: dom,
     // 循环引用：切图台归更下面的 uiCrop，本块排得靠前，只能等它就位后再取。
@@ -381,14 +376,12 @@
     reanchorCrop: function () { return uiCrop.reanchor.apply(uiCrop, arguments); },
     appendBody: appendBody,
     appendRich: appendRich,
-    buildExamSource: buildExamSource,
     clampValue: clampValue,
     coreRich: coreRich,
     // 显示口径：只收口渲染，不改源码（存量卷题干图块/重复作答位）。
     displayStem: coreExamSource.displayStem,
     el: el,
     imageTools: imageTools,
-    cropTrim: cropTrim,
     fieldLabel: fieldLabel,
     fieldRanges: fieldRanges,
     keyFromPatchId: keyFromPatchId,
@@ -401,7 +394,6 @@
     renderPool: renderPool,
     replaceField: replaceField,
     safeAssetUri: safeAssetUri, imageUri: imageUri,
-    setFormatButtons: setFormatButtons,
     // 琥珀灯：题卡上的 data-amber 由这一处画，判定口径全在 uiAmber。
     amberReasons: uiAmber.amberReasons,
     metaFor: metaFor,
@@ -409,10 +401,11 @@
     loadKnowledge: function () { return loadKnowledgeCandidates.apply(null, arguments); },
     hostCall: hostCall, publish: publish,
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
-    modules: function () {
-      return (coreState.panel.engineMeta && coreState.panel.engineMeta.modules) || coreState.MODULE_FALLBACK;
-    },
+    modules: function () { return engineModules(); },
     onAiIdentify: function () { return uiAiCopilot.runSingle.apply(uiAiCopilot, arguments); },
+    onScreenshot: function (index, button) {
+      return uiOriginActions.openBox("solution_ocr", { index: index, button: button });
+    },
     // 原卷页失败徽标（可整块下架）。
     renderPageFailure: uiFailureSurface.renderPageBadge,
     toast: toast,
@@ -463,6 +456,9 @@
     hostCall: hostCall,
     itemImage: itemImage,
     markDirty: uiColumns.markDirty,
+    onBoxAction: function (index, action, button) {
+      return uiOriginActions.openBox(action, { index: index, button: button });
+    },
     mergeSolutionSource: coreExamSource.mergeSolutionSource,
     mergeStemSource: coreExamSource.mergeStemSource,
     metaFor: metaFor,
@@ -477,6 +473,21 @@
     toast: toast,
     writeBackSourceText: uiColumns.writeBackSourceText,
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
+  });
+
+  // 原卷浮窗框选后的 AI 动作（识题 / 截图解析 / 新增切题）。
+  var uiAiBox = window.JzoEditorAiBox.create({
+    coreState: coreState, hostCall: hostCall, toast: toast, dock: dock, dockWarn: dockWarn,
+    errorDetail: errorDetail, parseExamSource: parseExamSource, buildExamSource: buildExamSource,
+    makeItem: makeItem, replaceField: replaceField, metaFor: metaFor, markDirty: uiColumns.markDirty,
+    refreshRow: uiColumns.refreshRow, refreshQMeta: uiColumns.refreshQMeta,
+    writeBackSourceText: uiColumns.writeBackSourceText, renderAll: uiColumns.renderAll,
+    jumpTo: uiColumns.jumpTo, publishSelection: publishSelection,
+    publishSelectionSoon: publishSelectionSoon, queueWorklistSave: queueWorklistSave,
+    callRecognize: uiAiCopilot.callRecognize, applyResult: uiAiCopilot.applyResult,
+    applyAiMeta: uiAiCopilot.applyAiMeta, stashQuietly: uiAiCopilot.stashQuietly,
+    focusStem: function (index) { return uiSplit.focusStem(index); },
+    typeValues: coreState.TYPE_VALUES,
   });
 
   var uiIntake = window.JzoEditorIntake.create({
@@ -598,7 +609,7 @@
     renderBatchMeta: function () { return uiStdName.renderBatchMeta.apply(uiStdName, arguments); },
     renderMounted: renderMounted,
     renderPool: renderPool,
-    setFormatButtons: setFormatButtons,
+    setOriginButton: setOriginButton,
     setSwapButton: setSwapButton,
     // 循环引用：syncBatchContext 归更下面的 uiStdName，本块排得靠前，只能等它就位后再取。
     syncBatchContext: function () { return uiStdName.syncBatchContext.apply(uiStdName, arguments); },
@@ -655,31 +666,56 @@
     metaFor: metaFor,
     renderAll: renderAll,
     scheduleRender: scheduleRender,
+    refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
     splitFromCrop: uiSplit.splitFromCrop,
     stashOne: stashOne,
   });
+  // 原卷浮窗：进入批次后一直挂载运行，只切显示/隐藏；框选确认交给 uiOriginActions。
+  var uiOriginViewer = window.JzoEditorOriginViewer.create({
+    coreState: coreState, el: el, document: window.document, window: window,
+    root: dom.root,
+    hostCall: hostCall, toast: toast, dock: dock, dockWarn: dockWarn,
+    safeAssetUri: safeAssetUri, cropApi: function () { return uiCrop; },
+    onConfirm: function (action, crop, meta, button) {
+      return uiOriginActions.run(action, crop, meta, button);
+    },
+    onOpenChange: function (open) {
+      coreState.state.originOpen = Boolean(open);
+      publish("editor.batch_review", {
+        pluginId: coreState.PLUGIN_ID, from: "canvas", action: "origin_state", open: Boolean(open)
+      });
+    },
+  });
   // 悬浮切题画板：整页原卷上增删框，Enter 一次提交；独立一整块，可整块下架。
-  // 裁图/存题通道归更上面的 uiCrop 与 uiSplit，这里等它们就位后再取。
+  // 源码卡片【新增切题】已改走原卷浮窗框选；画板仍保留给失败徽标定位/手动兜底。
   var uiSplitBoard = window.JzoEditorSplitBoard.create({
     dom: dom, el: el, coreState: coreState, dock: dock, dockWarn: dockWarn,
     errorDetail: errorDetail, hostCall: hostCall, renderAll: renderAll,
     refreshBatches: refreshBatches, toast: toast,
+    openCardSplit: function (index) { return uiOriginActions.openBox("split", { index: index }); },
     closeCrop: function () { return uiCrop.closeCrop.apply(uiCrop, arguments); },
     splitPageRegion: function () { return uiCrop.splitPageRegion.apply(uiCrop, arguments); },
     splitSpanRegion: function () { return uiCrop.splitSpanRegion.apply(uiCrop, arguments); },
     updatePageRegion: function () { return uiCrop.updatePageRegion.apply(uiCrop, arguments); },
     updateSpanRegion: function () { return uiCrop.updateSpanRegion.apply(uiCrop, arguments); },
   });
-  // 终极军令 任务四：源码栏【添加配图】。独立一整块，可整块下架。
+  // 源码卡片【添加配图】/ 正文配图【重新切图】：改走原卷浮窗框选。
   var uiIllustration = window.JzoEditorIllustration.create({
-    clampValue: clampValue, coreState: coreState, cropApi: uiCrop, dock: dock,
-    dockWarn: dockWarn, dom: dom, el: el, errorDetail: errorDetail,
-    fieldRanges: fieldRanges, growTextarea: uiColumns.growTextarea, hostCall: hostCall,
-    itemImage: itemImage, onBoxInput: uiColumns.onBoxInput,
-    onSourceInput: uiColumns.onSourceInput, safeAssetUri: safeAssetUri,
+    coreState: coreState, el: el, document: window.document, window: window,
+    hostCall: hostCall, dock: dock, dockWarn: dockWarn, errorDetail: errorDetail,
+    fieldRanges: fieldRanges, growTextarea: uiColumns.growTextarea,
+    focusSourceAt: function () { return uiColumns.focusSourceAt.apply(uiColumns, arguments); },
+    renderBodyEl: dom.renderBodyEl, sourceBodyEl: dom.sourceBodyEl,
     markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
     refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
     refreshSourceCell: function () { return uiColumns.refreshSourceCell.apply(uiColumns, arguments); },
+    publishSelectionSoon: publishSelectionSoon, queueWorklistSave: queueWorklistSave,
+    originViewer: function () { return uiOriginViewer; },
+  });
+  var uiOriginActions = window.JzoEditorOriginActions.create({
+    coreState: coreState, toast: toast, dockWarn: dockWarn,
+    illustration: uiIllustration, aiBox: uiAiBox,
+    viewer: function () { return uiOriginViewer; },
   });
   var uiLayout = window.JzoEditorLayout.create({
     dom: dom,
@@ -722,7 +758,6 @@
     noteActivity: noteActivity,
     noteFieldNode: noteFieldNode,
     scheduleRender: scheduleRender,
-    setFormatButtons: setFormatButtons,
     signalCanvasScroll: signalCanvasScroll,
     stashOnUnload: stashOnUnload,
     syncScroll: syncScroll,
@@ -740,7 +775,6 @@
     bindFields: uiStdName.bindFields,
     bindFormChanges: bindFormChanges,
     cancelSchoolConfirm: cancelSchoolConfirm,
-    chooseFormatFromPanel: chooseFormatFromPanel,
     clearSchoolConflict: clearSchoolConflict,
     closeModal: closeModal,
     collapseMetaSection: collapseMetaSection, confirmMetaSection: confirmMetaSection,
@@ -768,9 +802,10 @@
     renderMounted: renderMounted,
     scheduleSchoolConflict: scheduleSchoolConflict,
     searchSchools: searchSchools,
-    setFormatButtons: setFormatButtons,
+    setOriginButton: setOriginButton,
     setSchoolError: setSchoolError,
     setSwapButton: setSwapButton,
+    toggleOriginFromPanel: toggleOriginFromPanel,
     toggleSwapFromPanel: toggleSwapFromPanel,
     wireGhost: wireGhost,
     wireGhostCell: wireGhostCell,
@@ -820,6 +855,9 @@
     // 画布题块上的单题两钮（2026-12-04）：发令在画布，执行与二次确认在辅助栏。
     onCanvasApproveOne: uiApprove.onApproveFromCanvas,
     onCanvasDeleteOne: uiApprove.onDeleteFromCanvas,
+    // 原卷浮窗显隐双向同步：画布回投辅助栏；辅助栏发令画布显示/隐藏。
+    onOriginState: function (open) { uiFormat.setOriginButton(open); },
+    applyOrigin: function (open) { if (uiOriginViewer) uiOriginViewer.setOpen(open); },
     // 批量识别回执由画布回投辅助栏：协议层两帧共用，回执只在这边说话。
     onAiBatchReport: uiAiCopilot.onBatchReport,
     publishSelection: publishSelection,

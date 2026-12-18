@@ -38,7 +38,7 @@
     var toastTimer = 0;
     // 只认老师亲手敲进去的字：程序回填（选中 / 换批）不算，避免把上一所的简称带进新学校。
     var bodyDirty = false;
-    // 最后敲的是哪个框：换一所学校时全称框还留着上一所的名字，预填得听「这次敲的那个框」。
+    // 最后敲的是哪个框：重新选学校时全称框还留着上一所的名字，预填得听「这次敲的那个框」。
     var lastTyped = "";
 
     // ---------------------------------------------------------------- 轻提示
@@ -100,14 +100,14 @@
     if (bodyInput) bodyInput.addEventListener("input", markDirty);
     if (fullInput) fullInput.addEventListener("input", markDirty);
 
-    /** 程序回填 / 换一所学校 / 清空之后，把「老师写过简称」的记号归零。 */
+    /** 程序回填 / 重新选学校 / 清空之后，把「老师写过简称」的记号归零。 */
     function resetDirty() {
       bodyDirty = false;
       lastTyped = "";
     }
 
     /**
-     * 表单预填用的全称：最后敲哪个框就听哪个框——「换一所学校」后全称框还留着
+     * 表单预填用的全称：最后敲哪个框就听哪个框——重新选学校后全称框还留着
      * 上一所的名字，老师若只在简称框里敲了新词，预填绝不能把旧全称带进新学校。
      */
     function prefillFull() {
@@ -214,6 +214,7 @@
         normalize: normalize,
         applyRecord: applyRecord,
         onChange: onChange,
+        getSelected: getSelected,
         notePick: notePick,
         refreshCandidates: refreshCandidates,
         toast: toast,
@@ -227,6 +228,7 @@
       notePick: notePick,
       onEnter: onEnter,
       openCreate: function () { if (createDialog) createDialog.open(); },
+      openEdit: function () { if (createDialog) createDialog.openEdit(); },
       resetDirty: resetDirty
     };
   }

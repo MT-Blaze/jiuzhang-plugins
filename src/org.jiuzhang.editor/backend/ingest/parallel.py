@@ -105,6 +105,23 @@ def engines_local(layout_engine: Any, recognize_engine: Any) -> bool:
     return _layout_local(layout_engine) or _recognize_local(recognize_engine)
 
 
+def needs_load_guard(layout_engine: Any, recognize_engine: Any) -> bool:
+    """解析任务是否受本机 CPU/内存负载自适应降档约束。
+
+    MinerU 云端整卷主要是网络等待，8 个并发不应因本机瞬时 CPU 高被降档；
+    只有真正吃本机算力的引擎链（本地 OCR / YOLO / 本地 MinerU / 本地 VLM 等）
+    才进自适应降档。识别是否走 MinerU 云与正式派发共用 ``whole_binding``。
+    """
+    try:
+        from .recognize import router as recognize_router
+
+        if recognize_router.whole_binding(recognize_engine) is not None:
+            return False
+    except Exception:  # noqa: BLE001 - 判定失败时保守按本地重算处理
+        return True
+    return engines_local(layout_engine, recognize_engine)
+
+
 class ParseGate:
     """解析池闸门：按档位限流，云端与本地走同一套排队规则。
 
@@ -117,6 +134,7 @@ class ParseGate:
         self._cond = threading.Condition()
         self._limit = normalize_workers(limit)
         self._active = 0
+        self._active_guarded = 0
         self._waiting = 0
         self._exclusive = False
         self._waiting_exclusive = 0
@@ -132,12 +150,17 @@ class ParseGate:
             return bool(self._active or self._waiting or self._waiting_exclusive
                         or self._exclusive)
 
+    def guard_busy(self) -> bool:
+        """有需要本机负载保护的任务在跑（云端 MinerU 任务不计入）。"""
+        with self._cond:
+            return self._active_guarded > 0
+
     def set_limit(self, limit: int) -> None:
         with self._cond:
             self._limit = normalize_workers(limit)
             self._cond.notify_all()
 
-    def acquire(self, exclusive: bool = False) -> None:
+    def acquire(self, exclusive: bool = False, *, guard: bool = True) -> None:
         with self._cond:
             if exclusive:
                 self._waiting_exclusive += 1
@@ -154,13 +177,17 @@ class ParseGate:
                        or self._waiting_exclusive):
                     self._cond.wait()
                 self._active += 1
+                if guard:
+                    self._active_guarded += 1
             finally:
                 self._waiting -= 1
 
-    def release(self, exclusive: bool = False) -> None:
+    def release(self, exclusive: bool = False, *, guard: bool = True) -> None:
         with self._cond:
             if exclusive:
                 self._exclusive = False
             else:
                 self._active = max(0, self._active - 1)
+                if guard:
+                    self._active_guarded = max(0, self._active_guarded - 1)
             self._cond.notify_all()

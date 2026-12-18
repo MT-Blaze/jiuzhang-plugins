@@ -281,7 +281,7 @@
 .ep-ai-task {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  grid-template-areas: "head acts" "account model";
+  grid-template-areas: "head acts" "account model" "effort effort";
   align-items: center;
   gap: 5px;
   padding: 6px;
@@ -297,6 +297,8 @@
 .ep-ai-task .ep-ai-select { grid-area: account; width: auto; min-width: 0; }
 
 .ep-ai-task .ep-ai-input { grid-area: model; width: auto; min-width: 0; }
+
+.ep-ai-task .ep-ai-effort { grid-area: effort; width: auto; min-width: 0; }
 
 .ep-ai-job-head {
   display: flex;
@@ -347,6 +349,6 @@
 @media (max-width: 460px) {
   .ep-ai-task {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "head" "account" "model" "acts";
+    grid-template-areas: "head" "account" "model" "effort" "acts";
   }
 }

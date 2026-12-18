@@ -408,7 +408,11 @@
         rows.push({
           id: id,
           full_name: text(item && item.full_name),
-          short_name: text(item && (item.short_name || item.full_name))
+          short_name: text(item && (item.short_name || item.full_name)),
+          region: text(item && item.region),
+          province: text(item && item.province),
+          region_id: item && item.region_id != null ? item.region_id : null,
+          has_short: item && item.has_short
         });
       });
       panel.schools.forEach(function (item) {

@@ -68,6 +68,22 @@ class AnswerAnalysisEnvTest(unittest.TestCase):
         self.assertEqual(document["solution"], "由并集定义可得 $\\{1,2\\}$。")
         self.assertFalse([w for w in warnings if "没拆出" in w])
 
+    def test_environment_spacing_rule(self) -> None:
+        """不同环境 end/begin 之间不留空行；空环境 begin/end 之间留一个空行。"""
+        source = exam_source.build_exam_source({
+            "type": "fill_blank", "stem": "空题 \fillin", "answer": "", "solution": "",
+        })
+        self.assertIn("\\end{question}\n\\begin{answer}\n\n\\end{answer}", source)
+        self.assertIn("\\end{answer}\n\\begin{analysis}\n\n\\end{analysis}", source)
+        self.assertNotIn("\\end{question}\n\n\\begin{answer}", source)
+        self.assertNotIn("\\end{answer}\n\n\\begin{analysis}", source)
+        filled = exam_source.build_exam_source({
+            "type": "fill_blank", "stem": "有内容 \fillin",
+            "answer": "$2$", "solution": "所以 $x=2$。",
+        })
+        self.assertIn("\\end{question}\n\\begin{answer}\n$2$\n\\end{answer}\n"
+                      "\\begin{analysis}\n所以 $x=2$。\n\\end{analysis}", filled)
+
     def test_legacy_solution_env_still_parsed(self) -> None:
         legacy = (
             "\\begin{problem}\n求证 $a=b$\n\\end{problem}\n\n"

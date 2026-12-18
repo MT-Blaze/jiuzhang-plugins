@@ -23,8 +23,8 @@
     var publishSelection = deps.publishSelection;
     var renderAll = deps.renderAll;
     var saveWorklist = deps.saveWorklist;
-    var setFormat = deps.setFormat;
-    var setFormatButtons = deps.setFormatButtons;
+    var applyOrigin = deps.applyOrigin || null;
+    var setOriginButton = deps.setOriginButton || null;
     var setSwapButton = deps.setSwapButton;
     var showSaved = deps.showSaved;
     var state = coreState.state;
@@ -37,7 +37,6 @@
       panel.uiRevisions = JSON.parse(JSON.stringify(payload.revisions));
     }
     if (state.slot === "stage.center") {
-      if (values.format && values.format !== state.format) setFormat(values.format);
       if (values.swap != null) {
         var wantSwap = values.swap === true || values.swap === "true";
         if (wantSwap !== state.swap) {
@@ -46,12 +45,17 @@
           publishSelection();
         }
       }
+      if (values.origin != null && typeof applyOrigin === "function") {
+        applyOrigin(values.origin === true || values.origin === "true");
+      }
       // 辅助栏那颗【返回列表】：画布收到广播才真回列表，且不再回发一遍。
       if (values.view === "list" && state.mode === "review") backToList("已回到批次列表。", true);
       return;
     }
-    if (values.format) setFormatButtons(values.format);
     if (values.swap != null) setSwapButton(values.swap === true || values.swap === "true");
+    if (values.origin != null && typeof setOriginButton === "function") {
+      setOriginButton(values.origin === true || values.origin === "true");
+    }
   }
 
   /**

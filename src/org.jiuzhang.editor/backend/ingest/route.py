@@ -160,8 +160,8 @@ def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
     """有心跳阶段时拼「链路 · 阶段（已回 i/N，已用 …；预计…）」；没有阶段名就说人话。
 
     引擎只报 done/total 的口径（整卷 Markdown 回填）过去打出来是「识别中 0/22」：
-    老师看不懂 22 是什么单位，也看不出本地已经切了几题。这里改按**块与题**报：
-    「整卷解析：22 块（含答案页编号 12），本地已切 11 题（已回 0/22，已用 30 秒）」。
+    老师看不懂 22 是什么单位。这里改按**块与题**报：
+    「整卷解析：22 块（含答案页编号 12）（已回 0/22，已用 30 秒）」。
     """
     stage = str(prog.get("stage") or "")
     pipeline = str(prog.get("pipeline") or "")
@@ -174,9 +174,6 @@ def _beat_text(prog: dict[str, Any], note: str, done: int, total: int,
             answer = int(counts.get("answer") or 0)
             if answer > 0:
                 text += "（含答案页编号 %d）" % answer
-            local = int(counts.get("local") or 0)
-            if local > 0:
-                text += "，本地已切 %d 题" % local
             text += "（已回 %d/%d，已用 %s）" % (done, blocks, _elapsed_text(elapsed))
             return (pipeline + " · " + text) if pipeline else text
         if total > 0:
@@ -788,13 +785,15 @@ async def fill_scan_batch(
                     pass
                 built = int(route.get("mineru_questions") or 0)
                 if outcome.get("ok") and built > 0:
-                    route["note"] = ("本地没有切出题框，已按云端题单建 %d 题"
-                                     "（缺本地对照图，题卡上有提醒），可在左栏逐框确认。"
+                    route["note"] = ("已按整卷题单建 %d 题，可在原卷视图对照核对。"
                                      % built)
                 else:
-                    route["note"] += " 这次没切出题目，可在左栏逐框确认。"
+                    detail = str((outcome or {}).get("detail") or "").strip()
+                    if detail:
+                        route["note"] += " " + detail + "。"
+                    route["note"] += " 这次没拆出题目。"
         else:
-            route["note"] += " 这次没切出题目，可在左栏逐框确认。"
+            route["note"] += " 没有可用的云端整卷识别结果，可在原卷视图手动新增切题。"
         route["phase"] = "done"
         route["done"] = True
         return route

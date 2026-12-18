@@ -3,8 +3,9 @@
 分拣先看后缀，后缀认不出（比如打回回送时文件名丢了 .pdf）再按内容魔数
 认一次，绝不静默把 PDF 当未知文件落占位题；也不信文件自报的 MIME：
 文本类（.tex/.md/.txt）轻量解析，认 exam-zh 源码与普通文本两种版式；
-.docx 解出纯文本走同一条路；.pdf 一律当原卷大图，渲染页图、探题块、
-按坐标裁图落池；图片走 OCR；.zip 静默忽略（插件安装包走另一条道）。
+.docx 解出纯文本走同一条路；.pdf 一律当原卷大图，只渲染页图并挂到批次上
+（自动切题已关闭：不探题块、不自动裁图，保留左栏手动框选与整卷 MinerU Markdown 建题）；
+图片走 OCR；.zip 静默忽略（插件安装包走另一条道）。
 仍然认不出的文件**拒绝建批**，并在运行日志里写明文件名、原因与改法。
 
 **认不出就不编**：OCR 失败如实留「待识别」占位题，老师对着原卷补录。
@@ -29,9 +30,8 @@ from .intake import magic as file_magic
 from .intake.media import _items_from_file, _page_of, _placeholder
 from .route import (
     append_notes,
-    apply_layout,
-    attach_layout,
     attach_surface,
+    # 保留导出只为兼容旧回归/脚本的打桩位置；扫描流程已不再调用自动切题。
     auto_split_pages,
     elapsed_seconds,
     fill_scan_batch,
@@ -41,7 +41,6 @@ from .route import (
     ledger_progress,
     ledger_stats,
     log_documents,
-    note_layout_failure,
     open_ledger,
     route_payload,
     save_route,
@@ -119,7 +118,7 @@ def stage_ingest(files: Any, layout_engine: str = layout_router.LAYOUT_AUTO,
 
     老师拖进 9 份卷子就立 9 个批次（B-002、B-003……），各认各的、各解析各的。
     Word / 文本类先放一条「正在解析」占位题；PDF 一律当原卷大图，连占位题都不放，
-    后台渲染出页图后挂到批次上，并按题块坐标自动裁图、用题块文字填出待审题。
+    后台渲染出页图后挂到批次上，供左栏浏览与手动框选；自动切题已关闭，不自动裁图。
     后缀认不出时先按内容魔数补名；仍认不出的文件整包拒收，一个批次都不建。
 
     返回聚合账：``{"batch_id", "batch_ids", "batches", "saved_ids", "warnings",
@@ -312,7 +311,7 @@ def _stage_one_batch(name: str, data: bytes, meta: Any = None,
         result = service.create_batch(source_backup=backup, source_name=name, scan=True,
                                      file_time=file_time, source_sha256=source_sha256)
         warnings = [f"{name}：已按原卷大图导入。页面图渲染完成后，"
-                    "识别出的每道题会自动裁好并排进待审池，左侧绿框可拖拽微调。"]
+                    "可在左栏手动框选切题；自动切题已关闭，不再自动裁图。"]
     else:
         result = service.save_draft(
             [{"question": _placeholder(f"（正在解析：{name}）")}],
@@ -539,6 +538,14 @@ def _landing_step(total: int) -> int:
     return 1 if total < 20 else max(1, (total + 9) // 10)
 
 
+def _strip_page_regions(page_images: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """自动切题关闭后页图不带任何自动题块框；只保留原卷图信息。"""
+    for entry in page_images or []:
+        if isinstance(entry, dict):
+            entry.pop("regions", None)
+    return page_images
+
+
 def _image_shell(name: str, page_images: list[dict[str, Any]]) -> dict[str, Any]:
     """图片走全量 OCR 前先落一条占位题：题图立刻可见，正文等模型回填。"""
     entry = page_images[0] if page_images else {}
@@ -557,8 +564,8 @@ def _image_shell(name: str, page_images: list[dict[str, Any]]) -> dict[str, Any]
 async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                           layout_engine: str = layout_router.LAYOUT_AUTO,
                           recognize_engine: str = recognize_router.RECOGNIZE_AUTO) -> None:
-    """第二段：识别。Word/文本类就地替换「正在解析」占位题；PDF 先出页图、
-    版面探块（自动走瀑布，具体档只走选中一级）、自动切图，再由识别引擎回填，
+    """第二段：识别。Word/文本类就地替换「正在解析」占位题；PDF 先出页图并挂到
+    批次（不再自动探块/自动裁图），有整卷 MinerU 时按整卷 Markdown 题单建题，
     失败显性化不偷换。过程流水随记随落盘，老师中途轮询就能看到。
     """
     from . import registry
@@ -721,21 +728,17 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
 
         if scan_mode:
             health = page_render.pdf_text_health(data, on_crash=report_pdf_crash)
-            # 健康度仍算：供版面探测与提示；PDF 一律切图识别，不再按文本层分流。
+            # 自动切题已彻底关闭：不再跑版面探块（layout_router.run_scan）、不自动裁题图、
+            # 不生成自动占位题，也不把题块框绑回页图。原卷页图照常渲染并挂到批次上，
+            # 供左栏原卷浮窗浏览与手动框选；题目正文只按整卷 MinerU Markdown 建题。
             route = scan_route(picked_layout, picked_recognize, health, gate_note)
             start_route(route)
             append_notes(route, notes + page_notes)
             scan_filled = False
             if page_images:
-                layout = await layout_router.run_scan(
-                    name, data, page_images, picked_layout, health,
-                    on_crash=report_pdf_crash)
-                apply_layout(page_images, layout)
-                attach_layout(route, layout)
-                note_layout_failure(ledger, name, picked_layout, layout)
-                blocks = sum(len(r) for r in ((layout or {}).get("pages") or {}).values()
-                             if isinstance(r, list))
-                progress(f"{name} 版面探测完成，探出 {blocks} 个题块")
+                # build_pages 会顺带从文本层算出题块坐标；自动切题关闭后这些坐标
+                # 一个都不保留，批次页图只留原卷图像，框选完全交给老师手动完成。
+                _strip_page_regions(page_images)
                 if not guard():  # 挂页图前再对一次身份证
                     break
                 try:
@@ -748,53 +751,28 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                     finish_route(route)
                     commit(attach_surface(route, ledger))
                     continue
-                # 整卷发云与本地切题并行：座位解析与正式派发同源（whole_binding），
-                # 云任务在切题前发一次，切完再按题号回填，绝不发第二遍。
+                # 整卷发云：座位解析与正式派发同源（whole_binding）。没有本地自动切题
+                # 占位可回填时仍按整卷 Markdown 题单建题；无可用 MinerU 则只留提示，不造题图。
                 if not guard():
                     break
                 prefetch = whole_prefetch.start(batch_id, name, data, picked_recognize)
                 try:
-                    split_notes = await whole_prefetch.split_with_cloud(
-                        lambda local: auto_split_pages(name, data, batch_id, page_images,
-                                                       layout, local, guard=guard),
-                        prefetch, ledger,
-                        lambda: commit(attach_surface(route, ledger)))
-                    if split_notes:
-                        ledger_failure(ledger, file=name, page_no=0, step="自动切题",
-                                       reason="；".join(split_notes),
-                                       detail="\n".join(split_notes))
-                        commit(attach_surface(route, ledger))
-                    if any((entry.get("regions") or []) for entry in page_images):
-                        if not split_notes:
-                            progress(f"{name} 自动切题落池完成，逐题识别开工")
-                        route = await fill_scan_batch(batch_id, picked_recognize, health,
-                                                      picked_layout, layout, gate_note,
-                                                      on_snapshot=beat, guard=guard)
+                    if prefetch is not None:
+                        progress(f"{name} 按整卷 Markdown 建题")
+                        route = await fill_scan_batch(
+                            batch_id, picked_recognize, health, picked_layout,
+                            None, gate_note, on_snapshot=beat, guard=guard)
                         scan_filled = True
                         ledger_stats(
                             ledger, name, route,
                             elapsed_seconds=elapsed_seconds(job_started),
                             ai_usage=ai_usage.tally_snapshot(job_tokens))
                     else:
-                        progress(f"{name} 没有可自动切出的题块，可在左栏框选切题", "warn")
-                        if prefetch is not None:
-                            # 云端结果不凭空落池：等它收口，记一条提醒再补完成旗标。
-                            relay = whole_prefetch.progress_relay(
-                                ledger,
-                                lambda: commit(attach_surface(route, ledger)))
-
-                            def stage(event: dict[str, Any],
-                                      _relay: Any = relay) -> None:
-                                patch = whole_prefetch.snapshot(event)
-                                route["note"] = patch["note"]
-                                route["recognize_progress"] = patch["recognize_progress"]
-                                _relay(event)
-
-                            await whole_prefetch.settle_empty(prefetch, route, stage)
+                        progress(f"{name} 没有可用的云端整卷识别模型，题目未自动生成，可在原卷视图手动新增切题", "warn")
                 finally:
                     whole_prefetch.discard(batch_id)
             if not scan_filled:
-                # 0 题块/无页图/跳过识别调度：任务到此为止，补完成旗标让前端收摊。
+                # 无页图/无可用 MinerU：任务到此为止，补完成旗标让前端收摊。
                 finish_route(route)
             # 这批到底解析的是哪份文件，写进 route：卡片上「登记的源」与「实跑的源」
             # 一眼能对上，不必再靠日志猜（2026-12-08 错配事故的取证入口）。

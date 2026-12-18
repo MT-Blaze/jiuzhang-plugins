@@ -205,6 +205,36 @@ def _flatten_inline_options(block: str) -> str:
     return "\n".join(built)
 
 
+_LOOSE_OPTION_LINE_RE = re.compile(
+    r"^(\s*)([A-Ha-hＡ-Ｈ])\s+(?=\$|[（(\\]|[\u4e00-\u9fff])")
+
+
+def _repair_option_dots(line: str, start_key: str) -> str:
+    r"""给选项区里漏写的「B $\cos…」「C $\left…」补回点号，只补链上下一项。"""
+    from jzo_plugin_sdk.content import latex_style_dict
+
+    out = line
+    cursor = 0
+    expected = chr(ord(start_key) + 1)
+    while expected <= "H":
+        pattern = re.compile(
+            r"(?<![A-Za-z])" + re.escape(expected)
+            + r"(?:[.．、:：)）]|\s+(?=\$|[（(]|\\|[\u4e00-\u9fff]))")
+        spans = latex_style_dict.math_spans(out)
+        found = next((m for m in pattern.finditer(out, cursor)
+                      if not any(start <= m.start() < end
+                                 for start, end, _open in spans)), None)
+        if found is None:
+            break
+        if not re.match(r"[.．、:：)）]", out[found.start() + 1:found.end()]):
+            out = out[:found.start() + 1] + "." + out[found.start() + 1:]
+            cursor = found.start() + 2
+        else:
+            cursor = found.end()
+        expected = chr(ord(expected) + 1)
+    return out
+
+
 def _split_inline_options(block: str) -> str:
     """只在选项区把一行多标签拆成独立行；正文/公式里的字母原样不动。
 
@@ -217,10 +247,17 @@ def _split_inline_options(block: str) -> str:
     expected = ""
     for line in lines:
         match = _OPTION_LINE_RE.match(line)
+        if match is None:
+            loose = _LOOSE_OPTION_LINE_RE.match(line)
+            if loose is not None:
+                key = _option_key(loose.group(2))
+                if (not in_options and key == "A") or (in_options and key == expected):
+                    line = loose.group(1) + loose.group(2) + ". " + line[loose.end():]
+                    match = _OPTION_LINE_RE.match(line)
         if match is not None:
             key = _option_key(match.group(1))
             if not in_options or key == expected:
-                pieces = _split_option_line(line)
+                pieces = _split_option_line(_repair_option_dots(line, key))
                 built.extend(pieces)
                 last_key = _option_key(_OPTION_LINE_RE.match(pieces[-1]).group(1))
                 in_options = True

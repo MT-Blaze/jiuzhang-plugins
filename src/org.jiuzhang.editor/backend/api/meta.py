@@ -71,6 +71,28 @@ def meta_schools_create(
 
 
 @router.post(
+    "/api/meta/schools/update",
+    summary="修改学校（按学校编号改全称/简称/地区；ID 不变）",
+    dependencies=[Depends(require_write_token)],
+)
+def meta_schools_update(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    try:
+        result = dictionary.update_school(
+            payload.get("id") or payload.get("school_id"),
+            payload.get("full_name"), payload.get("short_name"), payload.get("region"))
+    except dictionary.SchoolShortNameConflict as exc:
+        raise _error(exc) from exc
+    except (dictionary.MetaDictError, service.PendingError) as exc:
+        raise _error(exc) from exc
+    audit = [str(line) for line in (result.pop("audit", None) or []) if str(line)]
+    if audit:
+        result["ai_log"] = audit
+    return result
+
+
+@router.post(
     "/api/meta/schools/pick",
     summary="记一次学校使用频次（只影响候选排序，不建档、不改学校行）",
     dependencies=[Depends(require_write_token)],

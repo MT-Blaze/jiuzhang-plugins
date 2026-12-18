@@ -1,7 +1,5 @@
 /**
- * ui_columns.js —— plugin.js 的「三栏渲染」小节抽出来的独立模块
- * （PLUGIN_SPEC §2.8.1：任何插件 JS 单文件不超过 1000 行）。
- *
+ * ui_columns.js —— 录题工作台的源码/渲染两栏与题块渲染（单文件不超过 1000 行）。
  * 依赖一律由 create(deps) 交进来，模块不认全局、也不碰宿主 DOM。
  */
 (function (global) {
@@ -14,7 +12,6 @@
     var reanchorCrop = deps.reanchorCrop;
     var appendBody = deps.appendBody;
     var appendRich = deps.appendRich;
-    var buildExamSource = deps.buildExamSource;
     var clampValue = deps.clampValue;
     var coreRich = deps.coreRich;
     var el = deps.el;
@@ -31,20 +28,16 @@
     var renderPool = deps.renderPool;
     var replaceField = deps.replaceField;
     var safeAssetUri = deps.safeAssetUri, imageUri = deps.imageUri;
-    var setFormatButtons = deps.setFormatButtons;
     var amberReasons = deps.amberReasons;
     var metaFor = deps.metaFor;
     // 配图浮动工具条（可整块下架）：没交就不装饰，读图与渲染一切照旧。
     var imageTools = deps.imageTools || null;
-    // 整题裁图原地裁边（可整块下架）：没交就只是普通裁图，点它什么都不弹。
-    var cropTrim = deps.cropTrim || null;
-    // 每题源码卡片首行的【添加配图】【重新切题】（可整块下架）：没加载就不画按钮。
+    // 每题源码卡片首行的【添加配图】【新增切题】（可整块下架）：没加载就不画按钮。
     var cardTools = global.JzoCardTools ? global.JzoCardTools.create({ el: el }) : null;
     var state = coreState.state;
     var toast = deps.toast;
     var colsEl = deps.dom.colsEl;
     var dirtyEl = deps.dom.dirtyEl;
-    var formatEl = deps.dom.formatEl;
     var imageBodyEl = deps.dom.imageBodyEl;
     var imageNameEl = deps.dom.imageNameEl;
     var metricsEl = deps.dom.metricsEl;
@@ -56,6 +49,7 @@
     var scan = global.JzoColumnsScan.create({
       state: state,
       safeAssetUri: safeAssetUri,
+      imageUri: imageUri,
       el: el,
       toast: toast,
       openCrop: openCrop,
@@ -64,7 +58,7 @@
       renderPageFailure: deps.renderPageFailure || null,
     });
     var emptyColumnNote = scan.emptyColumnNote;
-    var renderScanGallery = scan.renderScanGallery;
+    var itemImage = scan.itemImage;
     // 题块顶部的可编辑元数据表（2026-12-04 用户拍板：题目级元数据从辅助栏搬进题块）。
     // 整块可下架：删掉这一块与 ui_q_meta.js、index.html 那一行 <script> 即可回原样。
     // 保存 / 单题删除只在这里发令，写库与二次确认都留在辅助栏那一帧。
@@ -77,6 +71,7 @@
       // 行内两钮先切当前题，再发令。
       activate: function (index) { return activateRow(index); },
       onAiIdentify: deps.onAiIdentify,
+      onScreenshot: deps.onScreenshot,
     }) : null;
     // 答案与解析各自成块：标题文案与「空块不画」的判据都收在 ui_answer_blocks.js 一处。
     var answerBlocks = global.JzoAnswerBlocks.create({
@@ -86,19 +81,60 @@
     });
     // 渲染栏原地编辑（题干/选项/答案/解析）：点哪段就改哪段源码，输入自动重渲染。
     var inlineEdit = null;
+    // 源码栏四块编辑层：隐藏环境标签，仍回写完整 item.source。
+    var srcFields = global.JzoEditorSrcFields ? global.JzoEditorSrcFields.create({
+      el: el, document: deps.document || global.document, parseExamSource: parseExamSource,
+      optionKeys: OPTION_KEYS, toast: toast,
+      typeFor: function (item) { return typeForItem(item); },
+      commitField: function (index, nextSource) {
+        var item = state.items[index];
+        if (!item || item.source === nextSource) return;
+        item.source = nextSource; item.parsed = null; item.dirty = true; refreshRow(index);
+      },
+      growTextarea: function (node) { growTextarea(node); },
+      refreshHighlight: function (node) { if (global.JzoSrcHighlight) global.JzoSrcHighlight.refresh(node); }
+    }) : null;
 
   var renderTimer = 0;
   var scrollRestore = false; var alignFrame = 0;
-  // 跨栏联动的回声守卫：程序写过去的那一栏会回弹一次 scroll 事件，
-  // 记下目标值原地吃掉，避免 A→B→A 的环。键只有源码 / 渲染两栏。
   var scrollEcho = { source: null, render: null };
+  var scrollPending = null;
+
+  function holdScroll() {
+    var scrolls = [sourceBodyEl, renderBodyEl].map(function (node) { return node ? node.scrollTop : 0; });
+    scrollRestore = true;
+    scrollPending = null;
+    scrollEcho.source = null; scrollEcho.render = null;
+    return scrolls;
+  }
+
+  function releaseScroll(scrolls) {
+    [sourceBodyEl, renderBodyEl].forEach(function (node, position) {
+      if (node) node.scrollTop = scrolls[position] || 0;
+    });
+    window.requestAnimationFrame(function () {
+      scrollRestore = false;
+      var pending = scrollPending;
+      scrollPending = null;
+      if (pending === "source") syncScroll(sourceBodyEl);
+      else if (pending === "render") syncScroll(renderBodyEl);
+    });
+  }
+
   // ---------- 三栏渲染 ----------
 
-  /** 题图异步解码：落地后这一行会把下面整栏顶歪，错开一行；load 不冒泡，只能捕获，一帧合并一次。 */
+  /**
+   * 题图异步解码：落地后这一行会把下面整栏顶歪，错开一行；load 不冒泡，只能捕获，一帧合并一次。
+   * 重建渲染块后每敲一个字都会重新触发一次 load：alignRows 期间的瞬态缩高会把
+   * 最后一题贴底的 scrollTop 钳走，所以这里和 refreshRow 一样先记位、排完放回。
+   */
   function alignSoon() {
     if (!alignFrame) alignFrame = window.requestAnimationFrame(function () {
       alignFrame = 0;
-      if (root && !root.hidden && state.mode !== "compare") alignRows();
+      if (!root || root.hidden || state.mode === "compare") return;
+      var scrolls = holdScroll();
+      alignRows();
+      releaseScroll(scrolls);
     });
   }
 
@@ -108,206 +144,22 @@
     });
   }
 
-  /** 这一题自己的配图：真题看 images；没有就退到本批次的原卷页；假数据才用 dev 占位图。 */
-  function itemImage(item) {
-    var images = (item.question && Array.isArray(item.question.images)) ? item.question.images : [];
-    for (var index = 0; index < images.length; index += 1) {
-      var image = images[index];
-      // 单题识别/解析裁出的图（img_fig_*）与选项/解析图不是整题题图：识别时不能拿它们当基准图。
-      if (image && (image.role === "option" || image.role === "solution"
-          || String(image.id || "").indexOf("img_fig_") === 0)) continue;
-      var uri = imageUri(image);
-      if (uri) return { uri: uri, id: String((image && image.id) || "") };
-    }
-    // 原卷页是批次层的东西：题自己没裁图时，左栏拿它给老师对照原卷。
-    var page = item && item.pageImage;
-    var pageUri = safeAssetUri(page && page.uri);
-    if (pageUri) return { uri: pageUri, id: "", page: Number(page.page) || 1 };
-    var demo = safeAssetUri(item.dev && item.dev.image_uri);
-    return demo ? { uri: demo, id: "" } : null;
-  }
-
-  function renderImageCell(item, index) {
-    var cell = el("div", "ed-img-cell");
-    cell.setAttribute("role", "listitem");
-    cell.setAttribute("data-index", String(index));
-    var picture = itemImage(item);
-    var frame = el("div", "ed-img-frame");
-    if (picture) {
-      // 原卷页是整页，先按栏宽铺满、再用 CSS 限高；裁切过的题图尺寸随原样。
-      if (picture.page) frame.className += " ed-img-page";
-      var img = document.createElement("img");
-      img.src = picture.uri;
-      img.alt = picture.page
-        ? "第 " + (index + 1) + " 题 · 原卷第 " + picture.page + " 页"
-        : "第 " + (index + 1) + " 题原图";
-      // 题图异步解码，落地后由 watchAsyncImages 统一重对齐，这里只管失败兜底。
-      img.addEventListener("error", function () {
-        if (img.parentNode) {
-          img.parentNode.replaceChild(el("p", "ed-img-missing", "原图读取失败"), img);
-        }
-      });
-      frame.appendChild(img);
-      var box = el("div", "ed-img-box");
-      box.setAttribute("data-box", "stem");
-      frame.appendChild(box);
-    } else {
-      frame.appendChild(el("p", "ed-img-missing", "本题没有配图。框选切题可以把卷子上的这一题裁下来。"));
-    }
-    cell.appendChild(frame);
-    // 切图台入口：点开就是一只跟着鼠标的放大镜，拖拽框选，左键松开切完。
-    // 文本还原页是 SVG，沙箱 CSP 既不放 blob: 也不放 data:，canvas 解不动它，
-    // 干脆不给切图入口——老师要裁图可以贴一张图或直接改源码。
-    var croppable = !(picture && /\.svg(?:$|\?)/i.test(String(picture.uri)));
-    if (croppable) {
-      var tools = el("div", "ed-img-tools");
-      var pageOnly = picture && picture.page;
-      var cropBtn = el("button", "ed-img-crop-btn",
-        picture && !pageOnly ? "重新框选" : "框选切题");
-      cropBtn.type = "button";
-      cropBtn.setAttribute("data-index", String(index));
-      cropBtn.setAttribute("aria-label",
-        (pageOnly ? "从原卷第 " + picture.page + " 页框选切题（第 "
-          : (picture ? "重新框选第 " : "框选切题（第 ")) + (index + 1) + " 题）");
-      cropBtn.addEventListener("click", function () { openCrop(item, index); });
-      tools.appendChild(cropBtn);
-      cell.appendChild(tools);
-    }
-    var paper = (item.question && item.question.source && item.question.source.paper_title) || "无来源卷";
-    var caption = "第 " + (index + 1) + " 题 · " + paper;
-    if (picture && picture.page) caption += " · 原卷第 " + picture.page + " 页";
-    if (!croppable && picture) caption += " · 文本还原页";
-    var jump = el("button", "ed-img-jump", "跳到第 " + (index + 1) + " 题");
-    jump.type = "button";
-    jump.setAttribute("data-index", String(index));
-    jump.setAttribute("aria-label", "跳到第 " + (index + 1) + " 题 · " + paper);
-    jump.addEventListener("click", function () { jumpTo(index); });
-    cell.appendChild(jump);
-    cell.appendChild(el("p", "ed-img-caption", caption));
-    return cell;
-  }
-
-  /** 源码：一整段 exam-zh 源码，可编辑——它是唯一的录入面。 */
+  /** 源码：四块可编辑字段（题干/选项/答案/解析），底层仍持有完整 exam-zh 源码。 */
   function renderSourceCell(item, index) {
-    if (state.format === "boxed") return renderBoxedCell(item, index);
     var cell = el("div", "ed-src-cell");
     cell.setAttribute("data-index", String(index));
-    // 卡片首行右端的两枚小按钮：按钮自带题目索引，滚动时不脱离本卡。
+    // 源码卡片首行右端的两枚小按钮：按钮自带题目索引，滚动时不脱离本卡。
     if (cardTools) cell.appendChild(cardTools.render(index));
+    if (srcFields) { srcFields.render(cell, item, index); return cell; }
     var area = document.createElement("textarea");
     area.className = "ed-src-area";
     area.setAttribute("aria-label", "第 " + (index + 1) + " 题 LaTeX 源码");
     area.setAttribute("spellcheck", "false");
-    area.setAttribute("data-index", String(index));
-    area.setAttribute("data-field", "source");
+    area.setAttribute("data-index", String(index)); area.setAttribute("data-field", "source");
     area.value = item.source;
-    area.addEventListener("input", function () {
-      onSourceInput(index, area.value);
-    });
+    area.addEventListener("input", function () { onSourceInput(index, area.value); });
     cell.appendChild(area);
     return cell;
-  }
-
-  /** 卡片的底线：环境骨架不完整或有游离文本时，绝不自动重组——先如实说明。 */
-  function boxedBlockReason(parsed) {
-    if (parsed.stray) return "源码里有环境外的内容，请先在源码清掉再拆框";
-    if (!parsed.env) return "缺 \\begin{question} 或 \\begin{problem}，拆不出框";
-    if (!parsed.hasSolution) return "缺 \\begin{answer} / \\begin{analysis}（或旧 \\begin{solution}），答案与解析没有归属";
-    if (parsed.hasChoices && parsed.choices.length < 2) return "选项不足两项";
-    return "";
-  }
-
-  function boxFieldCell(cell, index, label, envName, value, field, pos, multiline) {
-    var wrap = el("div", "ed-box");
-    var head = el("div", "ed-box-head");
-    head.appendChild(el("span", "ed-box-env", envName));
-    head.appendChild(el("span", "ed-box-field", label));
-    wrap.appendChild(head);
-    var node = document.createElement(multiline ? "textarea" : "input");
-    node.className = multiline ? "ed-box-area ed-box-textarea" : "ed-box-area ed-box-input";
-    node.setAttribute("data-index", String(index));
-    node.setAttribute("data-field", field);
-    if (pos != null) node.setAttribute("data-pos", String(pos));
-    node.setAttribute("aria-label", label + "（" + envName + " 内容，只能改内容）");
-    node.setAttribute("spellcheck", "false");
-    if (!multiline) node.setAttribute("type", "text");
-    node.value = value;
-    node.addEventListener("input", function () {
-      onBoxInput(index, field, pos, node.value);
-    });
-    wrap.appendChild(node);
-    cell.appendChild(wrap);
-    return node;
-  }
-
-  /** 卡片：框里只有内容，\begin{…} 骨架是写死的标记，摸不到也改不了。 */
-  function renderBoxedCell(item, index) {
-    var cell = el("div", "ed-boxed");
-    cell.setAttribute("data-index", String(index));
-    var parsed = parsedOf(item);
-    var head = el("div", "ed-boxed-head");
-    head.appendChild(el("span", "ed-src-tag", "第 " + (index + 1) + " 题 · 卡片（改完自动重组源码）"));
-    if (cardTools) head.appendChild(cardTools.render(index));
-    cell.appendChild(head);
-    var reason = boxedBlockReason(parsed);
-    if (reason) {
-      cell.appendChild(el("p", "ed-boxed-blocked", "卡片暂不可用：" + reason));
-      var area = document.createElement("textarea");
-      area.className = "ed-src-area";
-      area.setAttribute("aria-label", "第 " + (index + 1) + " 题 LaTeX 源码");
-      area.setAttribute("spellcheck", "false");
-      area.setAttribute("data-index", String(index));
-      area.setAttribute("data-field", "source");
-      area.value = item.source;
-      area.addEventListener("input", function () {
-        onSourceInput(index, area.value);
-      });
-      cell.appendChild(area);
-      return cell;
-    }
-    boxFieldCell(cell, index, "题干", "\\begin{" + parsed.env + "}", parsed.stem, "stem", null, true);
-    if (parsed.hasChoices) {
-      parsed.choices.forEach(function (content, position) {
-        boxFieldCell(cell, index, "选项 " + (OPTION_KEYS[position] || position + 1),
-          "\\item", content, "choice", position, true);
-      });
-    }
-    boxFieldCell(cell, index, "答案", "\\begin{answer}", parsed.answer, "answer", null, false);
-    boxFieldCell(cell, index, "解析", "\\begin{analysis}", parsed.analysis, "analysis", null, true);
-    return cell;
-  }
-
-  /** 框里的内容 → 结构化题目；环境骨架由 buildExamSource 重新给出，不接受外部改写。 */
-  function boxesToQuestion(parsed, stem, choices, answer, analysis) {
-    var type = parsed.type;
-    var question = {
-      type: type,
-      stem: typeof stem === "string" ? stem : parsed.stem,
-      options: [],
-      solution: typeof analysis === "string" ? analysis : parsed.analysis
-    };
-    var list = Array.isArray(choices) ? choices : parsed.choices;
-    var text = typeof answer === "string" ? answer : parsed.answer;
-    if (type === "single_choice" || type === "multiple_choice") {
-      question.options = list.map(function (content, position) {
-        return { key: OPTION_KEYS[position] || "A", content: String(content == null ? "" : content) };
-      });
-      var letters = String(text || "").toUpperCase().replace(/[^A-H]/g, "");
-      var unique = [];
-      for (var i = 0; i < letters.length; i += 1) {
-        if (unique.indexOf(letters.charAt(i)) < 0) unique.push(letters.charAt(i));
-      }
-      if (type === "single_choice") unique = unique.slice(0, 1);
-      question.answer = { kind: "choice", choice_keys: unique, final: unique.join("") };
-    } else {
-      var value = String(text || "");
-      question.answer = {
-        kind: type === "fill_blank" ? "expression" : "text",
-        content: value,
-        final: value
-      };
-    }
-    return question;
   }
 
   function onSourceInput(index, value) {
@@ -316,42 +168,25 @@
     item.source = value;
     item.parsed = null;
     item.dirty = true;
-    refreshRow(index);
-  }
-
-  function onBoxInput(index, field, pos, value) {
-    var item = state.items[index];
-    if (!item) return;
-    var parsed = item.parsed || parseExamSource(item.source);
-    item.parsed = parsed;
-    var patch = parsed.patch || {
-      stem: parsed.stem, choices: parsed.choices.slice(), answer: parsed.answer, analysis: parsed.analysis
-    };
-    if (field === "choice") {
-      var list = patch.choices.slice();
-      list[pos] = value;
-      patch.choices = list;
-    } else if (field === "stem") {
-      patch.stem = value;
-    } else if (field === "answer") {
-      patch.answer = value;
-    } else if (field === "analysis") {
-      patch.analysis = value;
-    } else {
-      return;
-    }
-    parsed.patch = patch;
-    var next = buildExamSource(boxesToQuestion(parsed, patch.stem, patch.choices, patch.answer, patch.analysis));
-    if (next === item.source) return;
-    item.source = next;
-    item.parsed = null;
-    item.dirty = true;
+    var holder = sourceBodyEl && sourceBodyEl.children ? sourceBodyEl.children[index] : null;
+    if (srcFields && holder && holder.querySelector && holder.querySelector(".ed-src-fields"))
+      srcFields.sync(holder, item, index);
     refreshRow(index);
   }
 
   function parsedOf(item) {
     if (!item.parsed) item.parsed = parseExamSource(item.source);
     return item.parsed;
+  }
+
+  /** 题型只认渲染栏题头那份元数据（metaFor）；没有 metaFor 的旧替身按源码解析结果兜底。 */
+  function typeForItem(item) {
+    if (typeof metaFor === "function") {
+      var meta = metaFor(item, {}) || {};
+      return String(meta.type || "").trim();
+    }
+    var parsed = item ? parsedOf(item) : null;
+    return parsed && parsed.type ? String(parsed.type) : "";
   }
 
   function renderQuestionBlock(item, index) {
@@ -377,50 +212,27 @@
         block.removeAttribute("data-amber-reasons");
       }
     }
-    // 缺本地对照图（X 驱动建题）：整卷云端认出了这题、本地没切出图，
-    // 题干/选项/答案照常按云端结果建好，但这一题没有本地裁图可对照。
-    var editorExt = (item.question && item.question.extensions
-        && item.question.extensions["org.jiuzhang.editor"]) || {};
-    if (editorExt.local_crop_missing) {
-      block.setAttribute("data-local-missing", "on");
-      block.appendChild(el("p", "ed-local-missing",
-        "本地未切出这道题的图（云端已按整卷结果建题）：题干、答案与解析可直接用，建议对照原卷核对。"));
-    } else {
-      block.removeAttribute("data-local-missing");
-    }
-
+    // 自动切题已关闭：旧数据即使带旧缺图标记也不再显示黄条。
     if (parsed.errors.length) {
       block.appendChild(el("p", "ed-opt-img", "源码尚未认全：" + parsed.errors.join("；")));
     }
-    // 自动切出来的题：右边直接看着题图录题干，不用来回对原卷。
-    // 题干/选项/解析里的配图各自在正文位置显示，这里只放整题对照图（无 role 或 stem）。
+    // 自动切题已彻底关闭：整题对照图一律不再显示；正文内嵌配图仍按原位渲染。
     var images = (item.question && Array.isArray(item.question.images)) ? item.question.images : [];
-    images.forEach(function (image) {
-      // 单题识别裁出的图（img_fig_*）已在题干/解析正文原位显示，顶部只留整题对照图。
-      if (image && (image.role === "option" || image.role === "solution"
-          || String(image.id || "").indexOf("img_fig_") === 0)) return;
-      var uri = imageUri(image);
-      if (!uri) return;
-      var figure = el("figure", "ed-q-image");
-      var picture = document.createElement("img");
-      picture.src = uri;
-      picture.alt = "第 " + (index + 1) + " 题题图";
-      picture.setAttribute("data-img-uri", uri);
-      if (image && image.id) picture.setAttribute("data-img-id", String(image.id));
-      figure.appendChild(picture);
-      block.appendChild(figure);
-      // 整题裁图不挂配图工具条：点图原地裁边重切（ui_crop_trim.js）。
-      if (cropTrim) cropTrim.decorateFigure(figure, picture, item, index);
-    });
+    // 连续序号只作渲染栏视觉前缀（CSS 伪元素画在题干第一个字之前），不写进源码/复制文本。
+    var seq = String(index + 1) + ". ";
+    block.setAttribute("data-seq", seq);
     var stem = el("div", "ed-q-stem");
     stem.setAttribute("contenteditable", "true");
     stem.setAttribute("data-ed-field", "stem");
     stem.setAttribute("spellcheck", "false");
-    // 题号完全以原卷为准（只读条里的「原卷第 X 题」）；渲染区不再按数组下标补 1.2.3.
+    stem.setAttribute("data-seq", seq);
     // 题干按换行切块、小问（行首 (1) （1） ⑴ 1.）单独起块：与查重对比共用 appendBody 一份口径。
     appendBody(stem, displayStem(
       parsed.stem || item.source,
       parsed.type || (parsed.hasChoices ? "single_choice" : "")));
+    if (stem.firstChild && stem.firstChild.nodeType === 1) {
+      stem.firstChild.setAttribute("data-seq", seq);
+    }
     block.appendChild(stem);
 
     if (parsed.hasChoices) {
@@ -433,18 +245,43 @@
           badge.className += " is-answer";
         }
         li.appendChild(badge);
-        // 纯图选项：正文可能为空，图在 options[*].image_ids 里，按 id 找回图片条目。
+        // 选项图以当前源码为准：源码选项里的 ![](uri) 映射回图片 id 后再取图。
+        // item.question 是保存/回填时才同步的旧模型——老师刚把图片地址从选项剪贴到
+        // 题干（item.source 已变、parsed 已重算）时，旧 options[*].image_ids 还留着这张图，
+        // 若继续无脑按 image_ids 画，题干和原选项下方就会同时出现同一张图。
         var optionDoc = ((item.question && item.question.options) || [])[position] || {};
         var optionIds = Array.isArray(optionDoc.image_ids) ? optionDoc.image_ids : [];
-        var optionUris = optionIds.map(function (imageId) {
-          var image = images.filter(function (candidate) {
-            return candidate && candidate.id === imageId;
-          })[0];
-          return imageUri(image);
+        var imagesById = {};
+        images.forEach(function (image) {
+          if (image && image.id != null) imagesById[String(image.id)] = image;
+        });
+        var parsedContent = String(content || "");
+        var activeIds = [];
+        parsedContent.replace(/!\[[^\]]*\]\(\s*([^)]*?)\s*\)/g, function (whole, uri) {
+          var wanted = String(uri || "").trim();
+          for (var candidateIndex = 0; candidateIndex < images.length; candidateIndex += 1) {
+            var candidate = images[candidateIndex];
+            if (!candidate || candidate.id == null) continue;
+            if (imageUri(candidate) === wanted && wanted) {
+              var id = String(candidate.id);
+              if (activeIds.indexOf(id) < 0) activeIds.push(id);
+              break;
+            }
+          }
+          return whole;
+        });
+        // 无地址的旧识别图（没有可渲染 uri）仍按标号兜底；源码里删掉/挪走的真图不许复活。
+        optionIds.forEach(function (imageId) {
+          var id = String(imageId);
+          if (activeIds.indexOf(id) >= 0) return;
+          if (!imageUri(imagesById[id])) activeIds.push(id);
+        });
+        var optionUris = activeIds.map(function (imageId) {
+          return imageUri(imagesById[String(imageId)]);
         }).filter(Boolean);
-        // 源码（buildExamSource）已把选项图地址写进 \item；同一个地址已由 image_ids 画，
+        // 源码（buildExamSource）已把选项图地址写进 \item；同一个地址已由 activeIds 画，
         // 正文里这份不要再画一遍，也保住选项图原有的浮动工具条。
-        var displayContent = String(content || "");
+        var displayContent = parsedContent;
         if (optionUris.length) {
           displayContent = displayContent.replace(/!\[[^\]]*\]\(\s*([^)]*?)\s*\)/g,
             function (whole, uri) {
@@ -457,10 +294,8 @@
         text.setAttribute("data-ed-pos", String(position));
         text.setAttribute("spellcheck", "false");
         appendRich(text, displayContent);
-        optionIds.forEach(function (imageId) {
-          var image = images.filter(function (candidate) {
-            return candidate && candidate.id === imageId;
-          })[0];
+        activeIds.forEach(function (imageId) {
+          var image = imagesById[String(imageId)];
           var optionUri = imageUri(image);
           if (optionUri) {
             var optionImg = coreRich.appendImageRef(text, optionUri, "选项 " + key + " 配图", "");
@@ -682,11 +517,7 @@
     else holder.insertBefore(next, holder.firstChild);
   }
 
-  /**
-   * 把某一题切成「当前题」，并立刻把选区推给辅助栏。
-   * 题块里的【保存】/【删除】落在哪一题，辅助栏那一帧的写库动作就必须认哪一题：
-   * 先切题、同步发布，再发令——两条通知按序到达，面板不会拿上一题去写库。
-   */
+  /** 把某一题切成「当前题」，并立刻把选区推给辅助栏。 */
   function activateRow(index) {
     var target = clampValue(Number(index) || 0, 0, Math.max(state.items.length - 1, 0));
     state.active = target;
@@ -702,30 +533,46 @@
     markDirty();
     queueWorklistSave();
     publishSelectionSoon();
+    // 题型改了就同步左栏「选项」块显隐；块数变了行高也要重排。
+    if (refreshSourceType(index)) {
+      var scrolls = holdScroll();
+      alignRows();
+      releaseScroll(scrolls);
+    }
+  }
+
+  /** 把某一题最新的题型同步到源码栏：需要显隐变化时返回 true。 */
+  function refreshSourceType(index) {
+    var item = state.items[index];
+    var cell = sourceBodyEl && sourceBodyEl.children ? sourceBodyEl.children[index] : null;
+    if (!item || !cell || !srcFields) return false;
+    return Boolean(srcFields.applyType(cell, item, index));
   }
 
   function growTextarea(node) {
+    var blank = String(node.value == null ? "" : node.value).trim() === "";
+    var hasEmptyMin = Boolean(node.getAttribute && node.getAttribute("data-empty-h") != null);
+    if (hasEmptyMin) {
+      if (blank) node.setAttribute("data-empty", "true");
+      else if (node.removeAttribute) node.removeAttribute("data-empty");
+    }
+    var min = Number(node.getAttribute && node.getAttribute("data-min-h")) || 60;
+    if (blank && hasEmptyMin) {
+      var emptyMin = Number(node.getAttribute("data-empty-h"));
+      if (isFinite(emptyMin) && emptyMin > 0) min = emptyMin;
+    }
     node.style.height = "auto";
-    node.style.height = Math.max(node.scrollHeight, 60) + "px";
+    node.style.height = Math.max(node.scrollHeight, min) + "px";
     if (window.JzoSrcHighlight) window.JzoSrcHighlight.refresh(node);
   }
-  /**
-   * 行高取三栏较高者：三栏共用一条滚动，短栏余下的高度正是那层极淡底色。
-   *
-   * 顺序是这件事的全部：文本框必须先长到内容高度，再量行高。
-   * 反过来（先量后长）的话，源码栏会在量完之后继续长高一截，
-   * 三栏之间的虚线当场错位——老师点一下「源码/卡片」就看见。
-   * 所以这里长—量两轮：第一轮让框就位，第二轮按最终高度重新对齐。
-   *
-   * 量高必须用 getBoundingClientRect 的小数高度：offsetHeight 会把 300.4px 截成 300，
-   * 而框框视图里的内容高往往带小数，于是每一行的源码格都比另两栏高出一丝，
-   * 虚线一行一行往下飘——这正是「点一下卡片就歪」的真相。
-   */
+  /** 行高取两栏较高者：文本框先长到内容高度，再量行高并两轮对齐。 */
   function alignRows() {
-    var max = 0;
+    // 逐行清 minHeight / 折文本框再量高会把整栏总高瞬时压短，贴底的 scrollTop
+    // 会被浏览器钳走且不回弹；无论谁调这里都先记位、排完放回，不只靠外层自觉。
+    var scrolls = holdScroll(); var max = 0;
     for (var pass = 0; pass < 2; pass += 1) {
       Array.prototype.forEach.call(
-        sourceBodyEl.querySelectorAll(".ed-src-area, .ed-box-textarea"), growTextarea);
+        sourceBodyEl.querySelectorAll(".ed-src-area"), growTextarea);
       max = 0;
       // 原图栏已下架：只对齐源码与渲染两栏。
       var bodies = [sourceBodyEl, renderBodyEl];
@@ -745,6 +592,7 @@
         if (index === 0) max = rowH;
       }
     }
+    releaseScroll(scrolls);
     return max;
   }
 
@@ -775,9 +623,7 @@
     var node = sourceBodyEl.querySelector(selector);
     if (!node) return;
     node.focus();
-    if (info.start != null) {
-      try { node.setSelectionRange(info.start, info.end); } catch (error) { /* input 不一定支持 */ }
-    }
+    if (info.start != null) try { node.setSelectionRange(info.start, info.end); } catch (error) { /* input 不一定支持 */ }
   }
 
   function updateStatusbar(elapsed, rowH) {
@@ -793,11 +639,6 @@
       progressEl.setAttribute("data-active", String(state.active + 1));
       progressEl.setAttribute("data-total", String(state.items.length));
     }
-    if (formatEl) {
-      formatEl.setAttribute("data-format", state.format);
-      formatEl.textContent = state.format === "boxed" ? "卡片" : "源码";
-    }
-    setFormatButtons(state.format);
     var errorTotal = 0;
     state.items.forEach(function (item) { errorTotal += Number(item.errorCount || 0); });
     if (metricsEl) {
@@ -846,13 +687,10 @@
     if (state.mode === "compare") return;
     if (!state.items.length && !state.scanBatch) return;
     var focus = captureFocus();
-    var scrolls = [sourceBodyEl, renderBodyEl].map(function (node) {
-      return node ? node.scrollTop : 0;
-    });
+    var scrolls = holdScroll();
     var started = Date.now();
     coreRich.resetMathCount();
-    sourceBodyEl.textContent = "";
-    renderBodyEl.textContent = "";
+    sourceBodyEl.textContent = ""; renderBodyEl.textContent = "";
     state.items.forEach(function (item, index) {
       sourceBodyEl.appendChild(renderSourceCell(item, index));
       renderBodyEl.appendChild(renderQuestionBlock(item, index));
@@ -872,12 +710,7 @@
     var rowH = alignRows();
     restoreFocus(focus);
     // 清空重建会把滚动线抹回顶部：批量界面里老师的阅读位置必须原地保住
-    scrollRestore = true;
-    scrollEcho.source = null; scrollEcho.render = null;
-    [sourceBodyEl, renderBodyEl].forEach(function (node, position) {
-      if (node) node.scrollTop = scrolls[position] || 0;
-    });
-    window.requestAnimationFrame(function () { scrollRestore = false; });
+    releaseScroll(scrolls);
     updateStatusbar(Date.now() - started, rowH);
   }
 
@@ -899,21 +732,16 @@
       // 被钳到新的最大值。必须先把三栏的阅读位置记下来，做完再原地放回，
       // 期间关掉 syncScroll——否则瞬态 scrollTop 会顺着滚动联动传到另两栏，
       // 变成老师看到的「边打字边上下跳」。
-      var scrolls = [sourceBodyEl, renderBodyEl].map(function (node) {
-        return node ? node.scrollTop : 0;
-      });
-      scrollRestore = true;
-      scrollEcho.source = null; scrollEcho.render = null;
+      var scrolls = holdScroll();
       var block = renderQuestionBlock(item, index);
       renderBodyEl.replaceChild(block, holder);
+      // 元数据（题型）或源码变了：先同步源码栏「选项」块显隐，再量行高。
+      refreshSourceType(index);
       // 只重建了这道题，也要重判它的选项：内容一改自然宽度就变，列数跟着改。
       // 同样先定列数再量行高，否则这道题的渲染栏会比另一栏高一截。
       calibrateChoices();
       var rowH = alignRows();
-      [sourceBodyEl, renderBodyEl].forEach(function (node, position) {
-        if (node) node.scrollTop = scrolls[position] || 0;
-      });
-      window.requestAnimationFrame(function () { scrollRestore = false; });
+      releaseScroll(scrolls);
       updateStatusbar(Date.now() - started, rowH);
     }
     publishSelectionSoon();
@@ -925,10 +753,13 @@
     renderTimer = window.setTimeout(renderAll, RENDER_DEBOUNCE_MS);
   }
 
-  /** 把回填后的源码写回中栏：源码改 textarea 的值并把光标停在段末，卡片整格重建（框本就从源码拆出来）。 */
+  /** 把回填后的源码写回中栏：四块同步，并把光标停在对应字段末尾。 */
   function writeBackSourceText(item, index, field) {
-    var area = state.format === "boxed" ? null
-      : sourceBodyEl.querySelector('.ed-src-area[data-index="' + index + '"]');
+    var cell = sourceBodyEl && sourceBodyEl.children ? sourceBodyEl.children[index] : null;
+    if (srcFields && cell && cell.querySelector && cell.querySelector(".ed-src-fields")) {
+      srcFields.writeBack(cell, item, index, field); return;
+    }
+    var area = sourceBodyEl.querySelector('.ed-src-area[data-index="' + index + '"]');
     if (!area) {
       renderAll();
       return;
@@ -936,10 +767,8 @@
     area.value = item.source;
     growTextarea(area);
     var range = fieldRanges(item.source)[field === "solution" ? "solution" : field === "answer" ? "answer" : "stem"];
-    if (range && document.activeElement === area) {
-      // 光标停在改写段末尾：老师接着看结果，不必自己找位置
-      area.setSelectionRange(range.end, range.end);
-    }
+    // 光标停在改写段末尾：老师接着看结果，不必自己找位置
+    if (range && document.activeElement === area) area.setSelectionRange(range.end, range.end);
   }
 
   /** 渲染栏原地改字后同步源码栏那一格；不整屏重排，不抢渲染栏编辑器焦点。 */
@@ -947,62 +776,60 @@
     var item = state.items[index];
     var holder = sourceBodyEl && sourceBodyEl.children[index];
     if (!item || !holder) return;
+    // 渲染栏每敲一个字/加删一行都会走到这里：新格没有对齐行高（minHeight），
+    // 整格换掉还会让总高瞬时塌缩把两栏 scrollTop 钳走。先原地改值，排完统一放回。
+    var scrolls = holdScroll();
+    if (holder.querySelector) {
+      if (srcFields && holder.querySelector(".ed-src-fields")) {
+        srcFields.sync(holder, item, index); alignRows(); releaseScroll(scrolls); return;
+      }
+      var area = holder.querySelector(".ed-src-area");
+      if (area) {
+        area.value = item.source; growTextarea(area); alignRows(); releaseScroll(scrolls); return;
+      }
+    }
     var next = renderSourceCell(item, index);
     sourceBodyEl.replaceChild(next, holder);
-    if (state.format !== "boxed" && next.querySelector) {
-      var area = next.querySelector(".ed-src-area");
-      if (area) growTextarea(area);
-    }
+    var fresh = next.querySelector && next.querySelector(".ed-src-area");
+    if (fresh) growTextarea(fresh);
+    alignRows();
+    releaseScroll(scrolls);
   }
 
-  /** 单击渲染栏公式：聚焦源码栏并定位/选中对应公式源码；卡片格式定位到对应字段框。 */
+  /** 单击渲染栏公式：聚焦源码栏对应字段并定位/选中对应公式源码。 */
   function focusSourceAt(index, info) {
     var item = state.items[index];
     if (!item || !info) return false;
     activateRow(index);
-    if (state.format !== "boxed") {
-      var area = sourceBodyEl && sourceBodyEl.querySelector
+    var cell = sourceBodyEl && sourceBodyEl.children ? sourceBodyEl.children[index] : null;
+    var area = null, start = Math.max(0, Number(info.start) || 0);
+    var end = Math.max(start, Number(info.end) || start);
+    if (srcFields && cell && cell.querySelector && cell.querySelector(".ed-src-fields")) {
+      var hit = srcFields.focus(cell, item, index, info);
+      if (!hit) return false;
+      area = hit.node; start = hit.start; end = hit.end;
+    } else {
+      area = sourceBodyEl && sourceBodyEl.querySelector
         ? sourceBodyEl.querySelector('.ed-src-area[data-index="' + index + '"]') : null;
       if (!area) return false;
-      var start = Math.max(0, Number(info.start) || 0);
-      var end = Math.max(start, Number(info.end) || start);
-      try {
-        area.focus();
-        area.setSelectionRange(start, end);
-      } catch (error) { /* 旧环境不支持选区时不阻塞聚焦 */ }
-      var before = String(area.value || "").slice(0, start);
-      var lineIndex = before.split("\n").length - 1;
-      var lineHeight = 18;
-      try {
-        var computed = window.getComputedStyle ? window.getComputedStyle(area) : null;
-        var parsed = computed ? parseFloat(computed.lineHeight) : NaN;
-        if (isFinite(parsed) && parsed > 0) lineHeight = parsed;
-      } catch (error) { /* 用兜底行高 */ }
-      var cell = area.closest ? area.closest(".ed-src-cell") : null;
-      var base = cell && cell.offsetTop ? cell.offsetTop : 0;
-      var local = area.offsetTop || 0;
-      var pane = sourceBodyEl;
-      var target = base + local + lineIndex * lineHeight - (pane.clientHeight || 0) / 3;
-      var max = Math.max(0, (pane.scrollHeight || 0) - (pane.clientHeight || 0));
-      pane.scrollTop = Math.max(0, Math.min(target, max));
-      return true;
+      try { area.focus(); area.setSelectionRange(start, end); }
+      catch (error) { /* 旧环境不支持选区时不阻塞聚焦 */ }
     }
-    var field = info.field === "analysis" ? "analysis" : info.field;
-    var selector = '.ed-box-area[data-index="' + index + '"][data-field="' + field + '"]';
-    if (info.field === "choice") selector += '[data-pos="' + String(info.pos) + '"]';
-    var node = sourceBodyEl && sourceBodyEl.querySelector
-      ? sourceBodyEl.querySelector(selector) : null;
-    if (!node) return false;
-    var token = String(info.token || "");
-    var at = token ? String(node.value || "").indexOf(token) : -1;
-    if (at < 0) at = String(node.value || "").length;
+    var before = String(area.value || "").slice(0, start);
+    var lineIndex = before.split("\n").length - 1;
+    var lineHeight = 18;
     try {
-      node.focus();
-      node.setSelectionRange(at, at + (token ? token.length : 0));
-    } catch (error) { /* 聚焦已足够定位 */ }
-    if (node.scrollIntoView) {
-      try { node.scrollIntoView({ block: "center" }); } catch (error) { node.scrollIntoView(); }
-    }
+      var computed = window.getComputedStyle ? window.getComputedStyle(area) : null;
+      var parsed = computed ? parseFloat(computed.lineHeight) : NaN;
+      if (isFinite(parsed) && parsed > 0) lineHeight = parsed;
+    } catch (error) { /* 用兜底行高 */ }
+    var scrollCell = area.closest ? area.closest(".ed-src-cell") : null;
+    var base = scrollCell && scrollCell.offsetTop ? scrollCell.offsetTop : 0;
+    var local = area.offsetTop || 0;
+    var pane = sourceBodyEl;
+    var target = base + local + lineIndex * lineHeight - (pane.clientHeight || 0) / 3;
+    var max = Math.max(0, (pane.scrollHeight || 0) - (pane.clientHeight || 0));
+    pane.scrollTop = Math.max(0, Math.min(target, max));
     return true;
   }
 
@@ -1145,9 +972,13 @@
    * 认出自己人后直接吃掉，绝不反向再写回来，避免抖动与死循环。
    */
   function syncScroll(from) {
-    if (scrollRestore) return;
     var key = from === sourceBodyEl ? "source" : (from === renderBodyEl ? "render" : "");
     if (!key) return;
+    if (scrollRestore) {
+      // 守卫只拦瞬态回声；真实滚动记下来，守卫解除那一帧补联动。
+      scrollPending = key;
+      return;
+    }
     var expected = scrollEcho[key];
     if (expected != null) {
       scrollEcho[key] = null;
@@ -1193,13 +1024,11 @@
       alignRows: alignRows,
       activateRow: activateRow,
       applyAiPatch: applyAiPatch,
-      boxFieldCell: boxFieldCell,
-      boxedBlockReason: boxedBlockReason,
-      boxesToQuestion: boxesToQuestion,
       calibrateChoices: calibrateChoices,
       captureFocus: captureFocus,
       choiceColumns: choiceColumns,
       editingRowIndex: editingRowIndex,
+      focusSourceAt: focusSourceAt,
       followActive: followActive,
       growTextarea: growTextarea,
       itemImage: itemImage,
@@ -1207,15 +1036,12 @@
       markActiveRow: markActiveRow,
       markDirty: markDirty,
       markMetaDirty: markMetaDirty,
-      onBoxInput: onBoxInput,
       onSourceInput: onSourceInput,
       parsedOf: parsedOf,
       refreshQMeta: refreshQMeta,
       refreshRow: refreshRow,
       refreshSourceCell: refreshSourceCell,
       renderAll: renderAll,
-      renderBoxedCell: renderBoxedCell,
-      renderImageCell: renderImageCell,
       renderQuestionBlock: renderQuestionBlock,
       renderSourceCell: renderSourceCell,
       resetScroll: resetScroll,

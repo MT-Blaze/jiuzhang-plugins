@@ -38,10 +38,17 @@
     var setHint = deps.setHint || function () {};
     // 预填只用「这次输入」：全称与简称都由流程模块按脏标记算好交进来。
     var prefill = deps.prefill || function () { return { full: "", short: "" }; };
+    // 修改模式认当前选中的学校（流程模块拿着同一份 selected）。
+    var getSelected = deps.getSelected || function () { return null; };
     var trigger = document.getElementById("epBodySchoolNew");
+    var editTrigger = document.getElementById("epBodySchoolEdit");
     var comboFactory = global.JzoEditorMetaCombo || null;
 
     var modal = null;
+    var titleEl = null;
+    var noteEl = null;
+    var mode = "create";
+    var editingRecord = null;
     var nameInput = null;
     var shortInput = null;
     var provinceInput = null;
@@ -136,11 +143,13 @@
       title.className = "ep-school-dialog-title";
       title.id = "epSchoolCreateTitle";
       title.textContent = "新建学校";
+      titleEl = title;
       card.appendChild(title);
 
       var note = document.createElement("p");
       note.className = "ep-school-dialog-note";
       note.textContent = "全称必填；省份 / 市 / 区县从区划字典里选。认不出的几级留空，由老师自己挑。";
+      noteEl = note;
       card.appendChild(note);
 
       nameInput = makeInput(120, "学校全称", "学校全称（必填）");
@@ -223,7 +232,8 @@
       cancelBtn.addEventListener("click", function () { close(true); });
       submitBtn.addEventListener("click", submit);
       nameInput.addEventListener("input", function () {
-        if (!regionTouched) applyRegion(text(nameInput.value));
+        // 修改模式保留学校原地区，不因改了全称就重猜地区；新建仍按名字自动认。
+        if (mode !== "edit" && !regionTouched) applyRegion(text(nameInput.value));
         scheduleCheck();
       });
       shortInput.addEventListener("input", scheduleCheck);
@@ -342,10 +352,26 @@
 
     function syncBusy() {
       var blocked = busy || Boolean(conflict);
+      var editing = mode === "edit";
       submitBtn.disabled = blocked;
       submitBtn.setAttribute("aria-busy", busy ? "true" : "false");
       submitBtn.setAttribute("aria-disabled", blocked ? "true" : "false");
-      submitBtn.textContent = busy ? "正在入库…" : "新建并入库";
+      submitBtn.textContent = busy
+        ? (editing ? "正在保存…" : "正在入库…")
+        : (editing ? "保存修改" : "新建并入库");
+    }
+
+    function setMode(next) {
+      mode = next === "edit" ? "edit" : "create";
+      var editing = mode === "edit";
+      modal.setAttribute("data-mode", mode);
+      if (titleEl) titleEl.textContent = editing ? "修改学校" : "新建学校";
+      if (noteEl) {
+        noteEl.textContent = editing
+          ? "修改当前学校的全称 / 简称 / 地区；学校编号不变，题库里按编号关联的数据不受影响。"
+          : "全称必填；省份 / 市 / 区县从区划字典里选。认不出的几级留空，由老师自己挑。";
+      }
+      if (submitBtn) syncBusy();
     }
 
     function scheduleCheck() {
@@ -375,9 +401,12 @@
       Promise.all(jobs).then(function (results) {
         if (seq !== checkSeq || !modal || modal.hidden) return;
         var rows = Array.isArray(results[0]) ? results[0] : [];
+        var editingId = mode === "edit" && editingRecord ? text(editingRecord.id) : "";
         var same = null;
         rows.forEach(function (row) {
-          if (same === null && Region.norm(row && row.full_name) === wanted) same = row;
+          if (same !== null) return;
+          if (editingId && text(row && row.id) === editingId) return;
+          if (Region.norm(row && row.full_name) === wanted) same = row;
         });
         if (same !== null) {
           conflict = "字典里已有同全称的学校「" + text(same.full_name) + "」，不要重复建档。";
@@ -388,7 +417,9 @@
         var regionId = selectedRegion() ? text(selectedRegion().id) : "";
         var clash = null;
         (Array.isArray(results[1]) ? results[1] : []).forEach(function (row) {
-          if (clash !== null || Region.norm(row && row.short_name) !== Region.norm(shortWanted)) return;
+          if (clash !== null) return;
+          if (editingId && text(row && row.id) === editingId) return;
+          if (Region.norm(row && row.short_name) !== Region.norm(shortWanted)) return;
           var sameRegion = regionId && row.region_id != null && text(row.region_id) === regionId;
           if (sameRegion || text(row.source) === "workspace") clash = row;
         });
@@ -410,7 +441,13 @@
 
     function submit() {
       if (busy) return;
+      var editing = mode === "edit" && editingRecord ? editingRecord : null;
+      var targetId = editing ? text(editing.id) : "";
       var full = text(nameInput.value);
+      if (editing && !targetId) {
+        showError("当前没有选中的学校，无法修改。");
+        return;
+      }
       if (full.length < 2) {
         showError(full ? "学校全称太短，请写全" : "学校全称不能为空");
         nameInput.focus();
@@ -440,19 +477,29 @@
       var region = Region
         ? Region.regionText(chain.province, chain.city, chain.county)
         : "";
+      // 修改模式没动地区：不送 region，后端保留学校原地区不被改名带偏。
+      if (editing && !regionTouched) region = "";
       var regionId = selectedRegion() ? selectedRegion().id : "";
       busy = true;
       syncBusy();
-      hostCall("meta.school_create", {
-        full_name: full,
-        short_name: text(shortInput.value),
-        region: region,
-        region_id: regionId
-      }).then(function (result) {
+      var request = editing
+        ? hostCall("meta.school_update", {
+          id: targetId,
+          full_name: full,
+          short_name: text(shortInput.value),
+          region: region
+        })
+        : hostCall("meta.school_create", {
+          full_name: full,
+          short_name: text(shortInput.value),
+          region: region,
+          region_id: regionId
+        });
+      request.then(function (result) {
         var school = (result && result.school) || {};
-        var id = text(school.id);
+        var id = text(school.id) || targetId;
         if (!id) throw new Error("底座没有回学校编号");
-        // 新学校刚进字典：顺手重查一次候选，把地区 / 简称 / 频次一起带回来。
+        // 刚改 / 刚建的学校：顺手重查一次候选，把地区 / 简称 / 频次一起带回来。
         return refreshCandidates(full).then(function (rows) {
           var hit = null;
           (rows || []).forEach(function (row) {
@@ -464,6 +511,14 @@
         busy = false;
         syncBusy();
         close(false);
+        if (editing) {
+          // 改名不动本批参考地区：静默回填当前校名，只把新名字同步进本批。
+          applyRecord(record, { silent: true });
+          onChange(record);
+          setHint("学校已更新：" + text(record.short_name || record.full_name), "ok");
+          toast("已保存修改", "ok");
+          return;
+        }
         applyRecord(record);
         onChange(record);
         notePick(record);
@@ -473,23 +528,14 @@
         busy = false;
         syncBusy();
         // 失败不关窗、不清输入：老师改一个字就能再提交一次。
-        showError("建档失败：" + (text(error && error.message) || "未知原因"));
+        showError((editing ? "保存失败：" : "建档失败：")
+          + (text(error && error.message) || "未知原因"));
       });
     }
 
     // ---------------------------------------------------------------- 开合
 
-    function open() {
-      if (anyOpen) return;
-      build();
-      var seed = prefill() || {};
-      var typedFull = text(seed.full);
-      var typedShort = text(seed.short);
-      nameInput.value = typedFull;
-      shortInput.value = typedShort && typedShort !== typedFull ? typedShort : "";
-      regionTouched = false;
-      conflict = "";
-      showError("");
+    function resetRegionFields() {
       if (provinceCombo && cityCombo) {
         provinceCombo.setItems(toItems(provinces()));
         cityCombo.setItems([]);
@@ -499,7 +545,86 @@
         countyCombo.setItems([]);
         countyCombo.setLocked(true);
       }
-      applyRegion(typedFull);
+    }
+
+    /** 修改模式按学校已落库的地区（region_id / 省名 / 市名）摆回三级级联，不按新全称重猜。 */
+    function applyStoredRegion(record, fullName) {
+      if (!provinceCombo || !cityCombo || !Region) return;
+      var rows = rowsOf();
+      var province = null, city = null, county = null;
+      var wantedId = record && record.region_id != null ? text(record.region_id) : "";
+      var leaf = null;
+      if (wantedId) {
+        rows.forEach(function (row) {
+          if (leaf === null && text(row && row.id) === wantedId) leaf = row;
+        });
+      }
+      if (leaf) {
+        var level = Number(leaf.level);
+        if (level === 1) {
+          province = leaf;
+        } else if (level === 2) {
+          city = leaf;
+          province = Region.parentOf(leaf, rows);
+        } else if (level === 3) {
+          var up = Region.parentOf(leaf, rows);
+          if (up && Number(up.level) === 1) {
+            province = up;
+            county = leaf;
+          } else {
+            county = leaf;
+            city = up;
+            province = up ? Region.parentOf(up, rows) : null;
+          }
+        }
+      }
+      if (!province && record && text(record.province)) {
+        rows.forEach(function (row) {
+          if (province !== null || Number(row.level) !== 1) return;
+          if (Region.norm(row.name) === Region.norm(record.province)) province = row;
+        });
+      }
+      if (!province && record && text(record.region)) {
+        rows.forEach(function (row) {
+          if (province !== null || Number(row.level) !== 1) return;
+          var forms = Region.formsOf(row.name);
+          for (var i = 0; i < forms.length; i += 1) {
+            if (forms[i] && text(record.region).indexOf(forms[i]) >= 0) {
+              province = row;
+              return;
+            }
+          }
+        });
+      }
+      if (!province && record && text(record.region)) {
+        var guessed = Region.recognize(text(record.province || "") + text(record.region || ""), rows);
+        province = guessed.province;
+        city = city || guessed.city;
+        county = county || guessed.county;
+      }
+      if (!province) {
+        applyRegion(fullName);
+        return;
+      }
+      if (!city && !county && record && text(record.region)) {
+        var second = secondOf(province);
+        second.rows.forEach(function (row) {
+          if (city !== null || county !== null) return;
+          if (Region.norm(row.name) !== Region.norm(record.region)) return;
+          if (second.level === 3) county = row;
+          else city = row;
+        });
+      }
+      provinceCombo.setValue(text(province.name), province.id);
+      var direct = secondOf(province).level === 3;
+      if (direct) {
+        syncCities(province, { city: county || city || null, county: null });
+      } else {
+        syncCities(province, { city: city, county: county });
+      }
+    }
+
+    function finishOpen() {
       restoreFocus = document.activeElement;
       modal.hidden = false;
       anyOpen = true;
@@ -507,6 +632,55 @@
       nameInput.focus();
       try { nameInput.select(); } catch (error) { /* 老浏览器没有 select */ }
       scheduleCheck();
+    }
+
+    function open() {
+      if (anyOpen) return;
+      build();
+      setMode("create");
+      editingRecord = null;
+      var seed = prefill() || {};
+      var typedFull = text(seed.full);
+      var typedShort = text(seed.short);
+      nameInput.value = typedFull;
+      shortInput.value = typedShort && typedShort !== typedFull ? typedShort : "";
+      regionTouched = false;
+      conflict = "";
+      showError("");
+      resetRegionFields();
+      applyRegion(typedFull);
+      finishOpen();
+    }
+
+    /** 修改当前选中的学校：同一张表单，标题 / 按钮 / 提交接口换成修改口径。 */
+    function openEdit() {
+      if (anyOpen) return;
+      var record = getSelected();
+      if (!record || !text(record.id)) {
+        setHint("先选中一所学校，再点【修改学校】。", "note");
+        return;
+      }
+      build();
+      setMode("edit");
+      editingRecord = {
+        id: text(record.id),
+        full_name: text(record.full_name),
+        short_name: text(record.short_name),
+        region: text(record.region),
+        province: text(record.province),
+        region_id: record.region_id != null ? record.region_id : null
+      };
+      var full = editingRecord.full_name || editingRecord.short_name;
+      var short = editingRecord.short_name && editingRecord.short_name !== full
+        ? editingRecord.short_name : "";
+      nameInput.value = full;
+      shortInput.value = short;
+      regionTouched = false;
+      conflict = "";
+      showError("");
+      resetRegionFields();
+      applyStoredRegion(editingRecord, full);
+      finishOpen();
     }
 
     function close(restore) {
@@ -520,6 +694,7 @@
       anyOpen = false;
       busy = false;
       conflict = "";
+      editingRecord = null;
       var back = restoreFocus;
       restoreFocus = null;
       if (restore && back && typeof back.focus === "function" && back.getClientRects().length) {
@@ -533,11 +708,18 @@
         open();
       });
     }
+    if (editTrigger) {
+      editTrigger.addEventListener("click", function (event) {
+        event.preventDefault();
+        openEdit();
+      });
+    }
 
     return {
       close: function () { close(true); },
       isOpen: function () { return anyOpen; },
-      open: open
+      open: open,
+      openEdit: openEdit
     };
   }
 

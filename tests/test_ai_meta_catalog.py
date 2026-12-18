@@ -177,6 +177,7 @@ class MetaCatalogTest(unittest.TestCase):
         self.assertEqual(ids, ["math.M01.S01.K02", "math.M01.S01.K03"])
         self.assertEqual(names["math.M01.S01.K02"], "集合间的基本关系")
         self.assertEqual(len(captured), 1)
+        self.assertNotIn("max_tokens", captured[0])
         user_message = captured[0]["user_message"]
         self.assertIn("math.M01.S01.K02", user_message)
         self.assertNotIn("math.M02.S01.K01", user_message,
@@ -247,11 +248,11 @@ class MetaCatalogTest(unittest.TestCase):
             "knowledge_points": points,
             "difficulties": FAKE_CATALOG["difficulties"],
         }
-        calls: list[str] = []
+        calls: list[dict] = []
 
         class FakeClient:
             async def chat_completion(self, **kwargs):
-                calls.append(kwargs["user_message"])
+                calls.append(kwargs)
                 if len(calls) == 1:
                     return {"content": '{"difficulty":"L3","module_code":"set_logic","knowledge_points":[]}'}
                 return {"content": '{"difficulty":"L3","module_code":"set_logic","knowledge_points":["集合的含义与表示"]}'}
@@ -265,9 +266,60 @@ class MetaCatalogTest(unittest.TestCase):
                 "sys", catalog_data, "p_test", doc))
         self.assertTrue(ok)
         self.assertEqual(len(calls), 2, "第一轮知识点为空时应按模块范围补问一次")
-        self.assertIn("kp_set", calls[1])
+        self.assertIn("kp_set", calls[1]["user_message"])
+        for call in calls:
+            self.assertNotIn("max_tokens", call)
         self.assertEqual(doc["taxonomy"]["knowledge_point_ids"], ["kp_set"])
         self.assertEqual(doc["extensions"]["org.jiuzhang.editor"]["module_code"], "set_logic")
+
+    def test_truncated_metadata_output_retries_without_max_tokens(self) -> None:
+        """B-069 回归：元数据调用不再硬编码 max_tokens；撞截断时带精简提示重试。"""
+        import asyncio
+        import json
+        from types import SimpleNamespace
+        from unittest import mock
+
+        points = [
+            {"id": "math.M01.S01.K02", "code": "math.M01.S01.K02",
+             "name": "集合间的基本关系", "module_codes": ["set_logic"]},
+            {"id": "math.M01.S01.K03", "code": "math.M01.S01.K03",
+             "name": "集合的基本运算", "module_codes": ["set_logic"]},
+        ]
+        catalog_data = {
+            "modules": [{"code": "set_logic", "name": "集合与常用逻辑用语"}],
+            "knowledge_points": points,
+            "difficulties": FAKE_CATALOG["difficulties"],
+        }
+        calls: list[dict] = []
+
+        class FakeClient:
+            async def chat_completion(self, **kwargs):
+                calls.append(kwargs)
+                if len(calls) == 1:
+                    return {"content": '{"difficulty":"L3","module_code":"set_logic",',
+                            "finish_reason": "length",
+                            "usage": {"prompt_tokens": 10, "completion_tokens": 20}}
+                return {"content": json.dumps({
+                    "difficulty": "L3",
+                    "module_code": "set_logic",
+                    "knowledge_points": ["math.M01.S01.K02"],
+                }, ensure_ascii=False), "finish_reason": "stop",
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 20}}
+
+        doc = {"stem": "已知集合 A 与集合 B，求 A∩B", "type": "single_choice",
+               "difficulty": "L3", "options": []}
+        with mock.patch.object(ai_classify, "_save_doc", lambda pid, d: None):
+            ok = asyncio.run(ai_classify._classify_one(
+                asyncio.Semaphore(1), FakeClient(), SimpleNamespace(task="meta"),
+                "sys", catalog_data, "p_b069_q2", doc))
+        self.assertTrue(ok)
+        self.assertEqual(len(calls), 2, "首次被截断必须重试一次")
+        for call in calls:
+            self.assertNotIn("max_tokens", call)
+        self.assertIn("上一轮输出被截断", calls[1]["user_message"])
+        self.assertEqual(doc["taxonomy"]["knowledge_point_ids"], ["math.M01.S01.K02"])
+        self.assertEqual(doc["taxonomy"]["knowledge_names"],
+                         {"math.M01.S01.K02": "集合间的基本关系"})
 
 
 if __name__ == "__main__":

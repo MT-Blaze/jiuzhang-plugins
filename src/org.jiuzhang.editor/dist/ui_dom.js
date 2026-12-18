@@ -15,11 +15,10 @@
       var renderBodyEl = document.getElementById("edRenderBody");
       var imageNameEl = document.getElementById("edImageName");
       var sourceHintEl = document.getElementById("edSourceHint");
-      // 【添加配图】【重新切题】已下放到每题源码卡片（src_card_tools.js），
+      // 【添加配图】【新增切题】已下放到每题源码卡片（src_card_tools.js），
       // 顶部不再有全局入口，这里也不再持有那两枚旧按钮。
       var metricsEl = document.getElementById("edMetrics");
       var progressEl = document.getElementById("edProgress");
-      var formatEl = document.getElementById("edFormat");
       var dirtyEl = document.getElementById("edDirty");
       var toastEl = document.getElementById("edToast");
       var savedEl = document.getElementById("edSaved");
@@ -112,11 +111,9 @@
       var panelCleanDropStemEl = document.getElementById("epCleanDropStem");
       var panelCleanApplySolutionEl = document.getElementById("epCleanApplySolution");
       var panelCleanDropSolutionEl = document.getElementById("epCleanDropSolution");
-      var panelFmtLatexEl = document.getElementById("epFmtLatex");
-      var panelFmtBoxedEl = document.getElementById("epFmtBoxed");
+      var panelOriginEl = document.getElementById("epOrigin");
       var panelSwapEl = document.getElementById("epSwap");
       var panelBackListEl = document.getElementById("epBackList");
-      var panelViewNoteEl = document.getElementById("epViewNote");
       // 查重拦截（军令 #31）：辅助栏只报「有」与「去看」，对比浮层在画布那帧。
       var dupBoxEl = document.getElementById("epDupBox");
       var dupWarnEl = document.getElementById("epDupWarn");
@@ -234,7 +231,6 @@
       sourceHintEl: sourceHintEl,
       metricsEl: metricsEl,
       progressEl: progressEl,
-      formatEl: formatEl,
       dirtyEl: dirtyEl,
       toastEl: toastEl,
       savedEl: savedEl,
@@ -319,11 +315,9 @@
       panelCleanDropStemEl: panelCleanDropStemEl,
       panelCleanApplySolutionEl: panelCleanApplySolutionEl,
       panelCleanDropSolutionEl: panelCleanDropSolutionEl,
-      panelFmtLatexEl: panelFmtLatexEl,
-      panelFmtBoxedEl: panelFmtBoxedEl,
+      panelOriginEl: panelOriginEl,
       panelSwapEl: panelSwapEl,
       panelBackListEl: panelBackListEl,
-      panelViewNoteEl: panelViewNoteEl,
       dupBoxEl: dupBoxEl,
       dupWarnEl: dupWarnEl,
       dupInspectEl: dupInspectEl,

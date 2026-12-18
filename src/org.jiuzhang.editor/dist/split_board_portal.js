@@ -18,6 +18,7 @@
   "use strict";
 
   var instances = [];
+  var activeTokens = [];
   var STAGE_VARS = ["--ed-sb-stage-left", "--ed-sb-stage-top",
     "--ed-sb-stage-width", "--ed-sb-stage-height"];
 
@@ -28,12 +29,37 @@
     var UPDATE_DELAY_MS = 150;
     var LEGACY_PIN_STYLE_ID = "edSbPortalPin";
 
+    var token = {};
+    var group = String(deps.group || "split");
+    var boardPad = deps.boardPad;
     var active = false;
     var full = false;
     var last = null;
     var stageRect = null;
     var viewport = { width: window.innerWidth, height: window.innerHeight };
     var timer = 0;
+
+    /** 只让不同类浮层（切题画板 ↔ 原卷浮板）互相让路；同类实例各管各的。 */
+    function hasOtherActive() {
+      for (var i = 0; i < activeTokens.length; i += 1) {
+        var entry = activeTokens[i];
+        if (entry.token !== token && entry.group !== group) return true;
+      }
+      return false;
+    }
+
+    function registerActive() {
+      for (var i = 0; i < activeTokens.length; i += 1) {
+        if (activeTokens[i].token === token) return;
+      }
+      activeTokens.push({ token: token, group: group });
+    }
+
+    function unregisterActive() {
+      for (var i = activeTokens.length - 1; i >= 0; i -= 1) {
+        if (activeTokens[i].token === token) activeTokens.splice(i, 1);
+      }
+    }
 
     function number(value, fallback) {
       var n = Number(value);
@@ -164,7 +190,7 @@
 
     /** 宿主已收回 portal、iframe 已缩回舞台：撤掉所有钉位与类名。 */
     function settleIfHostLeft() {
-      if (active) return;
+      if (active || hasOtherActive()) return;
       if (!htmlEl.classList.contains("ed-sb-portal")
           && !document.getElementById(LEGACY_PIN_STYLE_ID)) return;
       if (isFullViewport()) return;   // 宿主还在 portal 里：保持钉住，等 on:false/off 再收
@@ -177,6 +203,7 @@
       if (!active || !hostCall) return Promise.resolve(null);
       var payload = { on: true, full: full };
       if (last) payload.board = last;
+      if (boardPad != null) payload.pad = boardPad;
       return hostCall("stage.portal", payload).then(function (result) {
         if (!result || result.on !== true) return null;
         remember(result);
@@ -188,6 +215,7 @@
     function activatePayload() {
       var payload = { on: true, full: false };
       if (last) payload.board = last;
+      if (boardPad != null) payload.pad = boardPad;
       return payload;
     }
 
@@ -211,6 +239,7 @@
             }
             remember(result);
             active = true;
+            registerActive();
             applyRoot(stageRect);
             return { stage: stageRect, viewport: viewport };
           }, function (error) {
@@ -224,6 +253,7 @@
         }
         remember(pre);
         active = true;
+        registerActive();
         applyRoot(stageRect);
         return { stage: stageRect, viewport: viewport };
       });
@@ -266,6 +296,8 @@
       active = false;
       full = false;
       last = null;
+      unregisterActive();
+      if (hasOtherActive()) return;
       removePin();
       clearRoot();
       stageRect = null;
@@ -276,6 +308,8 @@
       active = false;
       full = false;
       last = null;
+      unregisterActive();
+      if (hasOtherActive()) return Promise.resolve(null);
       if (!hostCall) {
         removePin();
         clearRoot();

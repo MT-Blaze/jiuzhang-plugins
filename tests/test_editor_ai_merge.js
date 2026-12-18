@@ -164,7 +164,7 @@ check("AI 识题：坏数据里 solution 嵌在 question 内也不丢", function
 // ---------------------------------------------------------------- AI 解析对称口径
 
 check("AI 解析：题干与选项逐字保留，只换答案/解析", function () {
-  const oldPrefix = QUESTION + "\n\n";
+  const oldPrefix = QUESTION + "\n";
   const solveSource = String.raw`\begin{question}
 函数 $f(x)=x^2-2x$ 在 $[-3,3]$ 上的大致图象为\paren
 \begin{choices}
@@ -186,7 +186,7 @@ check("AI 解析：题干与选项逐字保留，只换答案/解析", function 
     question: { extensions: { "org.jiuzhang.editor": { answer_from: "ai_solved" } } },
   }, "solve"), true);
   assert.strictEqual(item.source.slice(0, oldPrefix.length), oldPrefix,
-    "题干与选项必须逐字保留（含环境外空行）");
+    "题干与选项必须逐字保留（不同环境之间不留空行）");
   assert.ok(item.source.indexOf("pic-4.png") < 0, "旧解析应被解析结果替换");
   const parsed = exam.parseExamSource(item.source);
   assert.strictEqual(parsed.answer, "D");

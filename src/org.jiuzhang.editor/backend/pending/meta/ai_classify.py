@@ -27,9 +27,15 @@ from ..db import BATCH_ID_RE, connect
 logger = logging.getLogger(__name__)
 
 CONCURRENCY = 3
-MAX_TOKENS = 1000
 ATTEMPTS = 2
 CALL_TIMEOUT = 120
+# 不再硬编码 max_tokens：与单题识别/解题同口径，输出上限交给模型/厂商默认，
+# 避免思考耗尽预算导致知识点补问被截断（B-069 Q2/Q4 曾因此只落了模块）。
+TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
+TRUNCATION_RETRY_SUFFIX = (
+    "\n注意：上一轮输出被截断了。这次只输出一个 JSON 对象："
+    "difficulty_reason 控制在一句话内，knowledge_points 最多选 2 个。"
+)
 PLACEHOLDER_MARKS = ("正在解析", "待识别", "待切题", "【待", "待补", "自动切题")
 
 _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。负责判定一道题的难度、模块与知识点；解答/证明题答案空白时，顺带从解析里提炼最终答案。
@@ -240,24 +246,35 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             for row in candidates
         ]
     difficulty = ai_fields.valid_difficulty(doc.get("difficulty")) or "L3"
+    reasoning_effort = str(getattr(binding, "reasoning_effort", "") or "")
     data: dict[str, Any] | None = None
     last_problem = ""
     used_candidates = candidates
     async with semaphore:
+        retry_suffix = ""
         for attempt in range(ATTEMPTS):
             try:
                 result = await client.chat_completion(
                     system_prompt=system_prompt,
-                    user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
+                    user_message="题目如下（JSON）：\n"
+                        + wire.dumps(payload, ensure_ascii=False) + retry_suffix,
                     temperature=0.1,
-                    max_tokens=MAX_TOKENS,
                     task=binding.task,
                     reasoning_difficulty=difficulty,
+                    reasoning_effort=reasoning_effort,
                 )
             except Exception as exc:  # noqa: BLE001
                 last_problem = repr(exc)
                 if attempt + 1 < ATTEMPTS:
                     await asyncio.sleep(1.0)
+                    continue
+                break
+            finish_reason = str(result.get("finish_reason") or "").strip().lower()
+            if finish_reason in TRUNCATED_FINISH_REASONS:
+                last_problem = "返回被截断（finish_reason=%s）" % finish_reason
+                if attempt + 1 < ATTEMPTS:
+                    retry_suffix = TRUNCATION_RETRY_SUFFIX
+                    await asyncio.sleep(0.5)
                     continue
                 break
             data = _parse_json(result.get("content"))
@@ -281,7 +298,11 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             if not selected:
                 scoped = [row for row in points if isinstance(row, dict)
                           and picked in (row.get("module_codes") or [])] if picked else []
-                scoped = meta_catalog.prefer_leaf(scoped)[:80]
+                scoped = meta_catalog.prefer_leaf(scoped)
+                if len(scoped) > 80:
+                    # 模块下末级点很多时按题干/解析相关度取前 80，不按字典顺序硬截。
+                    scoped = meta_catalog.select_knowledge(
+                        stem + "\n" + solution[:1500], scoped, 80)
                 if not scoped:
                     # 模块也没选中时把全部末级知识点交给模型重选一次，短题干也不留空；
                     # 二级标签/章节点只是展示胶囊，不借它凑知识点。
@@ -298,11 +319,19 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
                             user_message="题目如下（JSON）：\n"
                                 + wire.dumps(retry_payload, ensure_ascii=False),
                             temperature=0.1,
-                            max_tokens=MAX_TOKENS,
                             task=binding.task,
                             reasoning_difficulty=difficulty,
+                            reasoning_effort=reasoning_effort,
                         )
+                        retry_finish = str(retry.get("finish_reason") or "").strip().lower()
                         retry_data = _parse_json(retry.get("content"))
+                        if retry_finish in TRUNCATED_FINISH_REASONS:
+                            logger.warning("元数据知识点补问被截断 %s：finish_reason=%s",
+                                           pending_id, retry_finish)
+                            retry_data = None
+                        elif retry_data is None:
+                            logger.warning("元数据知识点补问未得到 JSON %s：finish_reason=%s",
+                                           pending_id, retry_finish or "-")
                         if retry_data is not None:
                             if not str(retry_data.get("module_code") or "").strip():
                                 retry_data["module_code"] = picked

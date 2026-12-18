@@ -11,7 +11,7 @@
 (function (global) {
   "use strict";
 
-  var FIELD_SELECTOR = "textarea.ed-src-area, textarea.ed-box-area, input.ed-box-area, .ed-math-editor";
+  var FIELD_SELECTOR = "textarea.ed-src-area, .ed-math-editor";
   var MAX_ITEMS = 8;
   var USAGE_KEY = "editor:v2:tex_usage";
   var POPUP_CLASS = "tex-ac";
@@ -345,9 +345,7 @@
       }
       var cls = (" " + String(target.className || "") + " ");
       if (cls.indexOf(" ed-math-editor ") >= 0) return true;
-      return target.tagName === "TEXTAREA" && (cls.indexOf(" ed-src-area ") >= 0
-        || cls.indexOf(" ed-box-area ") >= 0)
-        || target.tagName === "INPUT" && cls.indexOf(" ed-box-area ") >= 0;
+      return target.tagName === "TEXTAREA" && cls.indexOf(" ed-src-area ") >= 0;
     }
 
     function isMathEditor(el) {

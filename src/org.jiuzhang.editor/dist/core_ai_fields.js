@@ -91,7 +91,20 @@
     return "";
   }
 
+  function normalizeEnvSpacing(text) {
+    var out = String(text == null ? "" : text);
+    out = out.replace(/(\\end\{[A-Za-z]+\})[ \t\r\n]*(?=\\begin\{)/g, "$1\n");
+    out = out.replace(/(\\begin\{([A-Za-z]+)\})[ \t\r\n]*(?=\\end\{\2\})/g, "$1\n\n");
+    return out;
+  }
+
   function replaceField(src, field, value) {
+    var out = replaceFieldRaw(src, field, value);
+    if (out && out.ok && typeof out.text === "string") out.text = normalizeEnvSpacing(out.text);
+    return out;
+  }
+
+  function replaceFieldRaw(src, field, value) {
     var text = String(src == null ? "" : src);
     var key = field === "solution" || field === "answer" ? field : "stem";
     var ranges = fieldRanges(text);

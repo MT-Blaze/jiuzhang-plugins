@@ -154,7 +154,8 @@ def _page_label(chunk: list[dict[str, Any]]) -> str:
 
 async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
                      stats: dict[str, Any], notes: list[str],
-                     depth: int = 0, retry: int = 0) -> list[dict[str, Any]]:
+                     depth: int = 0, retry: int = 0,
+                     reasoning_effort: str = "") -> list[dict[str, Any]]:
     """一次多图请求；输出被截断就一分为二重发，公式不合规同一批重试一次。"""
     images: list[str] = []
     used: list[dict[str, Any]] = []
@@ -176,7 +177,8 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
             system_prompt=ANSWER_PROMPT,
             user_message=user_message,
             temperature=0.0, max_tokens=MAX_TOKENS, images=images,
-            task="answer_page", spot="第 %s 页" % _page_label(used))
+            task="answer_page", spot="第 %s 页" % _page_label(used),
+            reasoning_effort=reasoning_effort)
     except Exception as exc:  # noqa: BLE001 - 单批失败只影响这批
         notes.append("答案页（第 %s 页）识别失败：%s" % (_page_label(used), str(exc)[:200]))
         return []
@@ -188,8 +190,10 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     content = str((result or {}).get("content") or "")
     if finish in ("length", "max_tokens") and len(used) > 1 and depth < 2:
         middle = len(used) // 2
-        first = await _ask_chunk(client, used[:middle], stats, notes, depth + 1, retry)
-        second = await _ask_chunk(client, used[middle:], stats, notes, depth + 1, retry)
+        first = await _ask_chunk(client, used[:middle], stats, notes, depth + 1,
+                                 retry, reasoning_effort)
+        second = await _ask_chunk(client, used[middle:], stats, notes, depth + 1,
+                                  retry, reasoning_effort)
         return first + second
     if finish in ("length", "max_tokens"):
         notes.append("答案页（第 %s 页）输出被截断，未采用" % _page_label(used))
@@ -204,7 +208,7 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     )
     if malformed and retry == 0:
         notes.append("答案页（第 %s 页）公式格式不合规，重试一次" % _page_label(used))
-        again = await _ask_chunk(client, used, stats, notes, depth, 1)
+        again = await _ask_chunk(client, used, stats, notes, depth, 1, reasoning_effort)
         if again:
             answers = again
     for answer in answers:
@@ -225,9 +229,11 @@ async def recognize_page_batch(pages: list[dict[str, Any]], *,
                              "completion_tokens": 0}
     notes: list[str] = []
     answers: list[dict[str, Any]] = []
+    effort = str(getattr(binding, "reasoning_effort", "") or "") if binding is not None else ""
     for start in range(0, len(ordered), MAX_PAGES_PER_CALL):
         chunk = ordered[start:start + MAX_PAGES_PER_CALL]
-        answers.extend(await _ask_chunk(client, chunk, stats, notes))
+        answers.extend(await _ask_chunk(client, chunk, stats, notes,
+                                        reasoning_effort=effort))
     return {
         "ok": bool(answers),
         "answers": answers,

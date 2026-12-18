@@ -25,7 +25,8 @@ MIN_QUESTION_DENSITY = 1.0
 _DOUBLE_HEAD_RE = re.compile(r"^\s*\d{1,2}\s*[.．、]\s*\d{1,2}\s*[.．、]")
 # 卷首「注意事项」编号列表不是题号：跳过说明区，直到正式大节标题。
 _INSTRUCTION_HEAD_RE = re.compile(
-    r"^\s*#*\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明)\s*[:：]?\s*$")
+    r"^\s*#*\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明|"
+    r"试题说明|试卷说明)\s*(?:[:：].*)?$")
 _SECTION_HEAD_RE = re.compile(
     r"^\s*#*\s*(?:[一二三四五六七八九十]{1,2}\s*[、.．]\s*"
     r"(?:单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|填空题|解答题|证明题|计算题|应用题)"
@@ -47,6 +48,21 @@ def _numbers(regions: list[dict[str, Any]]) -> list[int]:
         except (TypeError, ValueError):
             continue
     return out
+
+
+def _advance_numbers(numbers: list[int], starts: list[int], heads: list[int],
+                     bad: set[int]) -> list[int]:
+    """本页推进题号链顶的题号集合。
+
+    无文字证据（无题头也无解析碎片题头）时退回题块题号，保持原口径。有文字
+    证据时行首题号照旧参与，但本页已通过 ``_region_fake`` 的题块题号同样有
+    主，必须参与推进：文本层常漏认/并走后面几题的行首（B-054 P3 实切 10–14，
+    行首证据只到 11），只认行首会把 previous_max 压在 11，下一页真题 15 被
+    判决向前跳跳过，答案页反而因题号不够大被放行。
+    """
+    if not heads and not bad:
+        return list(numbers)
+    return sorted(set(starts) | set(numbers))
 
 
 def _lines_of(lines_by_page: dict[Any, Any] | None, page_no: int) -> list[dict[str, Any]]:
@@ -104,12 +120,14 @@ def _region_fake(region: dict[str, Any], heads: list[int], bad: set[int]) -> boo
     if (_DOUBLE_HEAD_RE.match(label.lstrip())
             or _DOUBLE_HEAD_RE.match(body.lstrip())):
         return True
-    if region_rules._ANSWER_FRAGMENT.search(label + "\n" + body):
-        return True
     try:
         number = int(region.get("no"))
     except (TypeError, ValueError):
         return True
+    if region_rules._ANSWER_FRAGMENT.search(label + "\n" + body):
+        # 解析版试卷每个题块本来就带【答案】【解析】：块首题号有本页行首
+        # 可信题头背书就是真题目；只有题号没有行首题头支撑的才是答案页假块。
+        return number not in heads
     if number in bad and number not in heads:
         return True
     if not heads or number in heads:
@@ -250,9 +268,10 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
                                        step=f"自动切题·P{prior_page}", reason=reason,
                                        detail=reason, severity="info")
                 else:
-                    accepted[:] = [(page, (_line_evidence(lines_by_page, page)[0]
-                                           or advance))
-                                   if page == prior_page else (page, advance)
+                    kept_advance = _advance_numbers(
+                        _numbers(kept), pstarts, pheads, pbad)
+                    accepted[:] = [(page, kept_advance
+                                    if page == prior_page else advance)
                                    for page, advance in accepted]
             if changed:
                 previous_max = max((max(advance) for _, advance in accepted
@@ -284,12 +303,10 @@ def apply_chain_guards(page_images: list[dict[str, Any]],
                                step=f"自动切题·P{page_no}", reason=reason, detail=reason,
                                severity="info")
             continue
-        # 只有行首题号能推进 previous_max：拆出的/嵌入的假题头（粘连碎片、
-        # 答案值）不得把链顶带高。没有行证据时退回题块题号，保持老口径。
-        if heads or bad:
-            advance = list(starts)
-        else:
-            advance = list(numbers)
+        # 行首题号优先，但本页已通过假题过滤的题块题号也要算进去：否则文本层
+        # 漏认后几题行首会把链顶压回去（B-054 P3 10–14 只露 10、11）。无行证据
+        # 时仍退回题块题号，保持老口径。
+        advance = _advance_numbers(numbers, starts, heads, bad)
         accepted.append((page_no, advance))
         if advance:
             previous_max = max(previous_max, max(advance))

@@ -440,19 +440,44 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
     return entries
 
 
+def _unmarked_answer(body: str, kind: str) -> tuple[str, str]:
+    """无【】标记的逐题解析块 → (答案, 解析)。
+
+    只认行首直接写答案的版式（B-052「1. A $\\because$…」「12. $12\\pi cm^2$ 弧长…」）：
+    选择题取开头连续的选项字母，填空题取开头一个行内公式；拿不准就留空。
+    """
+    text = _IMAGE_LINE_RE.sub("", _BLOCK_PREFIX.sub("", str(body or ""), count=1))
+    text = text.strip()
+    if not text:
+        return "", ""
+    if kind == "choice":
+        match = re.match(r"^([A-H]{1,8})(?![A-Za-z0-9])\s*(.*)$", text, re.S)
+        if not match:
+            return "", ""
+        return match.group(1), match.group(2).strip()
+    if kind == "fill":
+        match = re.match(r"^(\$\$[^$\n]+\$\$|\$[^$\n]+\$)\s*(.*)$", text, re.S)
+        if not match:
+            return "", ""
+        return match.group(1), match.group(2).strip()
+    return "", ""
+
+
 def _sections_of(body: str, kind: str = "", brief: bool = False) -> tuple[str, str]:
     """逐题块正文 → (答案, 解析)；解析保留【分析】【解答】【点评】原文。
 
-    完全没有【】标记的块只有解答段可以整段当解析；选择题/填空题的无标记块返回
-    空，否则速查表「1. B 2. B」会被当成逐题块塞进假解析。``brief`` 为真
-    （简明答案页）时无标记块是答案原文，落 answer 而不是 solution。
+    完全没有【】标记的块：``brief``（简明答案页）整段算答案；有题型证据的
+    选择题/填空题按行首答案提取，解答题整段算解析；题型不明时返回空，避免
+    速查表「1. B 2. B」被当成逐题块塞进假解析。
     """
     if not _has_marker(body):
         if brief:
             text = _BLOCK_PREFIX.sub("", body, count=1)
             text = _IMAGE_LINE_RE.sub("", text)
             return re.sub(r"\n{3,}", "\n\n", text).strip(), ""
-        if kind != "solution":
+        if kind in ("choice", "fill"):
+            return _unmarked_answer(body, kind)
+        if kind not in ("solution", "proof"):
             return "", ""
         return "", _BLOCK_PREFIX.sub("", body, count=1).strip()
     parts = _MARK_RE.split(body)
@@ -571,15 +596,26 @@ def _block_bodies(lines: list[str],
             current_kind = kind
             current_sectioned = bool(kind)
         match = _BLOCK_HEAD.match(line)
+        forced_no: int | None = None
         if match and int(match.group(1)) < 1:
-            match = None
-        if match and int(match.group(1)) > limit:
+            rest_head = _BLOCK_PREFIX.sub("", line, count=1).strip()
+            maybe = last_no + 1
+            # OCR 把第 19 题「19. 解：…」读成「0. 解：…」（B-052）：紧接上一题的
+            # 顺号未收块，且后面是解答/证明/答案开头，按下一题收。
+            if (str(match.group(1)) == "0" and last_no and maybe <= limit
+                    and maybe not in bodies
+                    and re.match(r"^(?:解(?:\s*[:：]|：)|答\s*[:：]|证明|【|"
+                                 r"[（(]\s*1\s*[)）])", rest_head)):
+                forced_no = maybe
+            else:
+                match = None
+        if match and forced_no is None and int(match.group(1)) > limit:
             # 超出试卷合法题号范围的行不可能是新题块头，也不是正文续行：
             # 整行丢弃，既不凑出假题号也不污染上一题解析。
             continue
         starts = False
         if match:
-            no = int(match.group(1))
+            no = forced_no if forced_no is not None else int(match.group(1))
             sequential = no == last_no + 1
             restart = analysis_reset and no == 1 and last_no >= 8
             # 只有题号没有正文的裸行（如解析里的「6、」分数碎片），在已收题的
@@ -619,6 +655,18 @@ def _block_bodies(lines: list[str],
     return bodies
 
 
+_CONCLUSION_RE = re.compile(
+    r"(?:故选|应选|故选择|答案选|选)\s*[:：]?\s*([A-H]{1,8})(?![A-Za-z0-9])")
+
+
+def _choice_from_solution(solution: str) -> str:
+    """解析结尾的「故选：C」「选 D」→ 选项字母；没有明确结论返回空串。"""
+    matches = list(_CONCLUSION_RE.finditer(str(solution or "")))
+    if not matches:
+        return ""
+    return matches[-1].group(1)
+
+
 def _parse_blocks(lines: list[str], conflicts: list[str] | None,
                   max_no: int = _MAX_BLOCK_NO, *,
                   brief: bool = False,
@@ -627,13 +675,13 @@ def _parse_blocks(lines: list[str], conflicts: list[str] | None,
     entries: dict[int, AnswerEntry] = {}
     for no, (body, kind, sectioned) in _block_bodies(lines, max_no).items():
         marked = _has_marker(body)
+        resolved = str(kind or (kinds or {}).get(no) or "").strip()
         quick_hit = (quick or {}).get(no)
         if brief and not marked and quick_hit and quick_hit.answer:
             continue  # 速查表已经给出这一题的字母/填空答案，别让整行正文盖掉它
         if brief and not marked:
-            resolved = str((kinds or {}).get(no) or "").strip()
             if resolved in ("solution", "proof") or (not resolved and not kind) or kind == "solution":
-                answer = _sections_of(body, kind, brief=True)[0]
+                answer = _sections_of(body, resolved, brief=True)[0]
                 problem = merged_problem(body, no) or merged_problem(answer, no)
                 if problem:
                     if conflicts is not None:
@@ -642,7 +690,11 @@ def _parse_blocks(lines: list[str], conflicts: list[str] | None,
                 entries[no] = AnswerEntry(no, answer, "", "solution", sectioned,
                                           answer_only=True)
                 continue
-        answer, solution = _sections_of(body, kind, brief=brief)
+        answer, solution = _sections_of(body, resolved, brief=brief)
+        if not answer and resolved == "choice" and solution:
+            derived = _choice_from_solution(solution)
+            if derived:
+                answer = derived
         problem = (merged_problem(body, no)
                    or merged_problem(answer, no)
                    or merged_problem(solution, no))
@@ -650,7 +702,7 @@ def _parse_blocks(lines: list[str], conflicts: list[str] | None,
             if conflicts is not None:
                 conflicts.append("第 %d 题：%s，已拒收" % (no, problem))
             continue
-        entries[no] = AnswerEntry(no, answer, solution, kind, sectioned)
+        entries[no] = AnswerEntry(no, answer, solution, resolved, sectioned)
     return entries
 
 

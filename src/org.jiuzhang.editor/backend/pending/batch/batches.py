@@ -311,7 +311,7 @@ def next_seq(con: sqlite3.Connection, batch_id: str) -> int:
 
 
 def list_batch_questions(batch_id: str) -> dict[str, Any]:
-    """按批次拉取待审题目（录入先后顺序）。"""
+    """按批次拉取待审题目（原卷题号升序；没有题号的按录入先后稳排在后）。"""
     if not BATCH_ID_RE.match(str(batch_id or "")):
         raise PendingNotFound("批次编号不合法")
     con = connect()
@@ -327,6 +327,9 @@ def list_batch_questions(batch_id: str) -> dict[str, Any]:
     finally:
         con.close()
     items = [row_to_item(row) for row in rows]
+    # seq 是本地切题/落池的先后：缺题后补进来的那道会被追加到末尾（如 Q1 排到 Q20 后）。
+    # 展示与下游一律以原卷题号为准；没有数字题号的保持上面的录入次序稳排在后面。
+    items.sort(key=_question_order_key)
     pages = _page_images(batch)
     _backfill_region_links(pages, items)
     return {
@@ -361,6 +364,12 @@ def _item_question_no(item: dict[str, Any]) -> str:
     raw = str(source.get("question_no") or "") if isinstance(source, dict) else ""
     match = _DIGITS_RE.search(raw)
     return str(int(match.group(0))) if match else ""
+
+
+def _question_order_key(item: dict[str, Any]) -> tuple[int, int]:
+    """原卷题号数字升序在前；无数字题号的排后（稳定排序保留录入次序）。"""
+    number = _item_question_no(item)
+    return (0, int(number)) if number else (1, 0)
 
 
 def _backfill_region_links(pages: list[dict[str, Any]], items: list[dict[str, Any]]) -> None:

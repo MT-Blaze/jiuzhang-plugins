@@ -36,8 +36,7 @@ MAX_CONTEXT_CHARS = 12000
 QUESTION_TYPES = set(type_guard.QUESTION_TYPES)
 # 契约 3.0 起难度是 L1–L5（dict_difficulties 五行）；识别端不许只认前四档。
 DIFFICULTIES = {"L1", "L2", "L3", "L4", "L5"}
-# 解题座的输出上限：4000 会把长解答题截成半截 JSON（B-001 的 12/20/21/22 实测）。
-SOLVE_MAX_TOKENS = 8000
+# 单题识别与解析不传 max_tokens：输出上限交给模型/厂商默认，避免思考耗尽预算导致空内容。
 # 服务端各家写法不一，能表示「撞上限被截断」的都算。
 TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
 SOLVE_RETRY_SUFFIX = (
@@ -147,6 +146,14 @@ __DIFFICULTY_RULES__
 4. 选择题严禁循环论证：多选只在每个选中项都被独立证明成立、其余项都能给出反例时才选；
    同一道题里若既像单选又像多选，先按题干文字与选项结构定题型；拿不准就把 type 留空串让系统交人工复核。
 """
+
+
+_SOLUTION_OCR_SYSTEM_PROMPT = r"""你是数学试卷解析/答案区域的 OCR 转写助手。看输入图片，只转写图片里真实看得见的文字，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
+字段：
+- "answer": 图片里印出的最终答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果或结论）；图里没有单独答案就留空串
+- "solution": 图片里印出的解析/解答/推导原文，用 Markdown 与 LaTeX 转写；行内公式用 $...$，独立公式用 $$...$$；保持原有换行与段落；表格用 HTML 表格；看不清的字标成 [看不清]
+铁律：只转写框选区域里看得见的内容，绝不计算、推导、补写或编造；图片里没有的答案或解析就留空串；不要用文字描述替代图片内容，不要输出图片路径、base64 或原创内容。
+多张图按发送顺序视为同一块区域的连续内容一并转写。"""
 
 
 SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
@@ -314,9 +321,9 @@ async def _fill_missing_knowledge(
             system_prompt=_KNOWLEDGE_RETRY_PROMPT,
             user_message="题目如下（JSON）：\n" + wire.dumps(payload, ensure_ascii=False),
             temperature=0.1,
-            max_tokens=400,
             task=binding.task,
             reasoning_difficulty=reasoning_difficulty,
+            reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""),
         )
     except Exception as exc:  # noqa: BLE001 - 补问失败不影响主结果
         logger.warning("知识点补问失败：%s", exc)
@@ -732,10 +739,10 @@ async def solve(context: dict[str, Any] | None = None,
                 system_prompt=_solve_system_prompt(catalog_data),
                 user_message=user_message + retry_suffix,
                 temperature=0.1,
-                max_tokens=SOLVE_MAX_TOKENS,
                 images=source_images,
                 task=binding.task,
                 reasoning_difficulty=reasoning_difficulty,
+                reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""),
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
@@ -905,6 +912,153 @@ async def solve(context: dict[str, Any] | None = None,
     }
 
 
+def _solution_ocr_text(value: Any, limit: int) -> str:
+    """截图 OCR 字段清洗：只统一换行/定界符，保留 Markdown 段落与公式。"""
+    if isinstance(value, list):
+        value = "\n".join(str(item) for item in value)
+    elif isinstance(value, dict):
+        value = value.get("content") or value.get("final") or value.get("text") or ""
+    text = unicodedata.normalize("NFC", str(value or ""))
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        return ""
+    return question_parser.normalize_latex(text)[:limit]
+
+
+def _solution_ocr_document(content: str) -> dict[str, Any] | None:
+    """模型输出 → JSON 对象；容忍 Markdown 代码块与对象前后的说明文字。"""
+    text = str(content or "").strip()
+    if not text:
+        return None
+    try:
+        document = wire.loads(_strip_fences(text))
+    except (TypeError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def _solution_ocr_fields(document: dict[str, Any]) -> tuple[str, str, str]:
+    """从 JSON 对象取 answer/solution/note；answer 允许为空。"""
+    answer_raw = document.get("answer")
+    if answer_raw is None:
+        answer_raw = document.get("final_answer")
+    if answer_raw is None:
+        answer_raw = document.get("final")
+    solution_raw = document.get("solution")
+    if solution_raw is None:
+        solution_raw = document.get("analysis")
+    if solution_raw is None:
+        solution_raw = document.get("content")
+    if solution_raw is None:
+        solution_raw = document.get("text")
+    answer = _solution_ocr_text(answer_raw, 2000)
+    solution = _solution_ocr_text(solution_raw, 20000)
+    note = _raw_text(document.get("note"), 200)
+    return answer, solution, note
+
+
+async def solution_ocr(context: dict[str, Any] | None = None,
+                       images: list[str] | None = None,
+                       spot: str = "") -> dict[str, Any]:
+    """【截图解析】：只做答案/解析区域 OCR 转写，使用「视觉识别(OCR)」任务绑定。
+
+    不走题型判定、不补知识点、不计算推导；只回 ``{answer, solution}``。
+    """
+    binding = ai_center.resolve_task("ocr")
+    if not binding.is_configured:
+        label = ai_center.TASK_LABELS.get(binding.task, "视觉识别(OCR)")
+        return {
+            "ok": False,
+            "detail": f"「{label}」还没指派可用的模型：先在【API 配置】里填账号、指派任务并保存。",
+        }
+    source_images: list[str] = []
+    for uri in (images or [])[:MAX_IMAGES]:
+        data_url, reason = _resolve_image(uri)
+        if not data_url:
+            return {"ok": False, "detail": f"截图没读出来：{reason}"}
+        source_images.append(data_url)
+    if not source_images:
+        return {"ok": False, "detail": "没有可解析的截图：先框选题目/答案解析区域。"}
+    ctx = context if isinstance(context, dict) else {}
+    payload: dict[str, Any] = {}
+    for key in ("stem", "question_no", "paper_title", "subject"):
+        value = ctx.get(key)
+        if value not in (None, "", []):
+            payload[key] = value
+    user_message = "请转写这张截图中的答案/解析区域（只转写看得见的原文，不要计算或补写）。\n"
+    if payload:
+        body = wire.dumps(payload, ensure_ascii=False)
+        if len(body) > MAX_CONTEXT_CHARS:
+            body = body[:MAX_CONTEXT_CHARS]
+        user_message += "题目参照信息（仅作术语与题号参照，内容以截图为准）：\n" + body + "\n"
+    if len(source_images) > 1:
+        user_message += f"本次共 {len(source_images)} 张图，按发送顺序拼成同一块区域转写。\n"
+    user_message += '请只输出一个 JSON 对象：{"answer": "...", "solution": "..."}。'
+    client = OpenAICompatibleProvider(
+        api_key=binding.api_key,
+        base_url=binding.base_url,
+        default_model=binding.model,
+        timeout=120,
+        label=binding.name,
+    )
+    try:
+        result = await client.chat_completion(
+            system_prompt=_SOLUTION_OCR_SYSTEM_PROMPT,
+            user_message=user_message,
+            temperature=0.1,
+            images=source_images,
+            task=binding.task,
+            spot=spot or "截图解析",
+            reasoning_difficulty=fields.valid_difficulty(ctx.get("difficulty")) or "L1",
+            reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""),
+        )
+    except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
+        return {"ok": False, "detail": f"模型调用失败：{exc}"}
+    used = result.get("usage") or {}
+    usage = {
+        "prompt_tokens": int(used.get("prompt_tokens") or 0),
+        "completion_tokens": int(used.get("completion_tokens") or 0),
+    }
+    finish_reason = str(result.get("finish_reason") or "").strip().lower()
+    content = str(result.get("content") or "")
+    if not content.strip():
+        return {
+            "ok": False,
+            "detail": "模型没有返回任何内容（服务端可能拦下或空响应）",
+            "model": binding.model,
+            "usage": usage,
+            "finish_reason": finish_reason,
+        }
+    document = _solution_ocr_document(content)
+    if document is None:
+        return {
+            "ok": False,
+            "detail": "模型没有返回可解析的 JSON：" + content[:500],
+            "model": binding.model,
+            "usage": usage,
+            "finish_reason": finish_reason,
+        }
+    answer, solution, note = _solution_ocr_fields(document)
+    if not answer and not solution:
+        return {
+            "ok": False,
+            "detail": "截图里没认出答案或解析内容；请确认框选区域是否包含文字。",
+            "model": binding.model,
+            "usage": usage,
+            "finish_reason": finish_reason,
+        }
+    return {
+        "ok": True,
+        "answer": answer,
+        "solution": solution,
+        "note": note,
+        "model": binding.model,
+        "mock": bool(result.get("mock")),
+        "finish_reason": finish_reason,
+        "usage": usage,
+    }
+
+
 async def recognize(
     images: list[str], context: dict[str, Any] | None = None, task: str = "ocr",
     spot: str = "",
@@ -912,10 +1066,12 @@ async def recognize(
     """识别一道题。配置缺失、图片读不出、模型输出坏掉都返回结构化失败。
 
     ``spot`` 是这道题在运行日志里的定位（「第 5 题」），原样递给 AI 客户端；
-    不传就是老样子，日志行不受影响。
+    不传就是老样子，日志行不受影响。``task="solution_ocr"`` 只做截图 OCR 转写。
     """
     if task == "solve":
         return await solve(context, images)
+    if task == "solution_ocr":
+        return await solution_ocr(context, images, spot)
     binding = ai_center.resolve_task(task if task in ai_center.TASK_KEYS else "ocr")
     if not binding.is_configured:
         label = ai_center.TASK_LABELS.get(binding.task, "视觉识别(OCR)")
@@ -979,11 +1135,11 @@ async def recognize(
                 system_prompt=_system_prompt(catalog_data),
                 user_message=base_message + corrective,
                 temperature=0.1,
-                max_tokens=4000,
                 images=source_images,
                 task=binding.task,
                 spot=spot,
                 reasoning_difficulty=reasoning_difficulty,
+                reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""),
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}

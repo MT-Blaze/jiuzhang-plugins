@@ -127,6 +127,9 @@ function makePane() {
   pane.clientHeight = 800;
   pane.clientWidth = 500;
   pane.scrollMax = 2000;
+  Object.defineProperty(pane, "scrollHeight", {
+    get() { return pane.scrollMax + pane.clientHeight; },
+  });
   let top = 0;
   Object.defineProperty(pane, "scrollTop", {
     get() { return top; },
@@ -160,7 +163,7 @@ const item = {
   parsed: null,
   dirty: false,
 };
-const state = { items: [item], active: 0, format: "source", scanBatch: false, pageImages: [], mode: "edit" };
+const state = { items: [item], active: 0, scanBatch: false, pageImages: [], mode: "edit" };
 const coreState = {
   OPTION_KEYS: "ABCDEFGH",
   RENDER_DEBOUNCE_MS: 120,
@@ -191,6 +194,9 @@ Object.defineProperty(textarea.style, "height", {
   },
 });
 sourceCell.appendChild(textarea);
+sourceCell.querySelector = function (selector) {
+  return String(selector).indexOf(".ed-src-area") >= 0 ? textarea : null;
+};
 sourceBodyEl.appendChild(sourceCell);
 imageBodyEl.appendChild(makeEl("div", "ed-img-cell"));
 
@@ -237,7 +243,6 @@ const deps = {
   replaceField: function (value) { return value; },
   safeAssetUri: function () { return ""; },
   imageUri: function () { return ""; },
-  setFormatButtons: function () {},
   amberReasons: undefined,
   metaFor: undefined,
   imageTools: null,
@@ -251,7 +256,6 @@ const deps = {
     root: root,
     colsEl: colsEl,
     dirtyEl: makeEl("div"),
-    formatEl: makeEl("span"),
     imageBodyEl: imageBodyEl,
     imageNameEl: makeEl("span"),
     metricsEl: makeEl("span"),
@@ -291,7 +295,53 @@ assert.strictEqual(renderBodyEl.scrollTop, 500,
 // 下一帧解除守卫后，手动滚动照常联动。
 rafQueue.splice(0).forEach(function (callback) { callback(); });
 columns.syncScroll(sourceBodyEl);
-assert.strictEqual(renderBodyEl.scrollTop, 50, "手动滚动必须恢复三栏联动");
-assert.strictEqual(imageBodyEl.scrollTop, 50, "图片栏也要跟手动滚动");
+assert.strictEqual(renderBodyEl.scrollTop, 50, "手动滚动必须恢复两栏联动");
+assert.strictEqual(imageBodyEl.scrollTop, 500, "原图栏已下架，源码滚动不再带动它");
 
-console.log("ok - 代码栏逐键编辑不再顶动滚动条；刷新期间不联动；手动滚动照常");
+// ---------- 2026-12-18：题内配图晚到（load 事件 → alignSoon）也必须原地保住滚动 ----------
+// 每敲一个字 refreshRow 都会重建渲染块，重建出来的 <img> 再次触发 load；alignSoon
+// 里的 alignRows 若只重排不护滚动，最后一题贴底的 scrollTop 会被瞬态缩高钳走。
+sourceBodyEl.scrollTop = 1900;
+renderBodyEl.scrollTop = 1900;
+(renderBodyEl.listeners.load || []).forEach(function (handler) {
+  handler({ target: renderBodyEl });
+});
+assert.strictEqual(rafQueue.length, 1, "图片 load 必须合并到下一帧做一次重排");
+rafQueue.splice(0).forEach(function (callback) { callback(); });
+assert.strictEqual(sourceBodyEl.scrollTop, 1900,
+  "配图 load 触发重排后源码栏滚动位置必须原地不动（不许被 growTextarea 的瞬时塌缩钳走）");
+assert.strictEqual(renderBodyEl.scrollTop, 1900,
+  "配图 load 触发重排后渲染栏滚动位置必须原地不动");
+renderBodyEl.scrollTop = 80;
+columns.syncScroll(renderBodyEl);
+assert.strictEqual(sourceBodyEl.scrollTop, 1900,
+  "配图重排后的瞬态滚动不许顺着 syncScroll 传到源码栏");
+renderBodyEl.scrollTop = 1900;
+rafQueue.splice(0).forEach(function (callback) { callback(); });
+sourceBodyEl.scrollTop = 120;
+columns.syncScroll(sourceBodyEl);
+assert.strictEqual(renderBodyEl.scrollTop, 120, "配图重排收尾后手动滚动仍照常联动");
+
+// ---------- 2026-12-18：渲染栏原地改字同步源码栏 / alignRows 直调也不许钳走滚动 ----------
+// 渲染栏改字、回车增删行走 refreshSourceCell：源码格必须原地更新，不能整格换掉
+// 丢掉对齐行高再把贴底 scrollTop 钳走。
+item.source = item.source + "\\n第二行";
+sourceBodyEl.scrollTop = 1900;
+renderBodyEl.scrollTop = 1900;
+columns.refreshSourceCell(0);
+assert.strictEqual(sourceBodyEl.children[0], sourceCell,
+  "渲染栏改字同步源码栏必须原地更新，不许换成没有行高对齐的新格");
+assert.strictEqual(textarea.value, item.source, "源码框内容必须同步到最新源码");
+assert.strictEqual(sourceBodyEl.scrollTop, 1900, "同步源码栏后源码栏滚动位置必须原地不动");
+assert.strictEqual(renderBodyEl.scrollTop, 1900, "同步源码栏后渲染栏滚动位置必须原地不动");
+rafQueue.splice(0).forEach(function (callback) { callback(); });
+
+sourceBodyEl.scrollTop = 1900;
+renderBodyEl.scrollTop = 1900;
+columns.alignRows();
+assert.strictEqual(sourceBodyEl.scrollTop, 1900,
+  "alignRows 自身也必须护住滚动位置（清 minHeight 的瞬态缩高不许钳走 scrollTop）");
+assert.strictEqual(renderBodyEl.scrollTop, 1900, "alignRows 不许钳走渲染栏滚动位置");
+rafQueue.splice(0).forEach(function (callback) { callback(); });
+
+console.log("ok - 代码栏逐键编辑、配图晚到、渲染栏改字与 alignRows 都不再顶动滚动条；刷新期间不联动；手动滚动照常");

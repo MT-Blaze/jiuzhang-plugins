@@ -28,7 +28,7 @@
     var closeCrop = deps.closeCrop || function () {};
     var toast = deps.toast;
     var openButton = deps.dom.splitBoardBtnEl;
-    // 每题卡片右端的【重新切题】：源码栏事件委托，点哪题只开哪题。
+    // 每题卡片右端的【新增切题】：源码栏事件委托，点哪题只开哪题。
     var sourceBodyEl = deps.dom.sourceBodyEl;
     var boardDom = window.JzoEditorSplitBoardDom
       ? window.JzoEditorSplitBoardDom.create({ el: el }) : null;
@@ -972,17 +972,17 @@
         open();
       });
     }
-    // 每题卡片上的【重新切题】：事件委托在源码栏，按钮滚到哪题就只开哪题。
+    // 每题源码卡片【新增切题】：优先交组合根的 openCardSplit（原卷浮窗框选），未接则旧画板兜底。
     if (sourceBodyEl) {
       sourceBodyEl.addEventListener("click", function (event) {
         var button = event.target && event.target.closest
           ? event.target.closest('[data-card-action="split"]') : null;
         if (!button || !sourceBodyEl.contains(button)) return;
         event.preventDefault();
-        // 按钮自己也带 data-index，锚点必须回到卡片本身，不能拿按钮当卡片。
-        var card = button.closest(".ed-src-cell, .ed-boxed");
+        var card = button.closest(".ed-src-cell");
         var index = card ? Number(card.getAttribute("data-index"))
           : Number(button.getAttribute("data-index"));
+        if (typeof deps.openCardSplit === "function") return deps.openCardSplit(index, card || button);
         openFor(index, card || button);
       });
     }

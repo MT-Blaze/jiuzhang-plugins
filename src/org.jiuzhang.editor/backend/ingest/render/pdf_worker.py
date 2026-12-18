@@ -63,6 +63,9 @@ def main(argv: list[str]) -> int:
     elif operation == "page_pngs":
         payload = jobs.page_pngs_raw(data, list(job.get("pages") or []), out_dir,
                                      int(job.get("dpi") or 200), progress)
+    elif operation == "normalize_ocr":
+        payload = jobs.normalize_for_ocr_raw(data, out_dir,
+                                             int(job.get("dpi") or 200), progress)
     elif operation == "page_count":
         payload = jobs.page_count_raw(data)
     elif operation == "page_digest":

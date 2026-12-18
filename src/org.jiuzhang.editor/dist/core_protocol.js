@@ -54,6 +54,8 @@
     // 画布题块上的单题两钮只发令，真动作在辅助栏那一帧（弹窗、话术与写库都在那边）。
     var onCanvasApproveOne = deps.onCanvasApproveOne;
     var onCanvasDeleteOne = deps.onCanvasDeleteOne;
+    var onOriginState = deps.onOriginState || null;
+    var applyOrigin = deps.applyOrigin || null;
     var pending = coreState.pending;
     var publishSelection = deps.publishSelection;
     var refreshBatches = deps.refreshBatches;
@@ -94,6 +96,10 @@
         if (window.JzoEditorSplitBoardPortal
             && typeof window.JzoEditorSplitBoardPortal.resetAll === "function") {
           window.JzoEditorSplitBoardPortal.resetAll();
+        }
+        if (window.JzoEditorOriginViewer
+            && typeof window.JzoEditorOriginViewer.notifyPortalOff === "function") {
+          window.JzoEditorOriginViewer.notifyPortalOff();
         }
         return;
       }
@@ -243,10 +249,16 @@
           else if (reviewPayload.action === "ai_config") openAiConfig();
           else if (reviewPayload.action === "ai_batch") runAiBatch();
           else if (reviewPayload.action === "ai_batch_solve") runAiBatchSolve();
+          else if (reviewPayload.action === "origin_state" && typeof applyOrigin === "function") {
+            applyOrigin(Boolean(reviewPayload.open));
+          }
           return;
         }
         if (reviewFrom === "canvas" && reviewPayload.action === "approve_all") {
           onCanvasApproveAll(reviewPayload);
+        }
+        if (reviewFrom === "canvas" && reviewPayload.action === "origin_state") {
+          if (typeof onOriginState === "function") onOriginState(Boolean(reviewPayload.open));
         }
         // 保存 / 单题删除：按钮已搬进画布题块的元数据表，动作仍在辅助栏执行。
         if (reviewFrom === "canvas" && reviewPayload.action === "approve_one"

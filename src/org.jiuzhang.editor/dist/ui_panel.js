@@ -31,7 +31,7 @@
 
     // 琥珀灯：换题＝换一道未清项清单，边缘这一圈必须跟着重算（判定在 ui_amber 那一份里）。
     var repaintPanel = deps.repaintPanel;
-    var setFormatButtons = deps.setFormatButtons;
+    var setOriginButton = deps.setOriginButton || null;
     var setSwapButton = deps.setSwapButton;
 
     var syncBatchContext = deps.syncBatchContext;
@@ -360,7 +360,7 @@
     // 换批次要把公共元数据面板切过去；题级的原卷名/年份/类型跟着批次走，不再单列字段。
     renderBatchId(sel.batch_id);
     syncBatchContext(sel.batch_id);
-    setFormatButtons(sel.format || panel.format);
+    if (setOriginButton && sel.origin_open != null) setOriginButton(Boolean(sel.origin_open));
     setSwapButton(Boolean(sel.swap));
     renderTypeNote();
     renderMounted();
@@ -392,7 +392,6 @@
     panelMetricsEl.setAttribute("data-saved-id", sel.saved_id || "");
     panelMetricsEl.setAttribute("data-type", panelTypeEl ? panelTypeEl.value : "");
     panelMetricsEl.setAttribute("data-difficulty", panelDifficultyEl ? panelDifficultyEl.value : "");
-    panelMetricsEl.setAttribute("data-format", panel.format);
     panelMetricsEl.setAttribute("data-dirty", sel.dirty ? "true" : "false");
     var entry = panel.currentEntry || {};
     panelMetricsEl.textContent = "键 " + (sel.key || "")

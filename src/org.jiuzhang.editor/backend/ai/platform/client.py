@@ -50,8 +50,9 @@ def build_chat_payload(
     *,
     base_url: str = "",
     reasoning_difficulty: str = "",
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
-    """纯函数拼 chat/completions 请求体；思考档位只按供应商登记阶梯发字段。"""
+    """纯函数拼 chat/completions 请求体；显式思考档位优先，否则按供应商阶梯。"""
     payload: dict[str, Any] = {
         "model": target_model,
         "messages": [
@@ -67,9 +68,8 @@ def build_chat_payload(
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = tool_choice or "auto"
-    if reasoning_difficulty:
-        payload.update(reasoning.payload_fields(
-            base_url, target_model, reasoning_difficulty))
+    payload.update(reasoning.payload_fields(
+        base_url, target_model, reasoning_difficulty, reasoning_effort))
     return payload
 
 
@@ -131,6 +131,7 @@ class OpenAICompatibleProvider(AIProvider):
         note: str = "",
         spot: str = "",
         reasoning_difficulty: str = "",
+        reasoning_effort: str = "",
     ) -> dict[str, Any]:
         """调用大模型完成对话。
 
@@ -150,6 +151,7 @@ class OpenAICompatibleProvider(AIProvider):
             spot: 这次调用的定位（「第 3 页」/「第 5 题」），紧跟标签打在日志里。
             reasoning_difficulty: 题目难度 L1–L5；按供应商实际思考档位阶梯映射后
                 写入请求体（不认识的供应商不发专属参数）。
+            reasoning_effort: 人工指定的思考档位；非空且非 auto/off 时覆盖自动映射。
 
         Returns:
             {
@@ -201,7 +203,8 @@ class OpenAICompatibleProvider(AIProvider):
             target_model, system_prompt, user_part, temperature,
             max_tokens=max_tokens, stream=stream, tools=tools,
             tool_choice=tool_choice, base_url=self._base_url,
-            reasoning_difficulty=reasoning_difficulty)
+            reasoning_difficulty=reasoning_difficulty,
+            reasoning_effort=reasoning_effort)
 
         data = wire.dumps(payload).encode("utf-8")
 
@@ -307,6 +310,7 @@ async def chat_completion(
     note: str = "",
     spot: str = "",
     reasoning_difficulty: str = "",
+    reasoning_effort: str = "",
 ) -> dict[str, Any]:
     """向后兼容的模块级函数，委托给当前活跃 Provider。"""
     return await get_client().chat_completion(
@@ -323,6 +327,7 @@ async def chat_completion(
         note=note,
         spot=spot,
         reasoning_difficulty=reasoning_difficulty,
+        reasoning_effort=reasoning_effort,
     )
 
 

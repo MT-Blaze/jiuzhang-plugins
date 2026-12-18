@@ -23,20 +23,6 @@ factory = "create"
 
 [[ui.controls]]
 type = "select"
-key = "format"
-label = "源码格式"
-default = "latex"
-
-[[ui.controls.options]]
-value = "latex"
-label = "源码 · 标准 LaTeX"
-
-[[ui.controls.options]]
-value = "boxed"
-label = "卡片 · 框框视图"
-
-[[ui.controls]]
-type = "select"
 key = "view"
 label = "画布视图"
 default = "review"

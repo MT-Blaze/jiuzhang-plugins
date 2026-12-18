@@ -6,7 +6,7 @@
  * 模块自己不认全局、也不碰别的字段。考试主体只有这一所学校（机构已下线）。
  *
  * 三条硬口径（2026-12-05 用户拍板）：全称与简称都能搜（候选一行画全「全称 · 简称 ·
- * 地区」，上下键 / 回车 / Esc 都能用）；选中后全称只读，换学校只能点「换一所学校」；
+ * 地区」，上下键 / 回车 / Esc 都能用）；选中后全称只读，改名走「修改学校」；
  * 输入时不重绘——打字只做 240ms 防抖检索，输入框的 value / 焦点 / 光标一个字节都不动
  * （从前每次 input 都触发整批 set_meta、回执又把公共元数据整段重画，就是「打一个字闪一下」）。
  */
@@ -59,7 +59,7 @@
     var regionEl = document.getElementById("epMetaBodyRegion");
     var regionTextEl = document.getElementById("epMetaBodyRegionText");
     var hintEl = document.getElementById("epMetaBodyHint");
-    var changeEl = document.getElementById("epBodySchoolChange");
+    var editEl = document.getElementById("epBodySchoolEdit");
 
     var pickers = [];
     var menuSeq = 0;
@@ -178,7 +178,7 @@
           : "字典里的简称（只读）";
       }
       if (comboShim) comboShim.current = record;
-      if (changeEl) changeEl.hidden = false;
+      if (editEl) editEl.hidden = !(record && record.id);
       if (!settings.silent) {
         var place = text(record.region) || text(record.province);
         if (place) setRegion(place);
@@ -221,7 +221,7 @@
         bodyInput.readOnly = false;
         bodyInput.placeholder = "搜「哈三中」这类简称或全称";
       }
-      if (changeEl) changeEl.hidden = true;
+      if (editEl) editEl.hidden = true;
     }
 
     function clear() {
@@ -456,7 +456,7 @@
         // 新建学校的浮动表单开着：绝不因为点了一下表单就把老师刚敲的字抹掉。
         if (window.JzoEditorMetaSchoolCreate && window.JzoEditorMetaSchoolCreate.isOpen()) return;
         var active = document.activeElement;
-        if (active === bodyInput || active === fullInput || active === changeEl) return;
+        if (active === bodyInput || active === fullInput || active === editEl) return;
         if (!editing) return;
         if (selected) applyRecord(selected);
         // 老师打了字却没从候选里选学校：这是他要的主体，一个字都不许抹。
@@ -501,23 +501,6 @@
       return comboShim;
     }
 
-    /** 换一所学校：解锁两个输入框（选中的学校先不动，重新选中才替换）。 */
-    function unlock() {
-      window.clearTimeout(settleTimer);
-      editing = true;
-      if (flow) flow.resetDirty();
-      closeAll();
-      if (fullInput) fullInput.readOnly = false;
-      if (bodyInput) {
-        bodyInput.readOnly = false;
-        bodyInput.placeholder = "搜「哈三中」这类简称或全称";
-        bodyInput.focus();
-        try { bodyInput.select(); } catch (error) { /* 老浏览器没有 select */ }
-      }
-      if (changeEl) changeEl.hidden = true;
-      setHint("输入全称或简称都能搜；选中后全称只读。", "note");
-    }
-
     function resolveParsed(name) {
       var wanted = text(name);
       if (!wanted) return Promise.resolve(null);
@@ -545,7 +528,6 @@
           window.setTimeout(function () { if (flow) flow.commitShort(); }, 0);
         });
       }
-      if (changeEl) changeEl.addEventListener("click", unlock);
       clear();
     }
 
@@ -570,8 +552,7 @@
         if (typingNow()) return;
         if (!record || !text(record.id)) { clear(); return; }
         applyRecord(normalize(record), { silent: true });
-      },
-      unlock: unlock
+      }
     };
   }
 

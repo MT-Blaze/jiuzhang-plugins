@@ -89,13 +89,10 @@
       });
     }
 
-    /** 新题建好后把光标送进题干：源码视图进整段源码，卡片视图进题干框。 */
+    /** 新题建好后把光标送进题干源码框。 */
     function focusStem(index) {
       window.requestAnimationFrame(function () {
-        var node = document.querySelector(
-          '.ed-src-area[data-index="' + index + '"]')
-          || document.querySelector(
-            '.ed-box-textarea[data-index="' + index + '"][data-field="stem"]');
+        var node = document.querySelector('.ed-src-area[data-index="' + index + '"]');
         if (!node) return;
         node.focus();
         if (node.tagName === "TEXTAREA") {

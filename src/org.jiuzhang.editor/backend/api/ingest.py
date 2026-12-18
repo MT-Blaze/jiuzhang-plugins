@@ -70,7 +70,7 @@ def _apply_globals(staged: dict[str, Any], globals_hint: Any) -> None:
 
 def _deliver_group(background: BackgroundTasks, group: dict[str, Any],
                    workers: int = parallel.DEFAULT_WORKERS,
-                   exclusive: bool = False) -> bool:
+                   exclusive: bool = False, load_guard: bool = True) -> bool:
     """把一组作业交给解析池：带着批次身份证交付，不只带一个批次号。
 
     分组里的 batch_id 与作业自己的 batch_claim.batch_id 必须是同一批；对不上说明
@@ -80,6 +80,7 @@ def _deliver_group(background: BackgroundTasks, group: dict[str, Any],
 
     ``workers`` / ``exclusive`` 来自本次请求：本地与云端都按同一档位限流；
     引擎内部的共享实例由 ``ingest.local_guard`` 串行化，不再整池独占。
+    ``load_guard`` 只对本地重算引擎开启 CPU/内存自适应降档，云端 MinerU 不降。
     """
     batch_id = str((group or {}).get("batch_id") or "")
     jobs = [job for job in ((group or {}).get("jobs") or []) if isinstance(job, dict)]
@@ -95,19 +96,19 @@ def _deliver_group(background: BackgroundTasks, group: dict[str, Any],
     background.add_task(_JOB_POOL.submit, _run_job_guarded, batch_id, jobs,
                         str((group or {}).get("layout_engine") or "auto"),
                         str((group or {}).get("recognize_engine") or "auto"),
-                        bool(exclusive))
+                        bool(exclusive), bool(load_guard))
     return True
 
 
 def _run_job_guarded(batch_id: str, jobs: list[dict[str, Any]],
                      layout_engine: str, recognize_engine: str,
-                     exclusive: bool = False) -> None:
+                     exclusive: bool = False, load_guard: bool = True) -> None:
     """闸门内跑一段后台解析：按档位限流；异常也必须放闸。"""
-    _JOB_GATE.acquire(exclusive)
+    _JOB_GATE.acquire(exclusive, guard=load_guard)
     try:
         _run_job_sync(batch_id, jobs, layout_engine, recognize_engine)
     finally:
-        _JOB_GATE.release(exclusive)
+        _JOB_GATE.release(exclusive, guard=load_guard)
 
 
 def _run_job_sync(batch_id: str, jobs: list[dict[str, Any]],
@@ -161,6 +162,7 @@ async def ingest_files(background: BackgroundTasks,
         # 档位每次请求现设，改完下一次【开始解析】立刻生效，不用重启宿主。
         # 用户偏好写进 requested；自适应只动 effective，下个请求重新按偏好起算。
         local_engine = parallel.engines_local(layout_engine, recognize_engine)
+        load_guard = parallel.needs_load_guard(layout_engine, recognize_engine)
         workers = parallel.workers_for(payload.get("parse_workers"), local=local_engine)
         _WORKERS.set_requested(workers)
         _JOB_GATE.set_limit(_WORKERS.effective)
@@ -176,7 +178,7 @@ async def ingest_files(background: BackgroundTasks,
         # 取现有最大号 + 1），作业在队列里可能排几十分钟，只认号就会把旧卷写进
         # 新批（2026-12-08 错配事故）。_deliver_group 是交付前的最后一道配对自检。
         delivered = sum(1 for group in job_groups
-                        if _deliver_group(background, group, workers, False))
+                        if _deliver_group(background, group, workers, False, load_guard))
         if delivered:
             # 有任务才起负载监控：空闲时不采样、不动作。
             _LOAD_MONITOR.ensure_running()

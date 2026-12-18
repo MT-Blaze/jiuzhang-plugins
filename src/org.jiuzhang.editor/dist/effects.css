@@ -209,9 +209,8 @@ select:focus,
 [contenteditable]:not([contenteditable="false"]):focus {
   caret-color: #000000 !important;
 }
-/* 代码栏与卡片编辑框：聚焦时给一圈轻描边，光标即使正在闪烁也能立刻看出焦点在哪。 */
+/* 代码栏编辑框：聚焦时给一圈轻描边，光标即使正在闪烁也能立刻看出焦点在哪。 */
 .ed-src-area:focus,
-.ed-box-area:focus,
 .ed-cmp-source:focus {
   outline: 2px solid rgba(47, 107, 79, 0.45);
   outline-offset: 1px;

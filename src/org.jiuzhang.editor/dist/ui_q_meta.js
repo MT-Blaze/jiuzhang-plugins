@@ -480,10 +480,12 @@
       var box = el("div", "ed-q-meta-acts");
       if (typeof deps.onAiIdentify === "function") {
         var ai = el("span", "ed-q-meta-ais");
-        [
-          ["ocr", "AI识题", "只替换题干与选项，答案与解析原样保留；完成后静默存入待审池，有人工修改时会先问"],
+        var aiSpecs = [
+          ["ocr", "AI识题", "在原卷浮窗框选整道题，AI 识别后覆盖题干与选项，答案与解析原样保留"],
+          ["solution_ocr", "截图解析", "在原卷浮窗框选解析区域，回填答案与解析并标脏"],
           ["solve", "AI解析", "只补答案与解析，题干与选项原样保留；完成后静默存入待审池"]
-        ].forEach(function (spec) {
+        ];
+        aiSpecs.forEach(function (spec) {
           var button = el("button", "ed-q-meta-ai", spec[1]);
           button.type = "button";
           button.setAttribute("data-index", String(index));

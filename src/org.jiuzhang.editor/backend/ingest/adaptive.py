@@ -313,11 +313,14 @@ class AdaptiveMonitor:
 
     def tick(self, now: float | None = None) -> bool:
         """一次采样判断；返回是否发生了降档。测试可直接驱动，不依赖线程。"""
-        if not bool(self.gate.busy()):
+        guard_busy = getattr(self.gate, "guard_busy", None)
+        active = bool(guard_busy()) if callable(guard_busy) else bool(self.gate.busy())
+        if not active:
             if self._idle_ticks < self.idle_exit_ticks:
                 self._idle_ticks += 1
                 if self._idle_ticks >= self.idle_exit_ticks:
-                    # 无任务：不采样、不降档；运行时限回用户偏好。
+                    # 没有需要本机负载保护的任务（空闲或只有云端 MinerU 任务）：
+                    # 不采样、不降档；运行时限回用户偏好。
                     self.controller.reset()
             return False
         self._idle_ticks = 0

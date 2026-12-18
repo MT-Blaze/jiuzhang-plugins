@@ -49,6 +49,9 @@
     // 换批次/载入新题时把三栏滚回顶部（renderAll 自身负责原地保位，不回顶）。
     var resetScroll = deps.resetScroll || function () {};
     var jumpTo = deps.jumpTo || function () {};
+    // 原卷浮窗生命周期：进入/离开审核屏与批次页图切换时通知（模块可整块缺席）。
+    var onModeChange = deps.onModeChange || function () {};
+    var onBatchPages = deps.onBatchPages || function () {};
     // 可选的整批删除按钮：交进来就画，没交就当这颗按钮不存在（模块可整块下架）。
     var renderDeleteBatchButton = deps.renderDeleteBatchButton || function () {};
     // 可选的失败徽标+清单（失败显性化卡）：同上，没交就当不存在。
@@ -408,6 +411,7 @@
     if (poolCanvasEl) poolCanvasEl.hidden = state.mode !== "pool";
     if (deps.dom.modelConfigModalEl) deps.dom.modelConfigModalEl.hidden = state.mode !== "model_config";
     if (deps.dom.aiConfigModalEl) deps.dom.aiConfigModalEl.hidden = state.mode !== "ai_config";
+    onModeChange(state.mode);
   }
 
   function anyAutofillDegraded(cards) {
@@ -599,6 +603,7 @@
       setMode("review");
       publishView("review");
       renderBatchBar();
+      onBatchPages(id, pages);
       return lookupBatchPosition(id).then(function (saved) {
         // 首次点进这一批 → 第一题顶部；上次审过 → 回到上次那道题（第 10 题就是第 10 题）。
         state.active = savedIndexFor(saved);
@@ -609,13 +614,11 @@
         noteActivity();
         // PDF 原卷批次：左栏整卷页图就是老师的唯一入口，必须当场指路。
         if (state.scanBatch) {
-          var autoCount = state.items.filter(function (item) {
-            return String(item.pendingId || "").indexOf("p_") === 0;
-          }).length;
-          dock("这一批按原卷大图导入：左侧已铺开 " + pages.length + " 页原卷，"
-            + (autoCount
-              ? "已自动切出 " + autoCount + " 道题排进中间；点顶部【重新切题】微调，缺题直接框选。"
-              : "直接【框选切题】——松开鼠标就生成一道新题。"));
+          var count = state.items.length;
+          dock("这一批按原卷大图导入：已铺开 " + pages.length + " 页原卷，"
+            + (count
+              ? "已按整卷识别建 " + count + " 题；可在原卷视图对照核对，缺题点【新增切题】。"
+              : "题目将在整卷识别完成后到位；补题可在原卷视图点【新增切题】。"));
         }
         // 乱码 / 纯扫描件：底座只给提示、不自动调模型，要不要 AI 由老师点按钮决定。
         if (state.route.note) {
@@ -665,7 +668,7 @@
    * silent=true 时不打扰老师（自动保存与离开前兜底走这条）。
    * skipValidation=true 只给「补配图」用：缺答案不该把刚切好的图挡在池子外面。
    */
-  function stashOne(item, meta, silent, skipValidation) {
+  function stashOne(item, meta, silent, skipValidation, pageNo) {
     var parsed = parseExamSource(item.source);
     var doc = mergeStashDoc(item.question, questionFromParsed(item, parsed, meta || {}));
     var problems = skipValidation ? [] : validateForSave(doc, parsed, meta || {});
@@ -674,7 +677,10 @@
       if (!silent) panelSay("这一题还存不进去：" + reason, "warn", "invalid");
       return Promise.resolve({ ok: false, message: reason });
     }
-    var payload = { questions: [{ pending_id: item.pendingId || "", question: doc }] };
+    var entry = { pending_id: item.pendingId || "", question: doc };
+    // 重新切题把这道题换到另一页时，连同页号一起落草稿；刷新后页框与题图才对得上。
+    if (Number(pageNo) > 0) entry.page_no = Math.floor(Number(pageNo));
+    var payload = { questions: [entry] };
     // 刚切出来的图：字节随草稿一起进池子，落 pending_assets/，主库一个字节都不碰。
     if (item.cropAsset && item.cropAsset.data_url) {
       payload.questions[0].assets = [{

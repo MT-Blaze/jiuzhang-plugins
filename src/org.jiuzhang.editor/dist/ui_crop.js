@@ -20,6 +20,8 @@
     var scheduleRender = deps.scheduleRender;
     var splitFromCrop = deps.splitFromCrop;
     var stashOne = deps.stashOne;
+    var state = deps.coreState && deps.coreState.state;
+    var refreshRow = deps.refreshRow || null;
     // 取图/解码/裁图/画布底层拆在同目录 ui_crop_io.js；本文件只管切图台状态机。
     var cropIo = global.JzoCropIo.create({ clampValue: clampValue, hostCall: hostCall });
     var cropFiles = cropIo.cropFiles;
@@ -639,6 +641,220 @@
     });
   }
 
+  /** 四舍五入到一位小数：与页框落库口径一致，避免浮点尾数。 */
+  function round1(value) {
+    return Math.round(value * 10) / 10;
+  }
+
+  /** 整题题图在 images 里的位置：优先按旧图 id/uri 认，找不到再退到第一张整题裁图。 */
+  function wholeImageIndex(images, info) {
+    var oldId = String((info && info.oldImageId) || "");
+    var oldUri = String((info && info.oldUri) || "");
+    var index;
+    for (index = 0; index < images.length; index += 1) {
+      var image = images[index];
+      if (!image || typeof image !== "object") continue;
+      if (oldId && String(image.id || "") === oldId) return index;
+      if (oldUri && (String(image.uri || "") === oldUri || String(image.path || "") === oldUri)) return index;
+    }
+    for (index = 0; index < images.length; index += 1) {
+      var candidate = images[index];
+      if (!candidate || typeof candidate !== "object") continue;
+      var role = String(candidate.role || "");
+      if (role === "option" || role === "solution") continue;
+      if (String(candidate.id || "").indexOf("img_fig_") === 0) continue;
+      return index;
+    }
+    return -1;
+  }
+
+  function clonePageForRegion() {
+    var pages = (state && Array.isArray(state.pageImages)) ? state.pageImages : [];
+    return pages.map(function (page) {
+      var copy = {};
+      Object.keys(page || {}).forEach(function (key) { copy[key] = page[key]; });
+      copy.regions = (Array.isArray(page && page.regions) ? page.regions : []).map(function (region) {
+        var row = {};
+        Object.keys(region || {}).forEach(function (key) { row[key] = region[key]; });
+        return row;
+      });
+      return copy;
+    });
+  }
+
+  /**
+   * 把同一道待审题的页框原地换到新页/新坐标：先摘掉这道题在所有页上的旧框，
+   * 再把新框按坐标排序写回目标页，最后整份 page_images 交给 pending.set_pages。
+   * 其它题（不同 pending_id）的框一格不动。
+   */
+  function saveRecropRegion(item, region, info) {
+    var pendingId = String((item && item.pendingId) || "");
+    if (!pendingId || !state || !Array.isArray(state.pageImages) || !state.pageImages.length) {
+      return Promise.resolve(null);
+    }
+    var pages = clonePageForRegion();
+    var oldNo = 0, oldLabel = "", oldText = "";
+    pages.forEach(function (page) {
+      page.regions = (page.regions || []).filter(function (entry) {
+        if (String((entry && entry.pending_id) || "") !== pendingId) return true;
+        if (!oldNo && Number(entry.no) > 0) oldNo = Number(entry.no);
+        if (!oldLabel && entry.label) oldLabel = String(entry.label);
+        if (!oldText && entry.text) oldText = String(entry.text);
+        return false;
+      });
+    });
+    var targetIndex = Number(info && info.pageIndex);
+    if (!(targetIndex >= 0 && pages[targetIndex])) {
+      targetIndex = -1;
+      for (var index = 0; index < pages.length; index += 1) {
+        var page = pages[index] || {};
+        if ((info.pageUri && String(page.uri || "") === String(info.pageUri))
+            || (Number(info.pageNo) > 0 && Number(page.page) === Number(info.pageNo))) {
+          targetIndex = index;
+          break;
+        }
+      }
+    }
+    if (targetIndex < 0) {
+      return Promise.resolve({ warning: "题图已替换，但原卷页框没找到对应页面，坐标未写回。" });
+    }
+    pages[targetIndex].regions.push({
+      no: oldNo || pages[targetIndex].regions.length + 1,
+      x: region.x, y: region.y, w: region.w, h: region.h,
+      label: oldLabel, text: oldText, pending_id: pendingId
+    });
+    pages.forEach(function (each) {
+      each.regions.sort(function (a, b) { return a.y !== b.y ? a.y - b.y : a.x - b.x; });
+      each.regions.forEach(function (entry, position) { entry.no = position + 1; });
+    });
+    state.pageImages = pages;
+    var batchId = String((state && state.batchId) || (item && item.batchId) || "");
+    if (typeof hostCall !== "function" || !batchId) {
+      return Promise.resolve({ warning: "题图已替换，但当前不在批次里，页框坐标没有写回。" });
+    }
+    return hostCall("pending.set_pages", {
+      batch_id: batchId,
+      page_images: pages
+    }).then(function (result) {
+      var saved = (result && Array.isArray(result.page_images)) ? result.page_images : [];
+      if (saved.length) state.pageImages = saved;
+      return { ok: true };
+    }, function (error) {
+      return { warning: "题图已替换，但页框坐标没写回：" + ((error && error.message) || error) };
+    });
+  }
+
+  /**
+   * 整题裁图「重新切题」：按老师新框从原卷页重切，原地替换本题已有的整题裁图，
+   * 同时更新同一道题的页框与 pending 草稿（pending.save_draft / pending.set_pages）。
+   * 不新增 pending 题，也不动 option / solution / img_fig_* 等其它图。
+   */
+  function replaceQuestionCrop(item, region, info) {
+    if (!item) return Promise.reject(new Error("题目已经不在画布上"));
+    if (!region || !(Number(region.w) > 0) || !(Number(region.h) > 0)) {
+      return Promise.reject(new Error("框选范围为空"));
+    }
+    var details = info || {};
+    var pages = (state && Array.isArray(state.pageImages)) ? state.pageImages : [];
+    var pageIndex = Number(details.pageIndex);
+    if (!(pageIndex >= 0) || !pages[pageIndex]) {
+      pageIndex = -1;
+      for (var at = 0; at < pages.length; at += 1) {
+        var candidate = pages[at] || {};
+        if ((details.pageUri && String(candidate.uri || "") === String(details.pageUri))
+            || (Number(details.pageNo) > 0 && Number(candidate.page) === Number(details.pageNo))) {
+          pageIndex = at;
+          break;
+        }
+      }
+    }
+    var page = pageIndex >= 0 ? pages[pageIndex] : null;
+    var pageUri = String((page && page.uri) || details.pageUri || "");
+    if (!pageUri) return Promise.reject(new Error("这一题没有可用于重新切题的原卷页图"));
+    var pageNo = Number((page && page.page) || details.pageNo) || 1;
+    return loadPageBitmap(pageUri).then(function (bitmap) {
+      var width = Number(bitmap && bitmap.width) || 0;
+      var height = Number(bitmap && bitmap.height) || 0;
+      if (!(width > 0 && height > 0)) throw new Error("原卷页图尺寸读不出来");
+      var x = clampValue(Math.round(Number(region.x) || 0), 0, Math.max(0, width - 1));
+      var y = clampValue(Math.round(Number(region.y) || 0), 0, Math.max(0, height - 1));
+      var w = clampValue(Math.round(Number(region.w) || 0), 1, width - x);
+      var h = clampValue(Math.round(Number(region.h) || 0), 1, height - y);
+      var normalized = { x: round1(x), y: round1(y), w: round1(w), h: round1(h) };
+      var cropped = cropRegionToDataUrl(bitmap, normalized);
+      if (!cropped) throw new Error("框选区域没有像素");
+      return commitQuestionCrop(item, cropped, normalized, {
+        pageIndex: pageIndex, pageNo: pageNo, pageUri: pageUri,
+        index: details.index, oldUri: details.oldUri, oldImageId: details.oldImageId
+      });
+    });
+  }
+
+  /** 新图写回题面 + 存 pending 草稿，再把页框写回批次；保存/刷新后仍是同一道题。 */
+  function commitQuestionCrop(item, cropped, region, info) {
+    var assetId = cropAssetId();
+    item.question = item.question || {};
+    var previousImages = Array.isArray(item.question.images) ? item.question.images : null;
+    var images = previousImages ? previousImages.slice() : [];
+    var targetAt = wholeImageIndex(images, info);
+    var previous = targetAt >= 0 ? images[targetAt] : null;
+    var role = (previous && previous.role) ? String(previous.role) : "stem";
+    if (targetAt < 0) {
+      images.unshift(null);
+      targetAt = 0;
+    }
+    images[targetAt] = { id: assetId, role: role, uri: "/static/uploads/" + assetId + ".png" };
+    item.question.images = images;
+    item.dirty = true;
+    if (!item.batchId && state && state.batchId) item.batchId = String(state.batchId);
+    var canStash = Boolean(item.pendingId && item.batchId && typeof stashOne === "function");
+    var stored;
+    if (canStash) {
+      item.cropAsset = { id: assetId, data_url: cropped.dataUrl };
+      stored = stashOne(item, metaFor ? metaFor(item, {}) : {}, true, true, info.pageNo).then(function (outcome) {
+        if (!outcome || !outcome.ok) {
+          item.cropAsset = null;
+          item.question.images = previousImages || [];
+          throw new Error((outcome && outcome.message) || "题目没能存回中转站");
+        }
+        var saved = outcome.result && outcome.result.saved_assets && outcome.result.saved_assets[0];
+        var asset = saved && saved.assets && saved.assets[0];
+        if (asset && asset.uri && item.question.images[targetAt]) {
+          item.question.images[targetAt].uri = asset.uri;
+        }
+        item.cropAsset = null;
+        return (asset && asset.uri) || "";
+      });
+    } else {
+      stored = hostCall("asset.upload", { data_url: cropped.dataUrl }).then(function (result) {
+        var uri = String((result && result.uri) || "");
+        if (!uri) throw new Error("底座没有返回题图地址");
+        item.question.images[targetAt].uri = uri;
+        if (result && result.id) item.question.images[targetAt].id = String(result.id);
+        return uri;
+      }, function (error) {
+        item.question.images = previousImages || [];
+        throw error;
+      });
+    }
+    return stored.then(function (uri) {
+      item.pageImage = { uri: info.pageUri, page: info.pageNo };
+      return saveRecropRegion(item, region, info).then(function (pageResult) {
+        var index = Number(info.index);
+        if (typeof refreshRow === "function" && isFinite(index) && index >= 0) refreshRow(index);
+        else if (scheduleRender) scheduleRender();
+        return {
+          uri: uri,
+          width: cropped.width,
+          height: cropped.height,
+          page: info.pageNo,
+          region: region,
+          pageWarning: pageResult && pageResult.warning
+        };
+      });
+    });
+  }
+
   /**
    * 老师选完动作才真正切：mode=assign 配给当前题，mode=split 另起一道待审题。
    * 截图像素按源图算，避免框选缩放后把题图裁小。
@@ -747,6 +963,7 @@
       splitSpanRegion: splitSpanRegion,
       updatePageRegion: updatePageRegion,
       updateSpanRegion: updateSpanRegion,
+      replaceQuestionCrop: replaceQuestionCrop,
       drawCropCanvas: drawCropCanvas,
       drawLens: drawLens,
       ensureLens: ensureLens,

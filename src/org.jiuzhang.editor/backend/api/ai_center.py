@@ -35,6 +35,10 @@ class AssignRequest(BaseModel):
     task: str = Field(..., min_length=1, max_length=16)
     account_id: str = Field(..., min_length=1, max_length=64)
     model: str = Field(..., min_length=1, max_length=ai_center.MODEL_MAX)
+    reasoning_effort: str = Field(
+        default="", max_length=ai_center.EFFORT_MAX,
+        description="思考档位；空串/auto 表示按难度自动",
+    )
 
 
 class ModelsRequest(BaseModel):
@@ -87,7 +91,8 @@ def delete_account(account_id: str) -> dict:
 )
 def assign_task(body: AssignRequest = Body(...)) -> dict:
     try:
-        return ai_center.assign_task(body.task, body.account_id, body.model)
+        return ai_center.assign_task(
+            body.task, body.account_id, body.model, body.reasoning_effort)
     except ai_center.AiCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -111,7 +116,7 @@ async def fetch_models(body: ModelsRequest = Body(...)) -> dict:
 
 @router.post(
     "/recognize",
-    summary="单题 AI 识别：只回结构化正文 + 底座套好的 exam-zh 源码",
+    summary="单题 AI 识别 / 截图解析：只回结构化正文（ocr/solve/solution_ocr）",
     dependencies=[Depends(require_write_token)],
 )
 async def recognize(body: RecognizeRequest = Body(...)) -> dict:

@@ -35,7 +35,7 @@ WORKER_SCRIPT = Path(__file__).with_name("pdf_worker.py")
 # 超时按「崩溃」同款口径记账，绝不无限等。
 JOB_TIMEOUTS = {"pages": 900, "text_health": 300, "page_lines": 300, "crop": 600,
                 "page_pngs": 900, "page_count": 120, "page_digest": 120,
-                "split": 1200}
+                "split": 1200, "normalize_ocr": 900}
 
 _OP_LABELS = {
     "pages": "渲染原卷页图",
@@ -46,6 +46,7 @@ _OP_LABELS = {
     "page_count": "读取原卷页数",
     "page_digest": "读取 PDF 文字层",
     "split": "拆分原卷 PDF",
+    "normalize_ocr": "规范化原卷页面",
 }
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

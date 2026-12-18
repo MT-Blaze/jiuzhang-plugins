@@ -164,7 +164,24 @@ def get_schools(school_ids: list[str], *, strict: bool = True) -> list[dict[str,
         missing = [school_id for school_id in unique if school_id not in found]
         if missing:
             raise MetaDictError(f"学校字典里没有编号：{missing[0]}")
-    return [found[school_id] for school_id in wanted if school_id in found]
+    # 展示与「修改学校」表单要按 ID 回到学校原地区：补上地区三件套与 has_short。
+    snapshot = school_catalog.snapshot()
+    engine_by_code = {row["id"]: row for row in snapshot["schools"]}
+    out: list[dict[str, Any]] = []
+    for school_id in wanted:
+        if school_id not in found:
+            continue
+        item = dict(found[school_id])
+        hit = engine_by_code.get(school_id)
+        region_id = hit.get("region_id") if hit else None
+        city, province, province_id = school_catalog.places(region_id, snapshot["regions"])
+        item["region_id"] = region_id
+        item["region"] = city
+        item["province"] = province
+        item["province_id"] = province_id
+        item["has_short"] = school_catalog.has_short(item)
+        out.append(item)
+    return out
 
 
 def _insert_school(con: Any, full_name: str, short_name: str,
@@ -288,6 +305,94 @@ def create_school(full_name: Any, short_name: Any = "", region: Any = "") -> dic
     return outcome
 
 
+def update_school(school_id: Any, full_name: Any, short_name: Any = "",
+                  region: Any = "") -> dict[str, Any]:
+    """按学校编号修改全称 / 简称 / 地区：ID 不变，题库按 school_id 的关联全部有效。
+
+    与 ``create_school`` 同一套校验口径，但认的是「这一所学校」：同全称 / 同简称
+    只拦别的学校，自己改自己不冲突；简称写进工作区 ``schools`` 表并同步
+    ``dim_schools``（拼音由引擎重算）。``region`` 为空表示地区不动（老地区原样保留）。
+    """
+    ident = _clean(school_id, 40)
+    if not ident or not SCHOOL_ID_RE.match(ident):
+        raise MetaDictError(f"学校编号不合法：{ident[:40]}")
+    full = _clean(full_name, 120)
+    short = _clean(short_name, 60)
+    if not full:
+        raise MetaDictError("学校全称不能为空")
+    if not short:
+        short = full[:60]
+    if len(full) < 2 or len(short) < 1:
+        raise MetaDictError("学校名称太短，请写全")
+    area = _clean(region, 60)
+    con = db.connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT id, full_name, short_name FROM schools WHERE id = ?", (ident,)
+        ).fetchone()
+        engine_row = (school_catalog.by_codes([ident]) or [None])[0]
+        if row is None and engine_row is None:
+            raise MetaDictError("学校字典里没有这所学校：" + ident)
+        old_full = str(row["full_name"] if row is not None else engine_row["full_name"])
+        old_short = str(row["short_name"] if row is not None else engine_row["short_name"])
+        # 同全称视为同一所：不许把 A 改成 B 已经占着的全称，避免库里两所学校重名。
+        other_full = con.execute(
+            "SELECT full_name FROM schools WHERE full_name = ? AND id <> ?", (full, ident)
+        ).fetchone()
+        same_engine = school_catalog.find_by_name(full)
+        if other_full is not None:
+            raise MetaDictError(
+                "字典里已有同全称的学校「" + str(other_full["full_name"])
+                + "」，不要重复建档。")
+        if same_engine is not None and str(same_engine.get("id") or "") != ident:
+            raise MetaDictError(
+                "字典里已有同全称的学校「" + str(same_engine.get("full_name") or "")
+                + "」，不要重复建档。")
+        occupant = con.execute(
+            "SELECT full_name FROM schools WHERE short_name = ? AND id <> ?", (short, ident)
+        ).fetchone()
+        if occupant is not None:
+            raise SchoolShortNameConflict(short, str(occupant["full_name"]))
+        region_id = engine_row.get("region_id") if engine_row else None
+        if area:
+            _area_name, matched = school_catalog.derive_region(area)
+            if matched is not None:
+                region_id = matched
+        clash = school_catalog.conflict(region_id, short, ident)
+        if clash is not None:
+            raise SchoolShortNameConflict(short, str(clash["full_name"]))
+        if row is not None:
+            con.execute(
+                "UPDATE schools SET full_name = ?, short_name = ?, updated_at = ? WHERE id = ?",
+                (full, short, questions.now_iso(), ident),
+            )
+        else:
+            _insert_school(con, full, short, school_id=ident)
+        con.commit()
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    school = {"id": ident, "full_name": full, "short_name": short}
+    school_catalog.upsert(school, area)
+    changes: list[str] = []
+    if full != old_full:
+        changes.append("全称「" + old_full + "」→「" + full + "」")
+    if short != old_short:
+        changes.append("简称「" + old_short + "」→「" + short + "」")
+    if area:
+        changes.append("地区设为「" + area + "」")
+    note = "；".join(changes) or "信息未变"
+    audit = [_audit("学校修改", full, note)]
+    # 预填快照里还留着旧名 / 旧简称：不清掉，下一批卷子会按旧名认错学校。
+    from . import autofill_store
+
+    autofill_store.invalidate_dict_snapshot()
+    return {"school": school, "updated": bool(changes), "audit": audit}
+
+
 def record_pick(code: Any) -> dict[str, Any]:
     """记一次「老师选中了这所学校」：只累加频次与时间，建档与学校行一个字节都不动。
 
@@ -398,6 +503,7 @@ async def suggest_school_full_name(short_name: Any, region: Any = "") -> dict[st
             result = await client.chat_completion(
                 system_prompt=system_prompt, user_message=user_message,
                 temperature=0.2, max_tokens=200, task="meta",
+                reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""),
             )
         else:
             result = await ai_client.chat_completion(

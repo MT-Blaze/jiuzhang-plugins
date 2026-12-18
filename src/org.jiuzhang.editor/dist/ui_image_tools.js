@@ -4,7 +4,7 @@
  * 单击题干/选项/解析里的行内配图，在题块内浮出四颗按钮：上排「放大」「缩小」，
  * 下排「加入黑名单」「删除」。删除只把这张图从**当前位置**摘掉，加入黑名单先把
  * 图交给底座按 sha256 记账，成功后再删。顶部的整题裁图（figure.ed-q-image）不是
- * 正文配图：它不挂这条工具条，改由 ui_crop_trim.js 原地裁边重切。
+ * 正文配图：它不挂这条工具条，改由原卷浮窗框选重切。
  *
  * 约束：
  * - 缩放只改显示上限（行内图 150px），不动源文件；
@@ -384,7 +384,7 @@
       }
       var node = img.parentNode;
       while (node && node.nodeType === 1) {
-        // 整题裁图（figure.ed-q-image）不是正文配图：不挂配图工具条，走原地裁边。
+        // 旧整题裁图（figure.ed-q-image）不是正文配图：不挂配图工具条。
         if (node.tagName === "FIGURE" && hasClass(node, "ed-q-image")) {
           return { field: "" };
         }

@@ -1,0 +1,440 @@
+/* 原卷浮窗：旧切题画板形态的顶层悬浮 board（透明 mask 不吃指针，底层可见）。
+   宿主 portal 把 iframe 透明铺满视口、根节点按舞台矩形钉回；板子可跨出舞台
+   盖到辅助栏/标签栏/插件栏上方。无原生滚动条，手形平移 + 滚轮翻页 + Ctrl+滚轮缩放。 */
+
+html.ed-sb-portal-wait,
+html.ed-sb-portal-wait body,
+html.ed-sb-portal,
+html.ed-sb-portal body {
+  background: transparent !important;
+  overflow: hidden !important;
+}
+
+html.ed-sb-portal .ed-root {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+  overflow: hidden;
+}
+
+
+/* 全屏透明无边画布：铺满整个界面（盖在标签栏/侧栏/辅助栏之上），无边框无底色；
+   整张原卷图在这块画布上自由拖动、任意位置缩放，不受任何外框约束。
+   打开时整屏都是画布（吃指针以便任意位置手形拖动），最小化/Esc 即收摊回到下层界面。 */
+.ed-origin-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+  color: var(--ink, #1d1c19);
+  font-size: 12px;
+}
+
+.ed-origin-viewer[hidden] {
+  display: none;
+}
+
+/* 原卷蒙版（上下有边界的可视窗口）四外周的青黛呼吸灯：
+   只画在窗口大小的框上，动画面积小不拖卡；不吃指针、不影响拖动/框选。 */
+.ed-origin-viewport::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 2px var(--lamp, #6b8ca6),
+    inset 0 0 26px rgba(107, 140, 166, 0.5),
+    0 0 0 6px rgba(107, 140, 166, 0.12);
+  animation: ed-origin-breath 2s ease-in-out infinite;
+}
+
+@keyframes ed-origin-breath {
+  0%, 100% { opacity: 0.3; }
+  50% { opacity: 1; }
+}
+
+/* 遮罩别名：透明不吃指针，各层可读地表明「外层只是遮罩、真正浮层是 board」。 */
+.ed-origin-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  background: transparent;
+  pointer-events: none;
+}
+
+/* 全屏透明画布容器：没有矩形浮板、没有描边/圆角/阴影/白底，整个界面都是原卷画布。 */
+.ed-origin-viewer .ed-origin-board {
+  position: absolute;
+  inset: 0;
+  z-index: 9501;
+  display: block;
+  box-sizing: border-box;
+  overflow: visible;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  pointer-events: none;
+  color: var(--ink);
+}
+
+/* 工具条浮在整卷纸带外接框顶部（在 pagesEl 内随纸带平移/缩放）：
+   三颗入口贴左上角、最小化贴右上角；没有黑色整条底栏，按钮各自半透明背景。 */
+.ed-origin-head {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  z-index: 6;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  background: transparent;
+  color: var(--ink, #1d1c19);
+  user-select: none;
+  pointer-events: none;
+}
+
+.ed-origin-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.ed-origin-tool {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 26px;
+  white-space: nowrap;
+  color: #1d1c19;
+  background: rgba(250, 248, 244, 0.72);
+  border: 1px solid rgba(29, 28, 25, 0.2);
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ed-origin-tool:hover,
+.ed-origin-tool:focus-visible {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(29, 28, 25, 0.4);
+  outline: none;
+}
+
+.ed-origin-tool.is-on,
+.ed-origin-tool[aria-pressed="true"] {
+  color: #fff;
+  background: rgba(47, 107, 79, 0.8);
+  border-color: rgba(47, 107, 79, 0.9);
+}
+
+.ed-origin-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 28px;
+  color: #1d1c19;
+  font-size: 12px;
+  font-weight: 500;
+  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.92), 0 0 6px rgba(255, 255, 255, 0.75);
+  pointer-events: none;
+}
+
+.ed-origin-min {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 16px;
+  line-height: 28px;
+  color: #1d1c19;
+  background: rgba(250, 248, 244, 0.72);
+  border: 1px solid rgba(29, 28, 25, 0.2);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.ed-origin-min:hover,
+.ed-origin-min:focus-visible {
+  color: #fff;
+  background: rgba(155, 59, 45, 0.8);
+  border-color: rgba(155, 59, 45, 0.9);
+  outline: none;
+}
+
+/* 板内正文区：透明背景；页图自己铺白。 */
+.ed-origin-body {
+  position: absolute;
+  inset: 0;
+  display: block;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+}
+
+/* 无任何浏览器原生滚动条：内容靠 transform 平移，滚轮由脚本驱动。 */
+.ed-origin-viewport {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  touch-action: none;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  background: transparent;
+}
+
+.ed-origin-viewport::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.ed-origin-viewer.is-panning .ed-origin-page {
+  cursor: grabbing;
+}
+
+.ed-origin-viewer[data-box-mode="true"] .ed-origin-page {
+  cursor: default;
+}
+
+.ed-origin-pages {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: max-content;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  will-change: transform;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* 原卷页连续纵向纸带：只看纸张内容，无四周边框/圆角/阴影；页缝画虚线不占高度。 */
+.ed-origin-page {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  background: #fff;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  box-sizing: border-box;
+  /* 只有鼠标真正落在原卷（蒙版）上才是小手、才能拖动/滚动/框选；其余区域透传给底下两栏。 */
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.ed-origin-page + .ed-origin-page::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 0;
+  border-top: 1px dashed rgba(0, 0, 0, 0.3);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.ed-origin-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  user-select: none;
+  pointer-events: none;
+  border: 0;
+}
+
+.ed-origin-page.is-error::after {
+  content: "原卷图读取失败";
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--danger, #b5453a);
+  background: #fff;
+  font-size: 12px;
+}
+
+.ed-origin-box-layer {
+  position: absolute;
+  inset: 0;
+  display: none;
+  cursor: crosshair;
+  touch-action: none;
+  pointer-events: auto;
+}
+
+.ed-origin-viewer[data-box-mode="true"] .ed-origin-box-layer {
+  display: block;
+}
+
+.ed-origin-selection {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  background: rgba(47, 158, 90, 0.12);
+  outline: 2px solid #2f9e5a;
+  outline-offset: -1px;
+  box-shadow: 0 0 0 9999px rgba(6, 8, 12, 0.38);
+}
+
+.ed-origin-selection[hidden] {
+  display: none;
+}
+
+.ed-origin-boxbar {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 25;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  box-sizing: border-box;
+  color: #f2efe7;
+  background: rgba(24, 28, 34, 0.86);
+  border: 0;
+  border-radius: 8px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
+  pointer-events: auto;
+}
+
+.ed-origin-boxbar[hidden] {
+  display: none;
+}
+
+.ed-origin-boxhint {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #f2efe7;
+  font-size: 11.5px;
+}
+
+.ed-origin-box-ok,
+.ed-origin-box-cancel {
+  flex: none;
+  height: 28px;
+  padding: 0 12px;
+  font: inherit;
+  font-size: 12px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.ed-origin-box-ok {
+  color: #fff;
+  background: var(--accent, #2f6b4f);
+  border: 1px solid #24543e;
+}
+
+.ed-origin-box-cancel {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.32);
+}
+
+.ed-origin-empty {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  margin: 0;
+  text-align: center;
+  color: var(--ink, #1d1c19);
+  font-size: 13px;
+}
+
+.ed-origin-empty[hidden] {
+  display: none;
+}
+
+/* 原卷弹窗蒙版上/下边界拖动条：命中热区 10px，中间一条短握条提示可调高度。 */
+.ed-origin-resize {
+  position: absolute;
+  height: 10px;
+  z-index: 8;
+  cursor: ns-resize;
+  touch-action: none;
+  pointer-events: auto;
+  user-select: none;
+}
+
+.ed-origin-resize::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  width: 46px;
+  height: 3px;
+  transform: translateX(-50%);
+  background: rgba(107, 140, 166, 0.55);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.ed-origin-resize-top::after { top: 2px; }
+.ed-origin-resize-bottom::after { bottom: 2px; }
+
+.ed-origin-resize:hover::after,
+.ed-origin-viewer.is-resizing-height .ed-origin-resize::after {
+  background: var(--lamp, #6b8ca6);
+}
+
+/* 辅助栏同一排的【原卷】显隐开关激活态。 */
+#epOrigin[aria-pressed="true"] {
+  color: #fff;
+  background: var(--accent, #2f6b4f);
+  border-color: var(--accent, #2f6b4f);
+}
+
+/* 渲染栏连续序号：只在渲染视图用伪元素画在题干第一个字之前，不写进源码/复制文本。 */
+.ed-q-stem > [data-seq]::before {
+  content: attr(data-seq);
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+
+.ed-q-stem[data-seq]:empty::before {
+  content: attr(data-seq);
+  white-space: pre;
+}

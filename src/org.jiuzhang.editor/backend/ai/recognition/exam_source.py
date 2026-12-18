@@ -69,6 +69,16 @@ def solution_block(question: dict[str, Any]) -> str:
     return head + ("\n" + body if body else "")
 
 
+
+
+def normalize_env_spacing(text: Any) -> str:
+    """环境之间不留空行；同一环境没有内容时 begin/end 之间留一个空行。"""
+    out = str(text or "")
+    out = re.sub(r"(\\end\{[A-Za-z]+\})[ \t\r\n]*(?=\\begin\{)", r"\1\n", out)
+    out = re.sub(r"(\\begin\{([A-Za-z]+)\})[ \t\r\n]*(?=\\end\{\2\})", r"\1\n\n", out)
+    return out
+
+
 def build_exam_source(question: dict[str, Any]) -> str:
     item = question or {}
     kind = str(item.get("type") or "solution")
@@ -81,10 +91,11 @@ def build_exam_source(question: dict[str, Any]) -> str:
         lines = ["  \\item " + _normal(option.get("content")) for option in options]
         out += ("\\begin{question}\n" + ensure_choice_bracket(stem, kind == "multiple_choice")
                 + "\n\\begin{choices}\n" + "\n".join(lines) + "\n\\end{choices}\n"
-                + "\\end{question}\n\n")
+                + "\\end{question}\n")
     elif kind == "fill_blank":
-        out += "\\begin{question}\n" + stem + "\n\\end{question}\n\n"
+        out += "\\begin{question}\n" + stem + "\n\\end{question}\n"
     else:
-        out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n\n"
-    return (out + "\\begin{answer}\n" + answer_block(item) + "\n\\end{answer}\n\n"
-            + "\\begin{analysis}\n" + analysis_block(item) + "\n\\end{analysis}\n")
+        out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n"
+    return normalize_env_spacing(
+        out + "\\begin{answer}\n" + answer_block(item) + "\n\\end{answer}\n"
+        + "\\begin{analysis}\n" + analysis_block(item) + "\n\\end{analysis}\n")

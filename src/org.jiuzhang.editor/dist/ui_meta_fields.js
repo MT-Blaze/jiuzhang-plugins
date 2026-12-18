@@ -321,7 +321,12 @@
       bodySchool = {
         id: text(row.id),
         full_name: text(row.full_name || row.short_name),
-        short_name: text(row.short_name || row.full_name)
+        short_name: text(row.short_name || row.full_name),
+        region: text(row.region),
+        province: text(row.province),
+        region_id: row.region_id != null ? row.region_id : null,
+        has_short: row.has_short !== undefined && row.has_short !== null
+          ? Boolean(row.has_short) : undefined
       };
       if (school) school.setFromMeta(bodySchool);
       if (school) school.renderRegion();

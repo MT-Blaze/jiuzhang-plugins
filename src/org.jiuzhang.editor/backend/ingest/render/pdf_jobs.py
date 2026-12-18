@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import furniture as page_furniture
+from . import page_normalize
 from .common import PDF_CROP_DPI, PDF_RENDER_DPI
 from .pdf import _pdfium, _pdftotext_words, _png_from_bitmap
 from .regions import _ink_rows, _pdf_text_lines, _question_regions
@@ -54,6 +55,7 @@ def render_pages_raw(data: bytes, out_dir: Path,
         return {"entries": [], "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"]}
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
+    output_page = 0
     try:
         total_pages = len(document)
         words_by_page: dict[int, list[dict[str, Any]]] | None = None
@@ -114,9 +116,25 @@ def render_pages_raw(data: bytes, out_dir: Path,
                             words=lambda page_no=index + 1: page_words(page_no))
                 finally:
                     page.close()
-                name = _save_png(out_dir, "page_%04d.png" % (index + 1), png)
-                entries.append({"page": index + 1, "width": width, "height": height,
-                                "png": name, "regions": regions})
+                try:
+                    normalized = page_normalize.normalize_png(png)
+                except Exception:  # noqa: BLE001 - 规范化失败保留原页图
+                    normalized = None
+                pieces = normalized or [{"png": png, "width": width, "height": height,
+                                         "changed": False}]
+                for piece in pieces:
+                    output_page += 1
+                    piece_png = piece.get("png") or png
+                    piece_width = int(piece.get("width") or width)
+                    piece_height = int(piece.get("height") or height)
+                    # 旋转/拆页/裁边后旧题块坐标不再对应；一旦拆出多页，后续页号
+                    # 也与原 PDF 页码错位（自动裁图按 page 回查 PDF），一并丢掉。
+                    aligned = output_page == index + 1 and len(pieces) == 1
+                    piece_regions = regions if (not piece.get("changed") and aligned) else []
+                    name = _save_png(out_dir, "page_%04d.png" % output_page, piece_png)
+                    entries.append({"page": output_page, "width": piece_width,
+                                    "height": piece_height, "png": name,
+                                    "regions": piece_regions})
             except Exception:  # noqa: BLE001 - 单页失败事小，不拖垮整份卷子
                 warnings.append(f"第 {index + 1} 页渲染失败，已跳过")
     finally:
@@ -447,6 +465,90 @@ def page_pngs_raw(data: bytes, page_numbers: list[Any], out_dir: Path,
     return {"total_pages": total, "entries": entries, "warnings": warnings}
 
 
+def normalize_for_ocr_raw(data: bytes, out_dir: Path, dpi: int = PDF_RENDER_DPI,
+                          progress: Progress = None) -> dict[str, Any]:
+    """原卷 PDF → 整卷 OCR 用 PDF：2-up/躺倒扫描页先转正拆页再拼回 PDF。
+
+    第 8 条铁律的口径：整卷 MinerU 只吃 PDF 字节，本地页图规范化管不到它。
+    这里按与页图相同的 ``page_normalize.normalize_png`` 规则处理每一页，只要
+    有任何一页被旋转/拆页/裁边，就用规范化后的页面重建一份 PDF 送回云端；
+    普通单页（全部 ``changed=False``）原样不动，交 ``changed=False``。
+    任一步失败也交 ``changed=False``，调用方继续送原始 PDF，绝不丢页。
+    """
+    if _pdfium is None:
+        return {"changed": False, "pages": 0, "pdf": "", "warnings": [_MISSING_RENDER]}
+    try:
+        document = _pdfium.PdfDocument(data)
+    except Exception as error:  # noqa: BLE001 - 打不开按未改动处理
+        return {"changed": False, "pages": 0, "pdf": "",
+                "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"]}
+    pieces: list[bytes] = []
+    changed = False
+    try:
+        total = len(document)
+        if total <= 0:
+            return {"changed": False, "pages": 0, "pdf": "", "warnings": ["原卷没有可用页面"]}
+        for index in range(total):
+            _mark(progress, index + 1, "render")
+            page = document[index]
+            try:
+                bitmap = page.render(scale=dpi / 72.0)
+                try:
+                    png = _png_from_bitmap(bitmap)
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
+            try:
+                normalized = page_normalize.normalize_png(png)
+            except Exception:  # noqa: BLE001 - 规范化失败退回原页
+                normalized = None
+            page_pieces = normalized or [{"png": png, "changed": False}]
+            if len(page_pieces) != 1 or page_pieces[0].get("changed"):
+                changed = True
+            pieces.extend(bytes(piece.get("png") or png) for piece in page_pieces)
+    except Exception as error:  # noqa: BLE001 - 单页渲染失败整份退回原始 PDF
+        return {"changed": False, "pages": 0, "pdf": "",
+                "warnings": [f"渲染用于规范化的页面失败（{error}）"]}
+    finally:
+        document.close()
+    if not changed:
+        return {"changed": False, "pages": len(pieces), "pdf": "", "warnings": []}
+    try:
+        from PIL import Image
+        import io
+
+        rebuilt = _pdfium.PdfDocument.new()
+        try:
+            for png in pieces:
+                image = Image.open(io.BytesIO(png))
+                image.load()
+                image = image.convert("RGB")
+                width, height = image.size
+                page_w = width * 72.0 / float(dpi)
+                page_h = height * 72.0 / float(dpi)
+                page = rebuilt.new_page(page_w, page_h)
+                bitmap = _pdfium.PdfBitmap.from_pil(image)
+                try:
+                    obj = _pdfium.PdfImage.new(rebuilt)
+                    obj.set_bitmap(bitmap)
+                    obj.set_matrix(_pdfium.PdfMatrix().scale(page_w, page_h))
+                    page.insert_obj(obj)
+                    page.gen_content()
+                finally:
+                    bitmap.close()
+                    page.close()
+            target = out_dir / "normalized_ocr.pdf"
+            rebuilt.save(str(target))
+        finally:
+            rebuilt.close()
+    except Exception as error:  # noqa: BLE001 - 重建失败按未改动处理
+        return {"changed": False, "pages": 0, "pdf": "",
+                "warnings": [f"规范化页面重建 PDF 失败（{error}）"]}
+    return {"changed": True, "pages": len(pieces), "pdf": target.name,
+            "warnings": []}
+
+
 def page_count_raw(data: bytes) -> dict[str, Any]:
     """整份 PDF 的页数；打不开交 0 与原文原因，不冒充崩溃。"""
     if _pdfium is None:
@@ -557,6 +659,6 @@ def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
         document.close()
 
 
-__all__ = ["crop_regions_raw", "page_count_raw", "page_digest_raw",
-           "page_lines_raw", "page_pngs_raw", "page_snapshot",
+__all__ = ["crop_regions_raw", "normalize_for_ocr_raw", "page_count_raw",
+           "page_digest_raw", "page_lines_raw", "page_pngs_raw", "page_snapshot",
            "render_pages_raw", "split_pdf_raw", "text_health_raw"]

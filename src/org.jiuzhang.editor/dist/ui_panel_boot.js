@@ -20,7 +20,6 @@
     var backToListFromPanel = deps.backToListFromPanel;
     var bindFormChanges = deps.bindFormChanges;
     var cancelSchoolConfirm = deps.cancelSchoolConfirm;
-    var chooseFormatFromPanel = deps.chooseFormatFromPanel;
     var cleanViaHost = deps.cleanViaHost;
     var clearSchoolConflict = deps.clearSchoolConflict;
     var closeModal = deps.closeModal;
@@ -53,9 +52,10 @@
     var scheduleSchoolConflict = deps.scheduleSchoolConflict;
     var searchSchools = deps.searchSchools;
     var setAiFold = deps.setAiFold;
-    var setFormatButtons = deps.setFormatButtons;
+    var setOriginButton = deps.setOriginButton;
     var setSchoolError = deps.setSchoolError;
     var setSwapButton = deps.setSwapButton;
+    var toggleOriginFromPanel = deps.toggleOriginFromPanel;
     var toggleSwapFromPanel = deps.toggleSwapFromPanel;
     var wireGhost = deps.wireGhost;
     var wireGhostCell = deps.wireGhostCell;
@@ -89,8 +89,6 @@
     var panelBackListEl = deps.dom.panelBackListEl;
     var panelDeleteEl = deps.dom.panelDeleteEl;
     var panelDifficultyEl = deps.dom.panelDifficultyEl;
-    var panelFmtBoxedEl = deps.dom.panelFmtBoxedEl;
-    var panelFmtLatexEl = deps.dom.panelFmtLatexEl;
     var panelMetaConfirmEl = deps.dom.panelMetaConfirmEl;
     var panelMetaFoldEl = deps.dom.panelMetaFoldEl;
     var panelMetaSecEl = deps.dom.panelMetaSecEl;
@@ -100,6 +98,7 @@
     var panelSchoolInputEl = deps.dom.panelSchoolInputEl;
     var panelScrollEl = deps.dom.panelScrollEl;
     var panelStashEl = deps.dom.panelStashEl;
+    var panelOriginEl = deps.dom.panelOriginEl;
     var panelSwapEl = deps.dom.panelSwapEl;
     var panelTypeEl = deps.dom.panelTypeEl;
 
@@ -121,12 +120,7 @@
     if (panelMetaConfirmEl) {
       panelMetaConfirmEl.addEventListener("click", confirmMetaSection);
     }
-    [panelFmtLatexEl, panelFmtBoxedEl].forEach(function (node) {
-      if (!node) return;
-      node.addEventListener("click", function () {
-        chooseFormatFromPanel(node.getAttribute("data-format"));
-      });
-    });
+    if (panelOriginEl) panelOriginEl.addEventListener("click", toggleOriginFromPanel);
     if (panelSwapEl) panelSwapEl.addEventListener("click", toggleSwapFromPanel);
     if (panelBackListEl) panelBackListEl.addEventListener("click", backToListFromPanel);
     if (panelApproveEl) panelApproveEl.addEventListener("click", function () { onApprove(false); });
@@ -204,7 +198,7 @@
     loadMetaHistory().then(refreshDicts);
     renderBatchMeta();
     renderAi();
-    setFormatButtons("latex");
+    if (setOriginButton) setOriginButton(Boolean(panel.originOpen));
     setSwapButton(false);
     wireGhost(panelScrollEl || panelRoot);
     wireGhost(document.getElementById("epTree"));

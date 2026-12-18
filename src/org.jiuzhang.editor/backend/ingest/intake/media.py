@@ -110,10 +110,10 @@ async def _items_from_file(name: str, data: bytes,
                 editor["formula_pending"] = True
         return documents, warnings + split_notes, kind, text, False
     if kind == "pdf":
-        # 这里只负责分拣：页图、题块坐标与自动切图都在后台解析完成后做。
+        # 这里只负责分拣：页图在后台解析完成后渲染；自动切题已关闭，交给左栏手动框选。
         warnings.append(
-            f"{name}：已按原卷大图导入。页面图渲染完成后，识别出的每道题会自动裁好"
-            "并排进待审池，左侧绿框可拖拽微调。"
+            f"{name}：已按原卷大图导入。页面图渲染完成后，"
+            "可在左栏手动框选切题；自动切题已关闭，不再自动裁图。"
         )
         return [], warnings, kind, "", True
     if kind == "image":

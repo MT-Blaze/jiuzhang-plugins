@@ -1,4 +1,4 @@
-/* 源码卡片首行右端的【添加配图】【重新切题】小按钮（可整块下架：
+/* 源码卡片首行右端的【添加配图】【新增切题】小按钮（可整块下架：
    删本文件、src_card_tools.js、index.html 两行引用与 ui_columns.js 的 cardTools 调用）。
    按钮走正常文档流排在卡片顶部，不压代码、不抢卡片点击。 */
 
@@ -47,28 +47,6 @@
 .ed-src-card-btn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
-}
-
-/* 卡片视图：题号标签与按钮同一行，标签不再额外吃一行高度。 */
-.ed-boxed-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ed-boxed-head .ed-src-tag {
-  margin-bottom: 0;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ed-boxed-head .ed-src-card-tools {
-  flex: none;
-  margin: 0;
 }
 
 @media (max-width: 560px) {

@@ -89,6 +89,44 @@ class ReasoningLadderTest(unittest.TestCase):
             "DeepSeek-V4.1-Flash", "sys", {"role": "user", "content": "u"}, 0.1,
             base_url="https://ygxnhzy.cn/v1"))
 
+    def test_option_table_and_explicit_effort_override(self) -> None:
+        self.assertEqual(
+            reasoning.options_for("https://ygxnhzy.cn/v1", "DeepSeek-V4.1-Flash"),
+            ["low", "high", "max"])
+        self.assertEqual(
+            reasoning.options_for("https://api.deepseek.com/v1", "deepseek-flash"),
+            ["low", "high", "max"])
+        self.assertEqual(
+            reasoning.options_for("https://api.deepseek.com/v1", "deepseek-reasoner"),
+            ["low", "high", "max"])
+        for model in ("gpt-5", "o3", "o4-mini"):
+            self.assertEqual(reasoning.options_for("https://api.openai.com/v1", model),
+                             ["minimal", "low", "medium", "high"])
+        self.assertEqual(reasoning.options_for("https://example.com/v1", "other-model"), [])
+        # 官方 deepseek 只给人工选项，不自动开启按难度映射。
+        self.assertEqual(
+            reasoning.ladder_for("https://api.deepseek.com/v1", "deepseek-flash"), ())
+        self.assertNotIn("reasoning_effort", build_chat_payload(
+            "deepseek-flash", "sys", {"role": "user", "content": "u"}, 0.1,
+            base_url="https://api.deepseek.com/v1", reasoning_difficulty="L5"))
+        explicit = build_chat_payload(
+            "DeepSeek-V4.1-Flash", "sys", {"role": "user", "content": "u"}, 0.1,
+            base_url="https://ygxnhzy.cn/v1", reasoning_difficulty="L1",
+            reasoning_effort="max")
+        self.assertEqual(explicit["reasoning_effort"], "max")
+        auto = build_chat_payload(
+            "DeepSeek-V4.1-Flash", "sys", {"role": "user", "content": "u"}, 0.1,
+            base_url="https://ygxnhzy.cn/v1", reasoning_difficulty="L1",
+            reasoning_effort="auto")
+        self.assertEqual(auto["reasoning_effort"], "low")
+        custom = build_chat_payload(
+            "other-model", "sys", {"role": "user", "content": "u"}, 0.1,
+            base_url="https://example.com/v1", reasoning_effort="high")
+        self.assertEqual(custom["reasoning_effort"], "high")
+        self.assertEqual(reasoning.merge_options(
+            "https://gateway.test/v1", "gpt-5", ["high", "xhigh"]),
+            ["minimal", "low", "medium", "high", "xhigh"])
+
 
 class FieldsNormalizeTest(unittest.TestCase):
     def test_difficulty_levels_and_neutral_fallback(self) -> None:
@@ -295,6 +333,7 @@ class SolveAndRecognizeFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(question["knowledge_names"], {"kp_1": "函数单调性"})
         self.assertTrue(result["type_conflict"])
         first = FakeProvider.calls[0]
+        self.assertNotIn("max_tokens", first, "单题解析不再硬编码 max_tokens")
         self.assertEqual(first["reasoning_difficulty"], "L1")
         user_message = first["user_message"]
         self.assertNotIn("OLD_ANSWER_XYZ", user_message)
@@ -358,6 +397,38 @@ class SolveAndRecognizeFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(result["question"]["difficulty"], "L3")
         self.assertEqual(FakeProvider.calls[0]["reasoning_difficulty"], "L1")
+
+    async def test_explicit_reasoning_effort_and_no_max_tokens_for_solve_and_ocr(self) -> None:
+        binding = TaskBinding("solve", "acc_test", "fake", "https://ygxnhzy.cn/v1",
+                              "sk-fake", "DeepSeek-V4.1-Flash", "max")
+        good = _json_response({
+            "type": "multiple_choice", "difficulty": "L1", "option_checks": GOOD_CHECKS,
+            "answer": "BC", "solution": "逐项验证后得 B、C。\n答案：BC", "figures": [],
+        })
+        FakeProvider.responses = [good]
+        with mock.patch.object(recognize.ai_center, "resolve_task", return_value=binding), \
+             mock.patch.object(recognize, "OpenAICompatibleProvider", FakeProvider):
+            result = await recognize.solve(self._solve_context())
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(FakeProvider.calls[0]["reasoning_effort"], "max")
+        self.assertNotIn("max_tokens", FakeProvider.calls[0])
+
+        FakeProvider.calls = []
+        FakeProvider.responses = [_json_response({
+            "type": "single_choice", "stem": "下列结论正确的是", "options": CHOICE_OPTIONS,
+            "answer": "A", "solution": "解析。", "difficulty": "L1",
+            "module_code": "function_derivative", "knowledge_points": ["kp_1"],
+            "figures": [],
+        })]
+        ocr_binding = TaskBinding("ocr", "acc_test", "fake", "https://ygxnhzy.cn/v1",
+                                  "sk-fake", "DeepSeek-V4.1-Flash", "high")
+        with mock.patch.object(recognize.ai_center, "resolve_task", return_value=ocr_binding), \
+             mock.patch.object(recognize, "OpenAICompatibleProvider", FakeProvider):
+            result = await recognize.recognize(
+                ["data:image/png;base64,AAAA"], context={"stem": "题"}, task="ocr")
+        self.assertTrue(result.get("ok"), result)
+        self.assertEqual(FakeProvider.calls[0]["reasoning_effort"], "high")
+        self.assertNotIn("max_tokens", FakeProvider.calls[0])
 
     async def test_ocr_recognize_payload_and_metadata(self) -> None:
         FakeProvider.responses = [_json_response({

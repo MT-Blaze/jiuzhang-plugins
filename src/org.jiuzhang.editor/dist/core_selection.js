@@ -74,8 +74,7 @@
 
   /**
    * 老师当前题里的光标位置 → AI 能改哪个字段。
-   * 源码按源码偏移判定（choices 与「答案：」行都判不出字段，档 1 只吃题干/解析）；
-   * 卡片直接看框的语义字段，框头环境名本来就锁死，不必再算偏移。
+   * 源码按源码偏移判定（choices 与「答案：」行都判不出字段，档 1 只吃题干/解析）。
    */
   function caretOfActive() {
     var item = state.items[state.active];
@@ -83,13 +82,13 @@
     var node = document.activeElement;
     if (!node || !node.getAttribute || !("selectionStart" in node)) return null;
     if (node.getAttribute("data-index") !== String(state.active)) return null;
-    var boxField = node.getAttribute("data-field");
+    var fieldAttr = node.getAttribute("data-field");
     var start = Number(node.selectionStart) || 0;
     var end = Number(node.selectionEnd) || 0;
     var picked = String(node.value || "").slice(Math.min(start, end), Math.max(start, end));
     var field = "";
-    if (boxField === "source") field = fieldAtOffset(item.source, end || start);
-    else if (boxField === "stem" || boxField === "solution") field = boxField;
+    if (fieldAttr === "source") field = fieldAtOffset(item.source, end || start);
+    else if (fieldAttr === "stem" || fieldAttr === "solution") field = fieldAttr;
     return {
       field: field,
       has_selection: end > start,
@@ -117,8 +116,8 @@
       mode: state.mode,
       status: item.status,
       dirty: Boolean(item.dirty),
-      format: state.format,
       swap: Boolean(state.swap),
+      origin_open: Boolean(state.originOpen),
       source: trunc(item.source, SOURCE_MAX),
       caret: caretOfActive(),
       errors: parsed.errors.slice(0, 8),
@@ -148,8 +147,8 @@
       batch_id: state.batchId || "",
       status: "pending",
       dirty: false,
-      format: state.format,
       swap: Boolean(state.swap),
+      origin_open: Boolean(state.originOpen),
       source: "",
       caret: null,
       errors: [],

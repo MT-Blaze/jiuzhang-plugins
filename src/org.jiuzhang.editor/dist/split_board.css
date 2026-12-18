@@ -1,4 +1,4 @@
-/* 悬浮切题画板：每题源码卡片右端的【重新切题】入口 + 全视口可拖的顶层 portal 浮板。
+/* 悬浮切题画板：每题源码卡片右端的【新增切题】入口 + 全视口可拖的顶层 portal 浮板。
    宿主只把面板透明铺满视口并按轮廓裁切，左栏/辅助栏/运行日志照常可见可用；
    整块独立，删掉本文件与 index.html 的引用、src_card_tools.css 入口、
    ui_split_board.js 及 split_board_* / split_board_portal.js 模块即下架。 */

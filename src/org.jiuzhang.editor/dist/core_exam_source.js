@@ -8,7 +8,7 @@
   "use strict";
 
   function create(deps) {
-  // ---------- exam-zh 源码：解析（渲染与卡片共用）+ 重组（阶段 2 直接复用这一份） ----------
+  // ---------- exam-zh 源码：解析（渲染与回填共用）+ 重组（阶段 2 直接复用这一份） ----------
   function matchEnv(text, name) {
     var begin = "\\begin{" + name + "}";
     var end = "\\end{" + name + "}";
@@ -356,6 +356,14 @@
     return body ? head + "\n" + body : head;
   }
 
+  /** 环境之间不留空行；同一环境没有内容时 begin/end 之间留一个空行。 */
+  function normalizeEnvSpacing(text) {
+    var out = String(text == null ? "" : text);
+    out = out.replace(/(\\end\{[A-Za-z]+\})[ \t\r\n]*(?=\\begin\{)/g, "$1\n");
+    out = out.replace(/(\\begin\{([A-Za-z]+)\})[ \t\r\n]*(?=\\end\{\2\})/g, "$1\n\n");
+    return out;
+  }
+
   /** 结构化题目 → 源码（军令 #23 的格式宪法；阶段 2 的自动重组复用这一个函数）。 */
   function buildExamSource(question) {
     var item = question || {};
@@ -403,14 +411,14 @@
         return "  \\item " + text;
       });
       out += "\\begin{question}\n" + ensureChoiceBracket(stem, type === "multiple_choice") + "\n"
-        + "\\begin{choices}\n" + lines.join("\n") + "\n\\end{choices}\n\\end{question}\n\n";
+        + "\\begin{choices}\n" + lines.join("\n") + "\n\\end{choices}\n\\end{question}\n";
     } else if (type === "fill_blank") {
-      out += "\\begin{question}\n" + stem + "\n\\end{question}\n\n";
+      out += "\\begin{question}\n" + stem + "\n\\end{question}\n";
     } else {
-      out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n\n";
+      out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n";
     }
-    return out + "\\begin{answer}\n" + answerBlock(item) + "\n\\end{answer}\n\n"
-      + "\\begin{analysis}\n" + analysisBlock(item) + "\n\\end{analysis}\n";
+    return normalizeEnvSpacing(out + "\\begin{answer}\n" + answerBlock(item) + "\n\\end{answer}\n"
+      + "\\begin{analysis}\n" + analysisBlock(item) + "\n\\end{analysis}\n");
   }
 
   /**
@@ -484,11 +492,11 @@
       ? oldText.slice(solution.start, solution.end) : "";
     var kept = nested ? "\n\n" + nested : "";
     if (existing) {
-      return oldText.slice(0, existing.start) + block + kept + oldText.slice(existing.end);
+      return normalizeEnvSpacing(oldText.slice(0, existing.start) + block + kept + oldText.slice(existing.end));
     }
-    return oldText.trim()
+    return normalizeEnvSpacing(oldText.trim()
       ? block + kept + "\n\n" + oldText.replace(/^\s+/, "")
-      : block + kept + "\n";
+      : block + kept + "\n");
   }
 
   /** 答案/解析尾段（新格式 answer+analysis，旧格式 solution）在源码里的覆盖区间。 */
@@ -516,8 +524,8 @@
     if (!coming) return "";
     var block = newText.slice(coming.start, coming.end);
     var existing = solutionTailSpan(oldText);
-    if (existing) return oldText.slice(0, existing.start) + block + oldText.slice(existing.end);
-    return oldText.replace(/\s+$/, "") + (oldText.trim() ? "\n\n" : "") + block + "\n";
+    if (existing) return normalizeEnvSpacing(oldText.slice(0, existing.start) + block + oldText.slice(existing.end));
+    return normalizeEnvSpacing(oldText.replace(/\s+$/, "") + (oldText.trim() ? "\n" : "") + block + "\n");
   }
 
   /**
@@ -539,6 +547,7 @@
       matchEnv: matchEnv,
       mergeSolutionSource: mergeSolutionSource,
       mergeStemSource: mergeStemSource,
+      normalizeEnvSpacing: normalizeEnvSpacing,
       parseExamSource: parseExamSource,
       solutionTailSpan: solutionTailSpan,
       solutionBlock: solutionBlock,

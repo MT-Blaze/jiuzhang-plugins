@@ -12,12 +12,12 @@
   <link rel="stylesheet" href="batch_recog.css">
   <link rel="stylesheet" href="layout_canvas.css">
   <link rel="stylesheet" href="tex_complete.css">
-  <!-- 渲染栏整题裁图的原地裁边（独立模块，删本行与 ui_crop_trim.js 即下架）。 -->
-  <link rel="stylesheet" href="crop_trim.css">
+  <!-- 原卷浮窗：连续纵向浏览 + 手形平移 + Ctrl 滚轮缩放 + 框选裁图。 -->
+  <link rel="stylesheet" href="origin_viewer.css">
   <link rel="stylesheet" href="layout_diff.css">
   <!-- 题块顶部的可编辑元数据表（整块可下架：删本行与 ui_q_meta*.js 那两行脚本即可）。 -->
   <link rel="stylesheet" href="layout_q_meta.css">
-  <!-- 源码卡片首行的【添加配图】【重新切题】小按钮（可整块下架）。 -->
+  <!-- 源码卡片首行的【添加配图】【新增切题】小按钮（可整块下架）。 -->
   <link rel="stylesheet" href="src_card_tools.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
@@ -55,12 +55,11 @@
   <!-- 画布实例（stage.center）：两屏。
        首屏是批次列表（#edBatches）——铺满画布，一行一个批次；
        二屏才是三栏（左原图 | 中源码 | 右渲染）。
-       画布上方一根毛的按钮都不留：返回列表、源码/卡片与「布局」全部住进
-       右侧辅助栏的顶部死锁区（#epHeadTools），经宿主 ui.params.set 跨帧对账。
+       画布上方一根毛的按钮都不留：返回列表、布局与原卷显隐全部住进
+       右侧辅助栏的顶部死锁区（#epHeadTools），经宿主总线跨帧对账。
        当前批次号只留读屏与探针（#edBatchNo / #edBatchStat），视觉上不占像素。 -->
   <div id="edRoot" class="ed-root" data-mode="list" hidden>
     <span class="ed-sr" id="edProgress" data-active="0" data-total="0">第 — / — 题</span>
-    <span class="ed-sr" id="edFormat" data-format="latex">源码</span>
     <span class="ed-sr" id="edDirty" data-dirty="false">未改动</span>
     <span class="ed-sr" id="edSaved" hidden></span>
     <span class="ed-sr" id="edMetrics" data-render-ms="" data-math="" data-blocks=""
@@ -157,7 +156,7 @@
 
     <main class="ed-cols" id="edCols" data-swap="false">
       <!-- 2026-12-13 布局压缩（原图栏下架）：审核画布只剩源码 / 渲染两栏。
-           原卷浏览、框选切题与配图框选全部搬进【重新切题】与【添加配图】的浮层画板。 -->
+           原卷浏览与框选统一收进原卷浮窗（ui_origin_viewer.js）。 -->
       <div class="ed-workbench" id="edWorkbench">
         <div class="ed-workbench-panes">
           <section class="ed-col ed-col-source" id="edPaneSource" aria-label="LaTeX 源码">
@@ -399,21 +398,15 @@
 
     <!-- ============ 滚动区：工具栏 → 公共层 → 题目私有层 ============ -->
     <div class="ep-scroll" id="epScroll">
-      <!-- 死锁区（军令 #30）：返回列表 + 源码/卡片 + 布局排在公共层之上；
-           画布上方从此一根毛的按钮都不留。按钮一律不挂图标，只留文字。
-           这一行自己吸顶，公共层与题目层依次叠在它下面。 -->
+      <!-- 死锁区（军令 #30）：返回列表 + 布局 + 原卷显隐排在公共层之上；
+           源码视图是唯一编辑视图；按钮一律不挂图标，只留文字。 -->
       <div class="ep-head-tools" id="epHeadTools" role="group" aria-label="画布视图">
         <button type="button" class="ep-btn ep-back-btn ep-mini-btn" id="epBackList"
                 title="回到批次列表">返回列表</button>
-        <div class="ep-seg" role="group" aria-label="源码格式">
-          <button type="button" class="ep-seg-btn is-on" id="epFmtLatex" data-format="latex"
-                  aria-pressed="true" title="源码 · 标准 LaTeX">源码</button>
-          <button type="button" class="ep-seg-btn" id="epFmtBoxed" data-format="boxed"
-                  aria-pressed="false" title="卡片 · 框框视图">卡片</button>
-        </div>
         <button type="button" class="ep-btn ep-swap-btn ep-mini-btn" id="epSwap" aria-pressed="false"
                 title="源码与渲染左右互换">布局</button>
-        <span class="ep-sr" id="epViewNote">源码与卡片只改画布中栏的编辑视图。</span>
+        <button type="button" class="ep-btn ep-mini-btn" id="epOrigin" aria-pressed="false"
+                title="显示原卷浮窗">原卷</button>
       </div>
 
       <!-- 批次公共元数据（2026-12-04 用户拍板）：不再吸顶、不再折叠，普通平铺；
@@ -519,7 +512,7 @@
             </div>
           </div>
           <!-- 第五行：学校那一格（2026-12-05 用户拍板：机构整个下线，只留学校一所）。
-               没有二选一：这一格就是「一所学校」，搜不到就换一所，绝不并排两套来源。
+               没有二选一：这一格就是「一所学校」，搜不到就新建一所，绝不并排两套来源。
                两行：简称（搜字典）/ 全称（选中后自动带出、只读）。
                「考试主体」这个外置小标题与「所在地区 长春 / 吉林」那行只读回显
                同批撤掉（纯占地方，字段一个没少）；每个输入框都吃满可用宽度，
@@ -539,10 +532,11 @@
                 </label>
                 <p class="ep-body-hint" id="epMetaBodyHint" role="status" hidden></p>
                 <div class="ep-body-swap">
+                  <!-- 修改当前选中的学校：复用新建学校表单，按 school_id 改名，题库外键不受影响。 -->
+                  <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolEdit"
+                          hidden>修改学校</button>
                   <!-- 常驻入口：不做「字典里有没有」的自动判定，点它直接开浮动表单。 -->
                   <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolNew">新建学校</button>
-                  <button type="button" class="ep-btn ep-mini-btn" id="epBodySchoolChange"
-                          hidden>换一所学校</button>
                 </div>
               </div>
             </div>
@@ -804,10 +798,15 @@
   <script src="ui_render_edit.js"></script>
   <script src="ui_tex_complete.js"></script>
   <script src="ui_image_tools.js"></script>
-  <script src="ui_crop_trim.js"></script>
   <script src="src_card_tools.js"></script>
+  <script src="ui_src_fields.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
+  <!-- 原卷浮窗 + 框选动作分发 + AI 框选动作（独立模块，plugin.js 统一装配）。 -->
+  <script src="ui_origin_viewer_support.js"></script>
+  <script src="ui_origin_viewer.js"></script>
+  <script src="ui_ai_box.js"></script>
+  <script src="ui_origin_actions.js"></script>
   <script src="ui_panel.js"></script>
   <script src="ui_layout.js"></script>
   <script src="core_selection.js"></script>

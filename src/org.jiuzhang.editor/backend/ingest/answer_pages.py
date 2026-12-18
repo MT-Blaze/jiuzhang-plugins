@@ -355,7 +355,8 @@ def _merge_ai_assignments(paragraphs: list[str], assignments: Any,
 
 async def _attribute_with_ai(tail: str, items: list[dict[str, Any]],
                              gaps: set[int], client: Any,
-                             stats: dict[str, Any], notes: list[str]
+                             stats: dict[str, Any], notes: list[str],
+                             *, reasoning_effort: str = ""
                              ) -> dict[int, dict[str, Any]]:
     """把 MinerU 答案区段落交文本模型判归属；模型只回 id→题号/角色。"""
     paragraphs = _paragraphs(tail)
@@ -369,7 +370,8 @@ async def _attribute_with_ai(tail: str, items: list[dict[str, Any]],
             system_prompt=ATTRIBUTION_PROMPT,
             user_message=wire.dumps(payload, ensure_ascii=False),
             temperature=0.0, max_tokens=ATTRIBUTION_MAX_TOKENS,
-            task="answer_page", spot="答案区归属")
+            task="answer_page", spot="答案区归属",
+            reasoning_effort=reasoning_effort)
     except Exception as exc:  # noqa: BLE001 - 归属失败只影响缺口题
         notes.append("答案区归属判定失败：%s" % str(exc)[:200])
         return {}
@@ -556,7 +558,8 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
             binding = ai_center.resolve_task("solve")
             if binding.is_configured:
                 attributed = await _attribute_with_ai(
-                    tail, items, set(gaps), _client(binding), stats, notes)
+                    tail, items, set(gaps), _client(binding), stats, notes,
+                    reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""))
                 for number, record in attributed.items():
                     target = records.setdefault(number, {
                         "no": number, "answer": "", "solution": ""})

@@ -4,12 +4,14 @@
 
 /* 三件事写死在这里：
    ① position: sticky + top: 0 —— 吸在渲染栏（.ed-pane-body）顶部，滚到下一题自然让位；
-   ② 背景必须不透明 —— 滚动时下面的题干与公式绝不许从表格底下透上来；
-   ③ 用负外边距吃掉题块内边距 —— 吸附时表格铺满整宽，不留一条缝。 */
+   ② 背景半透明 —— 标签浮层压在正文下，滚动时也不再把题干文字完全挡死；
+   ③ 用负外边距吃掉题块内边距 —— 吸附时表格铺满整宽，不留一条缝。
+   层级：正文/渲染内容 z-index:5 > .ed-q-meta z-index:4 > .ed-q-meta-flow z-index:1；
+   折行溢出的知识点标签半透明浮在正文底下，正文文字/公式始终盖在最上层。 */
 .ed-q-meta {
   position: sticky;
   top: 0;
-  z-index: 8;
+  z-index: 4;
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
@@ -20,7 +22,7 @@
   box-sizing: border-box;
   margin: -14px -18px 10px;
   padding: 3px 10px;
-  background: #f4f3ef;
+  background: rgba(244, 243, 239, 0.78);
   border-bottom: 1px solid var(--line-strong);
   box-shadow: 0 2px 3px rgba(17, 17, 17, 0.06);
   color: var(--ink-soft);
@@ -56,11 +58,79 @@
   left: 10px;
   right: calc(10px + var(--meta-right-reserve, 170px));
   top: 5px;
+  /* 折出的标签行浮在正文下方：半透明、低于正文层级，正文文字盖在标签上面。 */
   z-index: 1;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 3px 4px;
+  opacity: 0.72;
+  background: rgba(244, 243, 239, 0.34);
+  border-radius: 3px;
+}
+
+/* 题块正文/渲染内容整体位于标签浮层之上：题干、选项、答案、解析都抬到 z-index:5。
+   保留各自可点可编辑（不设 pointer-events:none）；标签本身也仍可点击编辑。 */
+.ed-q-block > .ed-q-stem {
+  position: relative;
+  z-index: 5;
+}
+
+.ed-q-block > .ed-choices {
+  position: relative;
+  z-index: 5;
+}
+
+.ed-q-block > .ed-q-answer {
+  position: relative;
+  z-index: 5;
+}
+
+.ed-q-block > .ed-q-analysis {
+  position: relative;
+  z-index: 5;
+}
+
+.ed-q-block > .ed-raw,
+.ed-q-block > .ed-opt-img,
+.ed-q-block > .ed-q-image {
+  position: relative;
+  z-index: 5;
+}
+
+/* 标签开始编辑/点开下拉时临时抬高层级，避免编辑框与候选菜单被正文盖住；结束即回落。 */
+.ed-q-meta:has(.ed-q-meta-editor) {
+  z-index: 20;
+  background: rgba(244, 243, 239, 0.96);
+}
+
+.ed-q-meta-flow:has(.ed-q-meta-editor) {
+  z-index: 20;
+  opacity: 1;
+  background: rgba(244, 243, 239, 0.96);
+}
+
+/* 知识点搜索输入框也在标签流里：展开时同样临时浮到正文上方。 */
+.ed-q-meta:has(.ed-q-meta-search) {
+  z-index: 20;
+  background: rgba(244, 243, 239, 0.96);
+}
+
+.ed-q-meta-flow:has(.ed-q-meta-search) {
+  z-index: 20;
+  opacity: 1;
+  background: rgba(244, 243, 239, 0.96);
+}
+
+/* 鼠标移到标签上或键盘进入标签/按钮时临时抬到正文上方，保证折出多行的标签仍点得到。 */
+.ed-q-meta:hover,
+.ed-q-meta:focus-within {
+  z-index: 20;
+}
+
+.ed-q-meta:hover .ed-q-meta-flow,
+.ed-q-meta:focus-within .ed-q-meta-flow {
+  opacity: 0.92;
 }
 
 .ed-q-meta-flow::before {

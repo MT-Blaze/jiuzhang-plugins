@@ -26,6 +26,12 @@ from .whole_anchor import (HEAD_RE, attach_option_images,
                            attach_solution_images, attach_stem_images,
                            batch_page_images, document_of_with_images,
                            region_anchors, repair)
+from .mineru_split import (_ANSWER_HEAD_KEYS, _ANSWER_HEAD_MAX,
+                           _ANSWER_HEAD_RE, _ANSWER_KEY_RE,
+                           _ANSWER_RESTART_RE, _ANSWER_TITLE_RE,
+                           _INSTRUCTION_HEAD_RE, _MARKER_RE,
+                           _VOLUME_HEAD_RE, _section_of, split_markdown,
+                           split_with_tail, split_with_tail_kinds)
 
 MINERU_WHOLE_WAIT_SECONDS = 1800.0
 # MinerU 官方单文件上限 200 页 / 200MB（1000 页是账号每日最高优先级额度，
@@ -34,8 +40,6 @@ MAX_WHOLE_PAGES = 200
 MAX_WHOLE_BYTES = 200 * 1024 * 1024
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
-MISSING_IMAGE_STEP = "整卷识别·缺图"
-MISSING_IMAGE_CODE = "whole_missing_local_crop"
 BACKFILL_STEP = "答案回填"
 PIPELINE_PDF = "PDF整卷→MinerU 云端"
 PIPELINE_WORD = "Word 整卷→MinerU 云端"
@@ -123,194 +127,6 @@ def stage_snapshot(event: dict[str, Any], *, total: int = 0, eta_text: str = "",
     }
 
 
-# 答案区标题即停（v1 不解析答案段）：短行内出现这些词就算，不限行首。
-_ANSWER_HEAD_KEYS = ("参考答案", "答案与解析", "答案解析", "试题解析", "【答案】")
-_ANSWER_HEAD_MAX = 40
-# 裸「答案」单行标题（行首命中、尾部 ≤20 字）恢复原 2.27.8 口径。
-_ANSWER_HEAD_RE = re.compile(r"^\s*#{0,6}\s*答案[^\n]{0,20}$")
-# 答案册卷首标题（B-010 第 22 题尾混入「…数学学科试题答案」）：Markdown 标题行
-# 整行以「答案」收尾、且不是题号行，才当答案区起点截断；限长防误伤普通长标题。
-_ANSWER_TITLE_RE = re.compile(
-    r"^\s*#{1,6}\s+(?!\d{1,3}\s*[.．、:：)）])[^\n]{0,120}?"
-    r"(?:参考答案|试题答案|答案)(?:\s*[（(][^）)]{0,8}[）)])?\s*$")
-# 小节标题：答案区整段重来时会重复出现同一批（一、单选题 / 四、解答题…）。
-# 识别与题型映射只认底座 section_head 这一份（插件经 SDK 门面取用），本模块
-# 不另抄标题正则——短写法「单项选择/填空/解答」与全角空格在底座统一收口。
-# 整行卷头「# 第Ⅱ卷（共92分）」：跳过，不粘上一题、不触发截断；只认整行纯卷头（可带一个括号说明），带正文的行不动。
-_VOLUME_HEAD_RE = re.compile(
-    r"^\s*#{0,6}\s*第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]+\s*卷(?:\s*[（(][^）)]*[）)])?\s*$")
-# 答案速查行：「1-4 BBDA 5-8 DCCA」，容忍全角数字/字母与空格。
-_ANSWER_KEY_RE = re.compile(
-    r"^\s*[0-9０-９]{1,3}\s*[-—–－~～]\s*[0-9０-９]{1,3}\s*[A-DＡ-Ｄa-d]{2,}")
-# 答案区没有「参考答案」标题、直接以「1.B 【解析】…」重新从 1 编号（B-037 双鸭山）：
-# 题号已在前面题面出现过、且小于当前最大题号时，判为答案区起点截断。
-_ANSWER_RESTART_RE = re.compile(
-    r"^\s*#{0,6}\s*(\d{1,2})\s*[.．、:：]\s*"
-    r"(?:[A-H]{1,8}(?![A-Za-z])|【(?:解析|答案|详解|分析)】)")
-# 卷首「注意事项：1. … 5. …」的编号不是题号（B-030 实测：五条说明被当成 1～5 题，
-# 真题 1～5 又因同号被并进第 5 块）。从说明标题开始跳过，直到出现正式大节标题。
-_INSTRUCTION_HEAD_RE = re.compile(
-    r"^\s*#{0,6}\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明)\s*[:：]?\s*$")
-_MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
-# 答案区前重复打印的卷头（B-003 第 17 题尾混入「2024-2025 学年 / 东北师大附中
-# 高一年级数学科试卷 / 上学期阶段性考试 / 考试时长：90 分钟 试卷总分：120 分」）。
-# 只在同名小节第二次出现（答案区截断点）前，从最后一题块尾部剥掉连续卷头行。
-_COVER_LINE_RE = re.compile(
-    r"^(?:#{1,6}\s*)?(?:.*(?:学年|学期|考试时长|试卷总分|阶段性考试|数学科试卷)"
-    r".*|.*试卷.*)$")
-
-
-def _trim_trailing_cover(lines: list[str]) -> None:
-    """删掉最后一题块尾部误粘的重复卷头行；至少命中两条或带标题才动手。"""
-    index = len(lines) - 1
-    cover = 0
-    saw_heading = False
-    while index >= 0:
-        stripped = lines[index].strip()
-        if not stripped:
-            index -= 1
-            continue
-        if not _COVER_LINE_RE.match(stripped):
-            break
-        cover += 1
-        if stripped.startswith("#"):
-            saw_heading = True
-        index -= 1
-    if cover >= 2 or (cover >= 1 and saw_heading):
-        del lines[index + 1:]
-        while lines and not lines[-1].strip():
-            lines.pop()
-
-
-def _section_of(line: str) -> tuple[str, str]:
-    """一行 → (契约题型, 重复检测键)；不是大题标题回 ("", "")。
-
-    题型映射走 ``jzo_plugin_sdk.content.question_text`` 门面，与落库收口同一份
-    ``section_head``；这里只额外带上标题编号（一/二/三…）做「答案区同名小节
-    第二次出现」的截断判据。
-    """
-    text = _MARKER_RE.sub("", str(line or "")).strip()
-    if not text:
-        return "", ""
-    from jzo_plugin_sdk.content import question_text
-
-    label = ""
-    if question_text.is_section_head(text):
-        kind = question_text.section_kind(text)
-    else:
-        # 括号编号的大题标题（B-038「## (二)多项选择题（共4小题…）」）底座
-        # section_head 不认；转成「二、多项选择题」再问同一份题型映射。
-        paren = re.match(
-            r"^[（(]\s*([一二三四五六七八九十]{1,2})\s*[)）]\s*"
-            r"(单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|"
-            r"填空题|解答题|证明题|单项选择|多项选择|不定项选择|选择|填空|解答|证明)",
-            text)
-        if not paren:
-            return "", ""
-        label = "(" + paren.group(1) + ")"
-        kind = question_text.section_kind(paren.group(1) + "、" + paren.group(2))
-    if not kind:
-        return "", ""
-    # 新高考卷常写「二、选择题：…有多项符合题目要求」：section_head 只看标题词
-    # 会归单选，说明文字已明确多选，按多选收（B-037 第 9/10 题）。
-    if kind == "single_choice" and ("多项符合" in text or "有多项" in text
-                                    or "部分选对" in text):
-        kind = "multiple_choice"
-    head = re.match(r"([一二三四五六七八九十]{1,2})", text)
-    if not label:
-        label = head.group(1) if head else text[:4]
-    return kind, label + "|" + kind
-
-
-def split_with_tail_kinds(
-        markdown: str) -> tuple[list[tuple[int, str, str]], str]:
-    """整卷 Markdown → ([(题号, 块文本, 大题题型)], 截断点之后的原始行)。
-
-    扫块时跟踪当前大题标题：标题行本身不并进题干，只把题型作为该段题目的
-    权威判据带下去（单选/多选/填空/解答/证明）。没有标题的段落题型回空串，
-    由 ``_document`` 退回按选项/作答位/正文特征判断。答案区截断口径与
-    :func:`split_with_tail` 完全一致。
-    """
-    blocks: list[tuple[int, list[str], str]] = []
-    seen: set[int] = set()
-    sections: set[str] = set()
-    current_kind = ""
-    lines = str(markdown or "").split("\n")
-    cut = len(lines)
-    in_instructions = False
-    for index, line in enumerate(lines):
-        text = line.strip()
-        if not in_instructions and _INSTRUCTION_HEAD_RE.match(text):
-            in_instructions = True
-            continue
-        if in_instructions:
-            # 正式大节标题才结束说明区；说明区里的 1./2./3. 都不是题号。
-            kind_instr, _title_instr = _section_of(line)
-            if not kind_instr:
-                continue
-            in_instructions = False
-        if (len(_MARKER_RE.sub("", text)) <= _ANSWER_HEAD_MAX
-                and any(key in text for key in _ANSWER_HEAD_KEYS)):
-            cut = index
-            break
-        if _ANSWER_HEAD_RE.match(text):
-            cut = index
-            break
-        if _ANSWER_TITLE_RE.match(text):
-            cut = index
-            break
-        if _ANSWER_KEY_RE.match(line):
-            cut = index
-            break
-        if _VOLUME_HEAD_RE.match(line):
-            continue
-        restart = _ANSWER_RESTART_RE.match(line)
-        if restart and blocks:
-            restart_no = int(restart.group(1))
-            if max(seen) > restart_no:
-                cut = index
-                break
-        kind, title = _section_of(line)
-        if kind:
-            if title in sections:  # 同名小节第二次出现＝答案区从头再来
-                if blocks:
-                    _trim_trailing_cover(blocks[-1][1])
-                cut = index
-                break
-            sections.add(title)
-            current_kind = kind
-            continue
-        match = HEAD_RE.match(line)
-        if match:
-            raw_number = match.group(1) or match.group(2)
-            number = int(raw_number) if raw_number else 0
-            if number < 1:
-                if blocks:
-                    blocks[-1][1].append(line)
-                continue
-            if number in seen:  # 同号重复（分节重启/答案区漏截）续进当前题
-                blocks[-1][1].append(line)
-                continue
-            seen.add(number)
-            blocks.append((number, [_MARKER_RE.sub("", line, count=1)],
-                           current_kind))
-        elif blocks:
-            blocks[-1][1].append(line)
-    parsed = [(number, "\n".join(body).strip(), kind)
-              for number, body, kind in blocks if "\n".join(body).strip()]
-    return parsed, "\n".join(lines[cut:]).strip()
-
-
-def split_with_tail(markdown: str) -> tuple[list[tuple[int, str]], str]:
-    """整卷 Markdown → ([(题号, 块文本)], 截断点之后的原始行)。
-
-    题块切法与 ``split_markdown`` 完全同一条；答案区标题/速查行触发截断时，
-    截断点（含）之后的原文按行拼成 tail，交给答案回填解析。
-    """
-    parsed, tail = split_with_tail_kinds(markdown)
-    return [(number, text) for number, text, _kind in parsed], tail
-
-
 def repair_with_kinds(parsed: list[tuple[int, str, str]],
                       expected_numbers: list[int],
                       anchors: dict[int, str]
@@ -338,9 +154,6 @@ def repair_with_kinds(parsed: list[tuple[int, str, str]],
              for number, text in pairs], notes)
 
 
-def split_markdown(markdown: str) -> list[tuple[int, str]]:
-    """整卷 Markdown → [(题号, 块文本)]；遇答案区截断，块内一字不动。"""
-    return split_with_tail(markdown)[0]
 
 
 def decide_pdf(name: str, data: bytes, on_crash: Any = None) -> dict[str, Any]:
@@ -354,10 +167,19 @@ def decide_pdf(name: str, data: bytes, on_crash: Any = None) -> dict[str, Any]:
     if pages <= 0:
         return {"ok": False, "reason": "原卷副本读不出（%s）"
                 % (open_error or "PDF 打不开或没有可用页面")}
+    source_sha = hashlib.sha256(bytes(data or b"")).hexdigest()
+    # 2-up 拼版/躺倒扫描卷：MinerU 云端只吃 PDF 字节，先转正拆页重建再送云；
+    # 普通单页原样送，返回的是原始 data。
+    normalized_data, normalized_pages, normalized = page_pdf.normalize_pdf_for_ocr(
+        bytes(data or b""), on_crash=on_crash)
+    if normalized and normalized_pages > 0:
+        data = normalized_data
+        pages = normalized_pages
     size = len(bytes(data or b""))
     chunked = pages > MAX_WHOLE_PAGES or size > MAX_WHOLE_BYTES
     return {"ok": True, "name": str(name or "原卷.pdf"), "data": data, "pages": pages,
-            "bytes": size, "chunked": chunked}
+            "bytes": size, "chunked": chunked, "normalized_ocr": bool(normalized),
+            "source_sha256": source_sha}
 
 
 def decide(batch_id: str, on_crash: Any = None) -> dict[str, Any]:
@@ -578,6 +400,8 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     total = len(indexes)
     pages = int(decision["pages"])
     route["pdf_pages"] = pages
+    if decision.get("normalized_ocr"):
+        route["pages_normalized"] = True
     route["markdown_questions"] = []
     # 历史 7 页 448–593 秒：按 75 秒/页估，夹在 2 分钟与整卷等待预算之间，只作心理预期不参与超时。
     wait_minutes = int(round(MINERU_WHOLE_WAIT_SECONDS / 60.0))
@@ -641,8 +465,9 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     # （B-003 曾因密度闸拒切把已回的整卷结果丢掉，题干只能由裁图重认）。
     whole_text.stash(
         route, markdown,
-        sha=(hashlib.sha256(bytes(decision.get("data"))).hexdigest()
-             if decision.get("data") else ""))
+        sha=(str(decision.get("source_sha256") or "")
+             or (hashlib.sha256(bytes(decision.get("data"))).hexdigest()
+                 if decision.get("data") else "")))
     queues: dict[int, list[int]] = {}
     for index in indexes:
         base = items[index].get("question") if isinstance(
@@ -673,17 +498,19 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             tail, detailed=True, conflicts=backfill_notes,
             max_no=paper_max or 99, kinds=question_kinds)
     _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed),
-         0, len(parsed), {"blocks": len(parsed), "local": int(total),
+         0, len(parsed), {"blocks": len(parsed),
                           "answer": _answer_number_count(route)})
     if not parsed:
-        reason = "整卷 Markdown 里没拆出题目"
+        if entries:
+            reason = ("整卷 Markdown 只有答案/解析（认出 %d 条答案）、没有题干，"
+                      "无法自动建题，请改传含题目的试卷原卷" % len(entries))
+        else:
+            reason = "整卷 Markdown 里没拆出题目"
         _record_failure(route, reason, "")
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
-    # 心跳说人话（P3）：块数＝云端拆出的题块，local＝本地已切的待审题行数。
-    # 老师要的是「22 块里本地切了 11 题」，不是「识别中 0/22」。
-    counts = {"blocks": len(parsed), "local": int(total),
-              "answer": _answer_number_count(route)}
+    # 心跳说人话（P3）：块数＝云端拆出的题块，不再报旧「本地已切」计数。
+    counts = {"blocks": len(parsed), "answer": _answer_number_count(route)}
     filled_indexes: list[int] = []
     # X 驱动：云端认出的每个题号都要建题；本地缺图只是标记，不再整题丢弃。
     missing_local: list[int] = []
@@ -725,10 +552,8 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
             base, document_package, solution_text=document.get("solution"))
         solution_assets = attach_solution_images(document, document_package)
         item = items[index] if index is not None else {"page_no": page_no or 1}
-        if index is None:
-            # 本地没切出图只是缺对照图：题干/选项/答案仍以整卷文本为准，
-            # 不逐题记 warn（B-038 页倾斜导致的缺图曾被放大成整批失败）。
-            _mark_local_missing(document, number)
+        # 自动切题已关闭：本地没切出图不再写 local_crop_missing 旧提示标记，
+        # 云端题干/选项/答案照常建题；missing_local 只作统计返回。
         failure: list[str] = []
         if recognize_shared.save_back(item, document, batch_id,
                                       "ingest.mineru", failure,
@@ -866,20 +691,6 @@ def _options_from_anchor(anchor: Any, number: int, section: str = "") -> list[di
         if key and content:
             options.append({"key": key, "content": content})
     return options if len(options) >= 2 else []
-
-
-def _mark_local_missing(document: dict[str, Any], number: int) -> None:
-    """在题目的编辑器扩展里落下「本地未切图」标记（审核页据此亮提醒）。"""
-    extensions = document.setdefault("extensions", {})
-    if not isinstance(extensions, dict):
-        extensions = {}
-        document["extensions"] = extensions
-    editor = extensions.setdefault("org.jiuzhang.editor", {})
-    if not isinstance(editor, dict):
-        editor = {}
-        extensions["org.jiuzhang.editor"] = editor
-    editor["local_crop_missing"] = True
-    editor["local_crop_missing_question_no"] = int(number)
 
 
 def _record_pdf_crash(route: dict[str, Any], crash: Any) -> None:

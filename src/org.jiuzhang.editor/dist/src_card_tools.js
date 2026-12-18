@@ -1,5 +1,5 @@
 /**
- * src_card_tools.js —— 源码卡片首行右端的两个小按钮：【添加配图】【重新切题】。
+ * src_card_tools.js —— 源码卡片首行右端的两个小按钮：【添加配图】【新增切题】。
  *
  * 每颗按钮只带 data-index 与 data-card-action，行为由各自的模块在源码栏上
  * 事件委托处理：点哪一题的按钮就只作用哪一题，绝不借用「当前题」。
@@ -28,8 +28,8 @@
       tools.setAttribute("aria-label", "第 " + (Number(index) + 1) + " 题工具");
       tools.appendChild(button("illustration", "添加配图",
         "框选这道题的原图，插到题干、解析或选项里", index));
-      tools.appendChild(button("split", "重新切题",
-        "打开这道题的切题画板：增删框、微调坐标，Enter 提交", index));
+      tools.appendChild(button("split", "新增切题",
+        "打开切题画板：新增题目、增删框、微调坐标，Enter 提交", index));
       return tools;
     }
 

@@ -13,6 +13,7 @@
     var safeAssetUri = deps.safeAssetUri;
     var el = deps.el;
     var toast = deps.toast;
+    var imageUri = deps.imageUri || function (image) { return safeAssetUri(image && image.uri); };
     var openCrop = deps.openCrop;
     var imageBodyEl = deps.imageBodyEl;
     // 可选的失败页徽标（失败显性化卡）：没交就当不存在，绿框语义一处不碰。
@@ -115,6 +116,24 @@
       return cell;
     }
 
+    /** 这一题自己的配图：真题看 images；没有就退到本批次的原卷页；假数据才用 dev 占位图。 */
+    function itemImage(item) {
+      var images = (item.question && Array.isArray(item.question.images)) ? item.question.images : [];
+      for (var index = 0; index < images.length; index += 1) {
+        var image = images[index];
+        // 单题识别/解析裁出的图（img_fig_*）与选项/解析图不是整题题图：识别时不能拿它们当基准图。
+        if (image && (image.role === "option" || image.role === "solution"
+            || String(image.id || "").indexOf("img_fig_") === 0)) continue;
+        var uri = imageUri(image);
+        if (uri) return { uri: uri, id: String((image && image.id) || "") };
+      }
+      var page = item && item.pageImage;
+      var pageUri = safeAssetUri(page && page.uri);
+      if (pageUri) return { uri: pageUri, id: "", page: Number(page.page) || 1 };
+      var demo = safeAssetUri(item.dev && item.dev.image_uri);
+      return demo ? { uri: demo, id: "" } : null;
+    }
+
     function emptyColumnNote(text) {
       return el("p", "ed-column-empty", text);
     }
@@ -132,6 +151,7 @@
 
     return {
       emptyColumnNote: emptyColumnNote,
+      itemImage: itemImage,
       openPageCrop: openPageCrop,
       pageCropItem: pageCropItem,
       renderPageSlide: renderPageSlide,

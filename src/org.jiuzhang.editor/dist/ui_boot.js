@@ -19,7 +19,6 @@
     var noteActivity = deps.noteActivity;
     var noteFieldNode = deps.noteFieldNode;
     var scheduleRender = deps.scheduleRender;
-    var setFormatButtons = deps.setFormatButtons;
     var signalCanvasScroll = deps.signalCanvasScroll;
     var stashOnUnload = deps.stashOnUnload;
     var state = coreState.state;
@@ -49,7 +48,6 @@
       if (node && node.getAttribute && node.getAttribute("data-field") != null) noteFieldNode(node);
     });
     applySwap(state.swap, false);
-    setFormatButtons(state.format);
     [imageBodyEl, sourceBodyEl, renderBodyEl].forEach(function (node) {
       if (!node) return;
       wireGhost(node);

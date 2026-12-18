@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from ...pending.assets import write_generated_asset
+from . import page_normalize
 from .common import PDF_CROP_DPI, PDF_RENDER_DPI, _entry
 from .pdf_isolation import PdfCrash, run_pdf_job
 
@@ -215,6 +216,34 @@ def pdf_page_pngs(data: bytes, page_numbers: list[Any], *,
                 continue
         return (int(job.payload.get("total_pages") or 0), rendered,
                 [str(text) for text in (job.payload.get("warnings") or [])])
+    finally:
+        job.close()
+
+
+def normalize_pdf_for_ocr(data: bytes, *, dpi: int = PDF_RENDER_DPI,
+                          on_crash: Any = None
+                          ) -> tuple[bytes, int, bool]:
+    """整卷 OCR 送云的 PDF：2-up/躺倒扫描页先规范化（转正、拆页、裁边）再拼回。
+
+    返回 ``(PDF 字节, 页数, 是否改动了版面)``。普通 PDF 原样返回原字节
+    （``changed=False``）；规范化失败或子进程崩了也原样返回原字节，绝不丢页。
+    """
+    if _pdfium is None:
+        return data, 0, False
+    try:
+        job = run_pdf_job("normalize_ocr", data, dpi=int(dpi))
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return data, 0, False
+    try:
+        payload = job.payload
+        pages = int(payload.get("pages") or 0)
+        if not payload.get("changed"):
+            return data, pages, False
+        blob = job.blob(payload, "pdf")
+        return blob, pages, True
+    except Exception:  # noqa: BLE001 - 结果读不出按未改动处理，送原始 PDF
+        return data, 0, False
     finally:
         job.close()
 
@@ -437,12 +466,25 @@ def _pdf_pages_pdftoppm(data: bytes) -> tuple[list[dict[str, Any]], list[str]]:
                 Path(folder).glob("page-*.png"),
                 key=lambda path: int(re.sub(r"\D", "", path.stem) or 0),
             )
-            for index, path in enumerate(rendered, start=1):
+            page_no = 0
+            for path in rendered:
                 raw = path.read_bytes()
                 if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
                     continue
                 try:
-                    entries.append(_entry(write_generated_asset(raw, "image/png"), index))
+                    try:
+                        pieces = page_normalize.normalize_png(raw)
+                    except Exception:  # noqa: BLE001 - 规范化失败保留原页图
+                        pieces = None
+                    for piece in pieces or [{"png": raw, "changed": False}]:
+                        page_no += 1
+                        extra = {}
+                        if piece.get("changed"):
+                            extra = {"width": piece.get("width"),
+                                     "height": piece.get("height")}
+                        entries.append(_entry(
+                            write_generated_asset(piece.get("png") or raw, "image/png"),
+                            page_no, **extra))
                 except Exception:  # noqa: BLE001 - 单页太大事小，不拖垮整份卷子
                     continue
     except (OSError, subprocess.SubprocessError):
