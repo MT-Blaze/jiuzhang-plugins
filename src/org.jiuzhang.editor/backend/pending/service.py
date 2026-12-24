@@ -187,6 +187,22 @@ def queue_exam_check(batch_id: Any) -> bool:
     return True
 
 
+def queue_evidence_review(batch_id: Any) -> bool:
+    """题目落池后的原页证据复核（daemon 线程；只记诊断，不阻断入库）。"""
+    target = str(batch_id or "").strip()
+    if not target:
+        return False
+    try:
+        from ..ingest.evidence import runner as evidence_runner
+
+        return evidence_runner.queue_batch(target)
+    except Exception:  # noqa: BLE001 - 复核挂接失败绝不拦录题
+        import logging
+
+        logging.getLogger(__name__).exception("原页证据复核挂接失败：%s", target)
+        return False
+
+
 def queue_meta_classify(batch_id: Any) -> bool:
     """题目落池后的 AI 元数据补全（难度/模块/知识点，daemon 线程）。"""
     target = str(batch_id or "").strip()
@@ -442,9 +458,10 @@ def _prepare_document(payload: Any, assets: Any,
     math_wrap.apply_document(document)
     # 未落盘的相对图片引用（如 MinerU 的 ![](images/xxx.jpg)）在入库前统一摘掉：
     # 前端只认 /static、asset:// 等托管地址，留着只会渲染成「（配图未落盘）」。
-    for _field in ("stem", "solution"):
-        if isinstance(document.get(_field), str):
-            document[_field] = strip_relative_images(document[_field])
+    from ..ingest.intake import solution_fields
+    if isinstance(document.get("stem"), str):
+        document["stem"] = strip_relative_images(document["stem"])
+    solution_fields.map_texts(document, strip_relative_images)
     for _option in document.get("options") or []:
         if isinstance(_option, dict) and isinstance(_option.get("content"), str):
             _option["content"] = strip_relative_images(_option["content"])
@@ -520,8 +537,7 @@ def _prepare_document(payload: Any, assets: Any,
 
     if isinstance(document.get("stem"), str):
         document["stem"] = fill_refs(document["stem"])
-    if isinstance(document.get("solution"), str):
-        document["solution"] = fill_refs(document["solution"])
+    solution_fields.map_texts(document, fill_refs)
     for option in document.get("options") or []:
         if isinstance(option, dict) and isinstance(option.get("content"), str):
             option["content"] = fill_refs(option["content"])
@@ -662,17 +678,28 @@ def _merge_solution(pending_id: str, provider_id: str, existing_id: str,
     配图照旧先搬进 ``uploads/`` 再改 URI，因为解析正文里可能引用了池子里的图；
     写库失败就把图搬回去，池子里那条原样留着。
     """
-    body = str(document.get("solution") or "").strip()
+    from ..ingest.intake import solution_fields
+    from ..ingest.answer_extract import solution_text
+
+    body = solution_text(document)
     if not body:
         raise PendingError("这一条没有解析，没有能并成「解法二」的内容")
     mapping = move_assets_to_uploads(item.get("assets") or [], pending_id)
     try:
         rewrite_asset_uris(document, mapping)
         current = backend_client.call("bank.provider", "get_question", existing_id)
-        base = str(current.get("solution") or "")
-        ordinal = str(base).count("**解法") + 1
-        merged = bank_dedupe.append_solution(base, str(document.get("solution") or ""), ordinal)
-        question = backend_client.call("bank.provider", "update_question", existing_id, {"solution": merged})
+        structured = solution_fields.add_solutions(current, document)
+        if structured is not None:
+            patch, ordinal = structured
+            question = backend_client.call(
+                "bank.provider", "update_question", existing_id, patch)
+        else:
+            base = str(current.get("solution") or "")
+            ordinal = str(base).count("**解法") + 1
+            merged = bank_dedupe.append_solution(
+                base, str(document.get("solution") or ""), ordinal)
+            question = backend_client.call(
+                "bank.provider", "update_question", existing_id, {"solution": merged})
     except BaseException:
         restore_assets(mapping)
         raise
@@ -756,8 +783,8 @@ def approve(pending_id: str, provider_id: str, *, force: bool = False,
         if existing:
             patch = {
                 key: document[key]
-                for key in ("stem", "options", "answer", "solution", "type", "difficulty",
-                            "grade", "taxonomy", "tags", "source", "images")
+                for key in ("stem", "options", "answer", "solution", "solutions", "type",
+                            "difficulty", "grade", "taxonomy", "tags", "source", "images")
                 if key in document
             }
             question = backend_client.call("bank.provider", "update_question", existing, patch)

@@ -18,15 +18,15 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .mineru_split import INSTRUCTION_HEAD_RE
+
 # 块/页。2026-11-18 实测：好卷 3.4–10.0（哈九中扣答案页后 3.4、师大附中 6.67、
 # 一中 6.33、庆中 10.0）；台账:141 坏卷 0.1/0.4/0.6。1.0 居中且容得下一页一题。
 # 2026-12-08 分母改「参与切题的页数」后阈值不变（禁止为了放卷过闸把门槛改小）。
 MIN_QUESTION_DENSITY = 1.0
 _DOUBLE_HEAD_RE = re.compile(r"^\s*\d{1,2}\s*[.．、]\s*\d{1,2}\s*[.．、]")
-# 卷首「注意事项」编号列表不是题号：跳过说明区，直到正式大节标题。
-_INSTRUCTION_HEAD_RE = re.compile(
-    r"^\s*#*\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明|"
-    r"试题说明|试卷说明)\s*(?:[:：].*)?$")
+# 卷首说明区（注意事项 / 考生注意 …）编号列表不是题号：单一来源在 mineru_split。
+_INSTRUCTION_HEAD_RE = INSTRUCTION_HEAD_RE
 _SECTION_HEAD_RE = re.compile(
     r"^\s*#*\s*(?:[一二三四五六七八九十]{1,2}\s*[、.．]\s*"
     r"(?:单项选择题|多项选择题|不定项选择题|单选题|多选题|选择题|填空题|解答题|证明题|计算题|应用题)"

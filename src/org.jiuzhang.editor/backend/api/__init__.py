@@ -8,8 +8,8 @@ from . import (
     agents,
     ai_center,
     assets,
+    evidence,
     ingest,
-    layout,
     meta,
     models,
     norm,
@@ -28,7 +28,7 @@ _MODULES = (
     norm,
     norm_console,
     ingest,
-    layout,
+    evidence,
     models,
 )
 

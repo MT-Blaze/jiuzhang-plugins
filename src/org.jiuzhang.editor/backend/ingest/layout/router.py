@@ -17,7 +17,7 @@ from typing import Any, Callable
 
 LAYOUT_AUTO = "auto"
 # 自动永远从 python 起；具体档队列由 catalog 的 plan_layout 数据声明。
-_AUTO_PLAN = ("python", "yolo", "cloud")
+_AUTO_PLAN = ("python", "cloud")
 
 
 def _layout_entries() -> list[dict[str, Any]]:
@@ -54,23 +54,11 @@ def plan(engine: Any) -> tuple[str, ...]:
 
 def default_providers() -> dict[str, Callable[[dict[str, Any]], Any]]:
     """默认实现按需导入：各子模块共用同一份请求结构，互不依赖。"""
-    from . import cloud as layout_cloud, python as layout_python, yolo as layout_yolo
-    from ..recognize import ocr as recognize_ocr
-
-    def ocr(request: dict[str, Any]) -> Any:
-        return recognize_ocr.detect(request["name"], request["data"], request["pages"],
-                                    on_crash=request.get("on_crash"))
-
-    def ocr_medium(request: dict[str, Any]) -> Any:
-        return recognize_ocr.detect(request["name"], request["data"], request["pages"],
-                                    tier="medium", on_crash=request.get("on_crash"))
+    from . import cloud as layout_cloud, python as layout_python
 
     return {
         "python": layout_python.detect,
-        "yolo": layout_yolo.detect,
         "cloud": layout_cloud.detect,
-        "ocr": ocr,
-        "ocr_medium": ocr_medium,
     }
 
 
@@ -86,12 +74,6 @@ async def run_scan(name: str, data: bytes, pages: list[dict[str, Any]],
     版面降级到下一级，别的文件照跑。
     """
     picked = normalize_engine(engine)
-    if picked == LAYOUT_AUTO and not (health or {}).get("has_text_layer"):
-        from ..recognize import ocr as recognize_ocr
-        layout = recognize_ocr.detect(name, data, pages, tier="auto",
-                                      on_crash=on_crash)
-        if layout.get("ok"):
-            return layout
     return await run(name, data, pages, picked, providers, on_crash=on_crash)
 
 

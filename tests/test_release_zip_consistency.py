@@ -105,7 +105,8 @@ class ReleaseZipCheckerTest(unittest.TestCase):
         by_id = {report.plugin_id: report for report in reports}
         self.assertEqual(
             set(by_id),
-            {"org.jiuzhang.bank-engine", "org.jiuzhang.editor", "org.jiuzhang.paper-gen"},
+            {"org.jiuzhang.bank-engine", "org.jiuzhang.editor", "org.jiuzhang.paper-gen",
+             "org.jiuzhang.lecture"},
         )
         for plugin_id, report in by_id.items():
             with self.subTest(plugin_id=plugin_id):

@@ -1,6 +1,6 @@
 """公式图片识别分派：一张公式图送选中席位，按 catalog 步骤名分派出 latex。
 
-通道：ai＝云 VLM 单图、vlm_local＝本地视觉座、mineru/mineru_local＝MinerU；
+通道：ai＝云端 AI OCR 单图、mineru/mineru_local＝MinerU；
 其余座 blocked 显性。失败 ok=False（人话 detail），绝不编造。
 审核重认（公式块定位与裁图）已随 2026-12-15 代码精简退役；
 这里只保留 Word 公式图识别在用的 ``dispatch`` 与整页 MinerU 在用的 ``batch_context``。
@@ -14,7 +14,7 @@ from typing import Any
 
 from ...ai.platform import center as ai_center
 from ...ai.recognition import recognize as ai_recognize
-from . import mineru_extract, mineru_local, mineru_service, vlm_local, vlm_service
+from . import mineru_extract, mineru_local, mineru_service
 
 
 def batch_context(batch_id: str) -> tuple[list[dict[str, Any]], bytes]:
@@ -69,17 +69,6 @@ async def dispatch(entry: dict[str, Any], png: bytes,
         latex = _strip_math(str(outcome["question"].get("stem") or ""))
         return {"ok": bool(latex), "latex": latex,
                 "detail": "" if latex else "云端 AI OCR 返回的公式正文为空"}
-    if step == "vlm_local":
-        ready = await asyncio.to_thread(
-            vlm_service.ensure_ready, str(entry.get("id") or "").removeprefix("vlm_"))
-        if not ready.get("ok"):
-            return {"ok": False, "detail": str(ready.get("detail") or "本地 VLM 不可用")}
-        outcome = await asyncio.to_thread(
-            vlm_local.recognize_image_recovering, png, ready, kind="formula")
-        if not outcome.get("ok"):
-            return {"ok": False, "detail": str(outcome.get("detail") or "本地 VLM 没认出公式")}
-        return {"ok": True, "latex": str(outcome.get("latex") or ""),
-                "detail": "本地 VLM 公式已转写"}
     if step in ("mineru", "mineru_local"):
         if step == "mineru_local":
             ready = await asyncio.to_thread(mineru_service.ensure_ready)
@@ -102,4 +91,4 @@ async def dispatch(entry: dict[str, Any], png: bytes,
                 "detail": "" if latex else "MinerU 返回的公式正文为空"}
     return {"ok": False,
             "detail": str(entry.get("detail") or "")
-            or "选中席位没有可用的公式重认通道，请改选整题座（MinerU/云端 AI OCR/本地VLM）。"}
+            or "选中席位没有可用的公式重认通道，请改选整题座（MinerU/云端 AI OCR）。"}

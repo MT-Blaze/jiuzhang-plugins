@@ -19,6 +19,7 @@
   <link rel="stylesheet" href="layout_q_meta.css">
   <!-- 源码卡片首行的【添加配图】【新增切题】小按钮（可整块下架）。 -->
   <link rel="stylesheet" href="src_card_tools.css">
+  <link rel="stylesheet" href="src_solutions.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
   <link rel="stylesheet" href="panel.css">
@@ -86,7 +87,7 @@
               <span class="ed-engine-label">版面引擎</span>
               <select class="ed-engine-select" id="edLayoutEngine">
                 <option value="auto" selected
-                        title="自动：图片卷先本地 OCR 切题，不达标退回文本层 → 本机 YOLO → 云端。">自动</option>
+                        title="自动：PDF 有文本层走本地文本层，否则交云端 AI OCR 整页识图。">自动</option>
               </select>
             </label>
             <label class="ed-engine">
@@ -316,24 +317,6 @@
           <button type="button" class="ep-btn" id="epAiOverwriteCancel">取消</button>
           <button type="button" class="ep-btn" id="epAiOverwriteSkip">跳过人工修改</button>
           <button type="button" class="ep-btn ep-btn-primary" id="epAiOverwriteOk">覆盖</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 本地 YOLO 模型按需下载（可整块下架）：只在选【YOLO】且本机无模型时出现。
-         模型文件绝不进插件包，下载落当前工作区插件目录的 models/。 -->
-    <div class="ep-modal" id="edModelModal" role="dialog" aria-modal="true"
-         aria-labelledby="edModelTitle" hidden>
-      <div class="ep-modal-card ep-model-card">
-        <h3 class="ep-modal-title" id="edModelTitle">下载本地 YOLO 版面模型</h3>
-        <p class="ep-modal-text" id="edModelNote">本地还没有版面模型，可下载满血版，或暂不下载交云端。</p>
-        <div class="ep-model-progress" id="edModelProgress" hidden>
-          <span id="edModelProgressText">正在下载…</span>
-          <div class="ep-model-bar"><i id="edModelBar"></i></div>
-        </div>
-        <div class="ep-actions ep-model-actions">
-          <button type="button" class="ep-btn ep-btn-primary" id="edModelFull">下载满血版</button>
-          <button type="button" class="ep-btn ep-btn-ghost" id="edModelCancel">暂不下载，交云端</button>
         </div>
       </div>
     </div>
@@ -799,6 +782,7 @@
   <script src="ui_tex_complete.js"></script>
   <script src="ui_image_tools.js"></script>
   <script src="src_card_tools.js"></script>
+  <script src="ui_src_solutions.js"></script>
   <script src="ui_src_fields.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
@@ -814,7 +798,6 @@
   <script src="core_save.js"></script>
   <script src="ui_approve.js"></script>
   <script src="ui_modal.js"></script>
-  <script src="ui_model.js"></script>
   <!-- 模型配置页（可整块下架）：删这一行、上面那颗按钮与视图段、panel_model_config.css 即可；
        下拉静态只剩「自动」，解析照走自动分流。 -->
   <script src="ui_model_table.js"></script><script src="ui_model_install.js"></script><script src="ui_model_config.js"></script>

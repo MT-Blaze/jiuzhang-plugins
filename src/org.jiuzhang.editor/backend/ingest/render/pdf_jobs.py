@@ -13,7 +13,8 @@ from typing import Any, Callable
 
 from . import furniture as page_furniture
 from . import page_normalize
-from .common import PDF_CROP_DPI, PDF_RENDER_DPI
+from .common import (FINGERPRINT_DPI, FINGERPRINT_MAX_HEIGHT,
+                     FINGERPRINT_WIDTH, PDF_CROP_DPI, PDF_RENDER_DPI)
 from .pdf import _pdfium, _pdftotext_words, _png_from_bitmap
 from .regions import _ink_rows, _pdf_text_lines, _question_regions
 
@@ -659,6 +660,170 @@ def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
         document.close()
 
 
-__all__ = ["crop_regions_raw", "normalize_for_ocr_raw", "page_count_raw",
-           "page_digest_raw", "page_lines_raw", "page_pngs_raw", "page_snapshot",
+def _normalized_box(value: Any) -> list[float] | None:
+    """版面 bbox → 归一坐标；接受 0–1 或 0–1000 两种写法，越界一律 None。"""
+    if not isinstance(value, (list, tuple)) or len(value) != 4:
+        return None
+    try:
+        numbers = [float(item) for item in value]
+    except (TypeError, ValueError):
+        return None
+    import math
+
+    if any(not math.isfinite(item) for item in numbers):
+        return None
+    if max(numbers) > 1.0:
+        if max(numbers) > 1000.0:
+            return None
+        numbers = [item / 1000.0 for item in numbers]
+    x0, y0, x1, y1 = numbers
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    if x0 < 0 or y0 < 0 or x1 > 1 or y1 > 1 or x1 <= x0 or y1 <= y0:
+        return None
+    if (x1 - x0) * (y1 - y0) > 0.92:
+        return None
+    return [x0, y0, x1, y1]
+
+
+def crop_boxes_raw(data: bytes, boxes: list[dict[str, Any]], out_dir: Path,
+                   dpi: int = 150, progress: Progress = None) -> dict[str, Any]:
+    """按归一化 bbox 从原 PDF 页面裁图（最多 32 块、单块像素封顶）。"""
+    if _pdfium is None:
+        return {"crops": [], "warnings": [_MISSING_CROP]}
+    if not isinstance(boxes, list) or not boxes:
+        return {"crops": [], "warnings": ["没有可裁剪的版面框"]}
+    dpi = max(72, min(200, int(dpi or 150)))
+    try:
+        document = _pdfium.PdfDocument(data)
+    except Exception as error:  # noqa: BLE001
+        return {"crops": [], "warnings": [f"原 PDF 打不开，无法裁图（{error}）"]}
+    made: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    try:
+        total = len(document)
+        for index, item in enumerate(boxes[:32]):
+            if not isinstance(item, dict):
+                warnings.append(f"第 {index + 1} 块版面框格式不对，已跳过")
+                continue
+            key = str(item.get("key") or f"box_{index}")
+            try:
+                page_no = int(item.get("page") or 0)
+            except (TypeError, ValueError):
+                page_no = 0
+            bbox = _normalized_box(item.get("bbox"))
+            if page_no < 1 or page_no > total or not bbox:
+                warnings.append(f"{key} 页码或版面框无效，已跳过裁剪")
+                continue
+            _mark(progress, page_no, "crop")
+            try:
+                page = document[page_no - 1]
+                try:
+                    page_width, page_height = (float(v) for v in page.get_size())
+                    x0, y0, x1, y1 = bbox
+                    left = x0 * page_width
+                    right = (1.0 - x1) * page_width
+                    top = y0 * page_height
+                    bottom = (1.0 - y1) * page_height
+                    if page_width <= 0 or page_height <= 0:
+                        raise ValueError("页面尺寸无效")
+                    bitmap = page.render(scale=dpi / 72.0,
+                                         crop=(left, bottom, right, top))
+                    try:
+                        width = int(bitmap.width)
+                        height = int(bitmap.height)
+                        if width <= 0 or height <= 0 or width * height > 4_000_000:
+                            raise ValueError("裁块过大")
+                        png = _png_from_bitmap(bitmap)
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+            except Exception as error:  # noqa: BLE001
+                warnings.append(f"{key} 裁剪失败（{error}）")
+                continue
+            name = _save_png(out_dir, "box_%03d.png" % index, png)
+            made.append({"key": key, "page": page_no, "bbox": bbox,
+                         "png": name, "width": width, "height": height})
+        return {"crops": made, "warnings": warnings}
+    finally:
+        document.close()
+
+
+def _gray_grid(png: bytes, width: int, height: int) -> tuple[int, int, bytes] | None:
+    """72dpi 页图 → 固定列数灰度网格（0–255），用于低分辨率像素比对。"""
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png)) as image:
+            gray = image.convert("L")
+            grid_h = max(1, min(FINGERPRINT_MAX_HEIGHT,
+                                int(round(FINGERPRINT_WIDTH * height / float(width)))))
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", 1)
+            small = gray.resize((FINGERPRINT_WIDTH, grid_h), resample)
+            return FINGERPRINT_WIDTH, grid_h, bytes(small.tobytes())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def page_fingerprints_raw(data: bytes, pages: list[int] | None = None,
+                          max_pages: int = 80,
+                          progress: Progress = None) -> dict[str, Any]:
+    """原 PDF 逐页出 72dpi 灰度网格指纹；页数封顶，坏页跳过并记警告。"""
+    if _pdfium is None:
+        return {"pages": [], "total_pages": 0, "warnings": [_MISSING_OCR_RENDER]}
+    try:
+        document = _pdfium.PdfDocument(data)
+    except Exception as error:  # noqa: BLE001
+        return {"pages": [], "total_pages": 0,
+                "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"]}
+    out: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    try:
+        total = len(document)
+        cap = max(1, int(max_pages or 80))
+        if pages:
+            wanted = sorted({int(value) for value in pages
+                             if isinstance(value, (int, float)) and int(value) > 0})[:cap]
+        else:
+            wanted = list(range(1, min(total, cap) + 1))
+        for page_no in wanted:
+            if page_no > total:
+                continue
+            _mark(progress, page_no, "fingerprint")
+            try:
+                page = document[page_no - 1]
+                try:
+                    bitmap = page.render(scale=FINGERPRINT_DPI / 72.0)
+                    try:
+                        width = int(bitmap.width)
+                        height = int(bitmap.height)
+                        png = _png_from_bitmap(bitmap)
+                    finally:
+                        bitmap.close()
+                finally:
+                    page.close()
+            except Exception as error:  # noqa: BLE001
+                warnings.append(f"第 {page_no} 页指纹渲染失败（{error}）")
+                continue
+            grid = _gray_grid(png, width, height)
+            if grid is None:
+                warnings.append(f"第 {page_no} 页指纹缩放失败")
+                continue
+            grid_w, grid_h, values = grid
+            out.append({"page": page_no, "width": width, "height": height,
+                        "grid_w": grid_w, "grid_h": grid_h,
+                        "values": values.hex()})
+        return {"pages": out, "total_pages": total, "warnings": warnings}
+    finally:
+        document.close()
+
+
+__all__ = ["crop_boxes_raw", "crop_regions_raw", "normalize_for_ocr_raw",
+           "page_count_raw", "page_digest_raw", "page_fingerprints_raw",
+           "page_lines_raw", "page_pngs_raw", "page_snapshot",
            "render_pages_raw", "split_pdf_raw", "text_health_raw"]

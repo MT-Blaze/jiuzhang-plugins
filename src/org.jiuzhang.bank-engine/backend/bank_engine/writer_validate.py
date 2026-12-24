@@ -79,6 +79,18 @@ def validate_question(conn: sqlite3.Connection, question: Any) -> None:
             problems.append("模块与学科不匹配")
     if len(prompt_text(question)) > 5000:
         problems.append("问法文字过长（上限 5000 字）")
+    solution_rows = list(getattr(question, "solutions", ()) or ())
+    if len(solution_rows) > 8:
+        problems.append("解析最多 8 条")
+    for index, row in enumerate(solution_rows):
+        content = str(getattr(row, "content", "") or "")
+        if not content.strip():
+            problems.append(f"第 {index + 1} 条解析不能为空")
+        elif len(content) > 50000:
+            problems.append(f"第 {index + 1} 条解析过长（上限 50000 字）")
+        title = str(getattr(row, "title", "") or "")
+        if len(title) > 80:
+            problems.append(f"第 {index + 1} 条解析标题过长（上限 80 字）")
     if not 1 <= ordinal_of(question) <= 99:
         problems.append("问法序号必须在 1–99 之间")
     image_options = {

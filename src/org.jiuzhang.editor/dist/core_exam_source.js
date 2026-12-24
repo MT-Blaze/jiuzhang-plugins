@@ -20,6 +20,214 @@
     return { start: start, end: stop + end.length, body: text.slice(bodyAt, stop) };
   }
 
+  // ---------- 一题多解：源码里多条 \begin{analysis} + 可选标题注释 ----------
+  // 标题用 TeX 注释行 `% jzo-solution-title: 解法一` 存在 analysis 正文首行，
+  // 不进排版、不污染正文；没有标题时与旧单解源码逐字一致。
+  var SOLUTION_TITLE_RE = /^[ \t]*(?:\r?\n)?[ \t]*%[ \t]*jzo-solution-title[ \t]*:[ \t]*([^\r\n]*)(?:\r?\n)?/;
+  var SOLUTION_TITLE_PREFIX = "% jzo-solution-title: ";
+
+  function analysisSpans(text) {
+    var src = String(text == null ? "" : text).replace(/\r\n/g, "\n");
+    var out = [];
+    var from = 0;
+    var beginTag = "\\begin{analysis}";
+    var endTag = "\\end{analysis}";
+    while (from < src.length) {
+      var start = src.indexOf(beginTag, from);
+      if (start < 0) break;
+      var bodyStart = start + beginTag.length;
+      var stop = src.indexOf(endTag, bodyStart);
+      if (stop < 0) break;
+      var end = stop + endTag.length;
+      var body = src.slice(bodyStart, stop);
+      var title = "";
+      var contentStart = bodyStart;
+      var head = SOLUTION_TITLE_RE.exec(body);
+      if (head) {
+        title = String(head[1] || "").trim();
+        contentStart = bodyStart + head[0].length;
+      }
+      var content = src.slice(contentStart, stop)
+        .replace(/^\r?\n/, "").replace(/\r?\n[ \t]*$/, "").trim();
+      out.push({
+        start: start, end: end, bodyStart: bodyStart, bodyEnd: stop,
+        contentStart: contentStart, title: title, content: content
+      });
+      from = end;
+    }
+    return out;
+  }
+
+  function buildAnalysisBlock(title, content) {
+    var cleanTitle = String(title == null ? "" : title).replace(/[\r\n]+/g, " ").trim();
+    var cleanContent = String(content == null ? "" : content).trim();
+    return "\\begin{analysis}\n"
+      + (cleanTitle ? SOLUTION_TITLE_PREFIX + cleanTitle + "\n" : "")
+      + cleanContent + "\n\\end{analysis}";
+  }
+
+  function legacyAnswerFor(parsed) {
+    return String((parsed && parsed.answer) || "").trim();
+  }
+
+  function replaceSpanText(text, spans, index, replacement) {
+    if (!spans.length || index < 0 || index >= spans.length) return text;
+    var span = spans[index];
+    return text.slice(0, span.start) + replacement + text.slice(span.end);
+  }
+
+  function replaceAnalysisContent(text, index, value) {
+    var spans = analysisSpans(text);
+    if (!spans.length || index < 0 || index >= spans.length) return text;
+    var span = spans[index];
+    return replaceSpanText(text, spans, index,
+      buildAnalysisBlock(span.title, value));
+  }
+
+  function replaceSolutionTitle(text, index, title) {
+    var spans = analysisSpans(text);
+    if (!spans.length || index < 0 || index >= spans.length) return text;
+    var span = spans[index];
+    return replaceSpanText(text, spans, index,
+      buildAnalysisBlock(title, span.content));
+  }
+
+  function rewriteBlocks(text, spans, blocks) {
+    if (!spans.length) return text;
+    var start = spans[0].start;
+    var end = spans[spans.length - 1].end;
+    return normalizeEnvSpacing(text.slice(0, start) + blocks.join("\n") + text.slice(end));
+  }
+
+  function solutionBlocksOf(text) {
+    return analysisSpans(text).map(function (span) {
+      return text.slice(span.start, span.end);
+    });
+  }
+
+  function convertLegacySolutionForAdd(text) {
+    var legacy = matchEnv(text, "solution");
+    if (!legacy) return text;
+    var parsed = parseExamSource(text);
+    var answerEnv = "\\begin{answer}\n" + legacyAnswerFor(parsed) + "\n\\end{answer}";
+    var primary = buildAnalysisBlock("", parsed.analysis || "");
+    return normalizeEnvSpacing(
+      text.slice(0, legacy.start) + answerEnv + "\n" + primary
+      + text.slice(legacy.end));
+  }
+
+  function addSolutionAtEnd(text) {
+    var spans = analysisSpans(text);
+    if (!spans.length) {
+      if (matchEnv(text, "solution")) return addSolutionAtEnd(convertLegacySolutionForAdd(text));
+      var answerEnv = matchEnv(text, "answer")
+        ? "" : "\\begin{answer}\n\n\\end{answer}\n";
+      var tail = answerEnv + buildAnalysisBlock("", "") + "\n" + buildAnalysisBlock("", "");
+      return normalizeEnvSpacing(text.trim()
+        ? text.replace(/\s+$/, "") + "\n\n" + tail + "\n"
+        : tail + "\n");
+    }
+    var last = spans[spans.length - 1];
+    var before = text.slice(0, last.end).replace(/[ \t\r\n]+$/, "");
+    var after = text.slice(last.end).replace(/^[ \t\r\n]+/, "");
+    return normalizeEnvSpacing(
+      before + "\n" + buildAnalysisBlock("", "") + (after ? "\n" + after : "\n"));
+  }
+
+  function removeSolutionAt(text, index) {
+    var spans = analysisSpans(text);
+    if (spans.length <= 1 || index < 0 || index >= spans.length) return text;
+    var span = spans[index];
+    var start = span.start;
+    var end = span.end;
+    if (start > 0 && text.charAt(start - 1) === "\n") start -= 1;
+    else if (end < text.length && text.charAt(end) === "\n") end += 1;
+    return normalizeEnvSpacing(text.slice(0, start) + text.slice(end));
+  }
+
+  function moveSolutionAt(text, index, delta) {
+    var spans = analysisSpans(text);
+    var target = index + delta;
+    if (spans.length < 2 || index < 0 || index >= spans.length
+        || target < 0 || target >= spans.length) return text;
+    var blocks = solutionBlocksOf(text);
+    var moved = blocks.splice(index, 1)[0];
+    blocks.splice(target, 0, moved);
+    return rewriteBlocks(text, spans, blocks);
+  }
+
+  function promoteSolutionAt(text, index) {
+    var spans = analysisSpans(text);
+    if (spans.length < 2 || index <= 0 || index >= spans.length) return text;
+    var blocks = solutionBlocksOf(text);
+    var moved = blocks.splice(index, 1)[0];
+    blocks.unshift(moved);
+    return rewriteBlocks(text, spans, blocks);
+  }
+
+  function setSolutionEntries(text, entries) {
+    var clean = [];
+    (Array.isArray(entries) ? entries : []).forEach(function (entry) {
+      if (!entry || typeof entry !== "object") return;
+      var content = String(entry.content == null ? "" : entry.content).trim();
+      if (!content) return;
+      clean.push({
+        title: String(entry.title == null ? "" : entry.title).trim(),
+        content: content,
+        is_primary: entry.is_primary === true
+      });
+    });
+    if (!clean.length) return text;
+    var primary = 0;
+    for (var i = 0; i < clean.length; i += 1) {
+      if (clean[i].is_primary) { primary = i; break; }
+    }
+    if (primary > 0) clean.unshift(clean.splice(primary, 1)[0]);
+    var blocks = clean.map(function (entry) {
+      return buildAnalysisBlock(entry.title, entry.content);
+    });
+    var source = String(text == null ? "" : text);
+    var spans = analysisSpans(source);
+    if (!spans.length && matchEnv(source, "solution")) {
+      source = convertLegacySolutionForAdd(source);
+      spans = analysisSpans(source);
+    }
+    if (spans.length) {
+      return normalizeEnvSpacing(
+        source.slice(0, spans[0].start) + blocks.join("\n")
+        + source.slice(spans[spans.length - 1].end));
+    }
+    return normalizeEnvSpacing(
+      source.replace(/\s+$/, "") + (source.trim() ? "\n" : "") + blocks.join("\n") + "\n");
+  }
+
+  function solutionEntries(question) {
+    var q = question || {};
+    var raw = Array.isArray(q.solutions) ? q.solutions : [];
+    var entries = [];
+    raw.forEach(function (item) {
+      if (!item || typeof item !== "object") return;
+      var content = String(item.content == null ? "" : item.content).trim();
+      if (!content) return;
+      entries.push({
+        title: String(item.title == null ? "" : item.title).trim(),
+        content: content,
+        is_primary: item.is_primary === true
+      });
+    });
+    if (!entries.length) {
+      var single = String(q.solution == null ? "" : q.solution).trim();
+      return [{ title: "", content: single, is_primary: true }];
+    }
+    var primary = 0;
+    for (var i = 0; i < entries.length; i += 1) {
+      if (entries[i].is_primary) { primary = i; break; }
+    }
+    if (primary > 0) entries.unshift(entries.splice(primary, 1)[0]);
+    entries.forEach(function (entry, pos) { entry.is_primary = pos === 0; });
+    return entries;
+  }
+
   function splitChoices(body) {
     var found = matchEnv(body, "choices");
     if (!found) return { rest: body, items: [], found: false };
@@ -96,6 +304,7 @@
     var src = String(text == null ? "" : text).replace(/\r\n/g, "\n");
     var result = {
       env: "", stem: "", choices: [], answer: "", analysis: "", stray: "",
+      solution_title: "", solutions: [],
       hasChoices: false, hasFillin: false, hasSolution: false, multi: false, type: "", errors: []
     };
     var question = matchEnv(src, "question");
@@ -194,6 +403,17 @@
       }
     } else {
       result.errors.push("缺少 \\begin{solution} 或 \\begin{answer} / \\begin{analysis}");
+    }
+
+    var allSpans = analysisSpans(src);
+    if (allSpans.length) {
+      result.analysis = allSpans[0].content;
+      result.solution_title = allSpans[0].title;
+      result.solutions = allSpans.map(function (span, position) {
+        return { title: span.title, content: span.content, is_primary: position === 0 };
+      });
+    } else if (result.analysis) {
+      result.solutions = [{ title: "", content: result.analysis, is_primary: true }];
     }
 
     // 判据二（标题缺失时）：答案里有 2 个以上选项字母 → 多选。标题命中就不降级。
@@ -417,8 +637,16 @@
     } else {
       out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n";
     }
-    return normalizeEnvSpacing(out + "\\begin{answer}\n" + answerBlock(item) + "\n\\end{answer}\n"
-      + "\\begin{analysis}\n" + analysisBlock(item) + "\n\\end{analysis}\n");
+    var entries = solutionEntries(item);
+    var answerEnv = "\\begin{answer}\n" + answerBlock(item) + "\n\\end{answer}\n";
+    if (entries.length === 1 && !entries[0].title) {
+      return normalizeEnvSpacing(out + answerEnv
+        + "\\begin{analysis}\n" + entries[0].content + "\n\\end{analysis}\n");
+    }
+    var blocks = entries.map(function (entry) {
+      return buildAnalysisBlock(entry.title, entry.content);
+    });
+    return normalizeEnvSpacing(out + answerEnv + blocks.join("\n") + "\n");
   }
 
   /**
@@ -459,6 +687,17 @@
         content: value,
         final: value
       };
+    }
+    var entries = (parsed.solutions || []).filter(function (entry) {
+      return entry && String(entry.content || "").trim();
+    });
+    if (entries.length > 1 || (entries.length === 1 && entries[0].title)) {
+      patch.solutions = entries.map(function (entry, index) {
+        var out = { content: entry.content, is_primary: index === 0 };
+        if (entry.title) out.title = entry.title;
+        return out;
+      });
+      patch.solution = entries[0].content;
     }
     return { ok: true, errors: [], patch: patch };
   }
@@ -501,8 +740,8 @@
 
   /** 答案/解析尾段（新格式 answer+analysis，旧格式 solution）在源码里的覆盖区间。 */
   function solutionTailSpan(text) {
-    var spans = [matchEnv(text, "answer"), matchEnv(text, "analysis"),
-      matchEnv(text, "solution")].filter(Boolean);
+    var spans = [matchEnv(text, "answer"), matchEnv(text, "solution")]
+      .concat(analysisSpans(text)).filter(Boolean);
     if (!spans.length) return null;
     var start = spans[0].start;
     var end = spans[0].end;
@@ -537,10 +776,21 @@
    */
 
     return {
+      addSolution: addSolutionAtEnd,
+      analysisBlock: analysisBlock,
+      analysisSpans: analysisSpans,
       answerLetters: answerLetters,
       answerBlock: answerBlock,
-      analysisBlock: analysisBlock,
+      buildAnalysisBlock: buildAnalysisBlock,
       buildExamSource: buildExamSource,
+      convertLegacySolutionForAdd: convertLegacySolutionForAdd,
+      moveSolution: moveSolutionAt,
+      promoteSolution: promoteSolutionAt,
+      removeSolution: removeSolutionAt,
+      replaceAnalysis: replaceAnalysisContent,
+      replaceSolutionTitle: replaceSolutionTitle,
+      setSolutionEntries: setSolutionEntries,
+      solutionEntries: solutionEntries,
       detectType: detectType,
       displayStem: displayStem,
       ensureChoiceBracket: ensureChoiceBracket,

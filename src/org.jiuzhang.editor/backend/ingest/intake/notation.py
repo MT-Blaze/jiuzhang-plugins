@@ -504,6 +504,5 @@ def normalize_document_parens(document: Any) -> None:
                 answer[key] = normalize_parens(value)
     elif isinstance(answer, str):
         document["answer"] = normalize_parens(answer)
-    solution = document.get("solution")
-    if isinstance(solution, str):
-        document["solution"] = normalize_parens(solution)
+    from . import solution_fields
+    solution_fields.map_texts(document, normalize_parens)

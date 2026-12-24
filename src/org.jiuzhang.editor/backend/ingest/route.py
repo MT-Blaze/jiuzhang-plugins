@@ -35,7 +35,10 @@ INGEST_BAD_RATE_THRESHOLD = recognize_router.BAD_RATE_THRESHOLD
 # 它们，但也不能因为没带就把云端真相丢掉——B-003 就是重切一次就把整卷结果弄没了。
 _STICKY_KEYS = ("failures", "progress", "whole_markdown", "whole_markdown_sha",
                 "markdown_questions", "mineru_questions", "missing_local",
-                "stem_sources", "whole_text", "whole_text_repairs")
+                "stem_sources", "whole_text", "whole_text_repairs",
+                "mineru_bundle_validation", "mineru_pages_rejected",
+                "mineru_pages_recovered", "mineru_figure_crops",
+                "mineru_figure_slots", "mineru_page_checks", "evidence_review")
 
 
 def save_route(service: Any, batch_id: str, route: dict[str, Any]) -> None:
@@ -776,17 +779,26 @@ async def fill_scan_batch(
                     if int(fresh.get("total") or 0) > 0:
                         stats = _stats_payload(fresh, latest, route)
                         cloud_total = int(route.get("mineru_questions") or 0)
+                        persisted = int(route.get("persisted_questions") or 0)
                         if cloud_total > 0:
-                            stats["total"] = cloud_total
                             stats["mineru_total"] = cloud_total
+                        if persisted > 0:
+                            stats["total"] = persisted
+                        elif cloud_total > 0:
+                            stats["total"] = cloud_total
                         route["stats"] = stats
                         log_stats(fresh)
                 except Exception:  # noqa: BLE001 - 统计读不通不能打断返回
                     pass
-                built = int(route.get("mineru_questions") or 0)
+                built = int(route.get("persisted_questions")
+                            or route.get("mineru_questions") or 0)
+                missing_nos = route.get("missing_question_nos") or []
                 if outcome.get("ok") and built > 0:
                     route["note"] = ("已按整卷题单建 %d 题，可在原卷视图对照核对。"
                                      % built)
+                    if missing_nos:
+                        route["note"] += "缺题：第 %s 题。" % "、".join(
+                            str(number) for number in missing_nos)
                 else:
                     detail = str((outcome or {}).get("detail") or "").strip()
                     if detail:
@@ -815,12 +827,20 @@ async def fill_scan_batch(
         fresh = ingest_quality.triage_documents([item.get("question") for item in latest])
         if int(fresh.get("total") or 0) > 0:
             stats = _stats_payload(fresh, latest, filled)
-            # X 驱动：整卷分母以 MinerU 认出的题数为准；本地缺图单独成一项，
-            # 不与「坏题」混在一起（题本身是完整的，缺的是本地对照图）。
+            # X 驱动：整卷分母以 MinerU 认出的题数为准；stats.total 用真实落库数，
+            # 本地缺图单独成一项，不与「坏题」混在一起。
             cloud_total = int(filled.get("mineru_questions") or 0)
+            persisted = int(filled.get("persisted_questions")
+                            or route.get("persisted_questions") or 0)
             if cloud_total > 0:
-                stats["total"] = cloud_total
                 stats["mineru_total"] = cloud_total
+            if persisted > 0:
+                stats["total"] = persisted
+            elif cloud_total > 0:
+                stats["total"] = cloud_total
+            missing_nos = filled.get("missing_question_nos") or []
+            if missing_nos:
+                stats["missing_question_nos"] = list(missing_nos)
             missing_local = filled.get("missing_local") or []
             if missing_local:
                 stats["missing_local"] = len(missing_local)

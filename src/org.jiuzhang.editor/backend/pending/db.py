@@ -51,7 +51,7 @@ POOL_ASSET_PREFIX = "cimg_"
 POOL_ASSET_RE = re.compile(r"^cimg_[0-9a-f]{16}\.(?:png|jpg|webp)$")
 POOL_ASSET_URI_PREFIX = "/static/pool/"
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 MAX_BATCH_QUESTIONS = 500
 
 # 配图的口径与 uploads 那条通道保持一致：只认 PNG / JPEG / WebP 的魔数，
@@ -244,6 +244,36 @@ CREATE TABLE IF NOT EXISTS pool_actions (
     created_at  TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pool_actions_item ON pool_actions (item_id, created_at);
+-- 原页证据复核（v15）：疑点驱动、只报不改；独立存放，绝不回写题目正文。
+-- status 记复核结论（pending/match/mismatch/uncertain/skipped/text_only/cancelled），
+-- decision 留给老师采用/忽略（''/adopted/ignored），建议单独存 suggestion。
+CREATE TABLE IF NOT EXISTS evidence_reviews (
+    id               TEXT PRIMARY KEY,
+    batch_id         TEXT NOT NULL,
+    pending_id       TEXT NOT NULL DEFAULT '',
+    run_id           TEXT NOT NULL DEFAULT '',
+    question_no      TEXT NOT NULL DEFAULT '',
+    field            TEXT NOT NULL,
+    kind             TEXT NOT NULL,
+    severity         TEXT NOT NULL DEFAULT 'warn',
+    original_excerpt TEXT NOT NULL DEFAULT '',
+    current_text     TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'pending',
+    suggestion       TEXT NOT NULL DEFAULT '',
+    evidence         TEXT NOT NULL DEFAULT '',
+    reason           TEXT NOT NULL DEFAULT '',
+    crops_json       TEXT NOT NULL DEFAULT '[]',
+    meta_json        TEXT NOT NULL DEFAULT '{}',
+    decision         TEXT NOT NULL DEFAULT '',
+    model            TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    checked_at       TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_reviews_batch
+    ON evidence_reviews (batch_id, pending_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_evidence_reviews_item
+    ON evidence_reviews (pending_id, created_at);
 """ + _PICK_STATS_DDL + _REGION_PICK_STATS_DDL
 
 
@@ -440,6 +470,8 @@ _POOL_TABLES = ("duplicate_pool", "pool_actions")
 # 频次表（v12 学校 / v13 地区）：与上面几张同属「本轮新长出来的表」，
 # 半成品库靠同一个补建分支收口。
 _PICK_STATS_TABLES = ("school_pick_stats", "region_pick_stats")
+# 原页证据复核表（v15）：与上面同属「本轮新长出来的表」，半成品库靠补建分支收口。
+_EVIDENCE_TABLES = ("evidence_reviews",)
 
 
 def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
@@ -449,7 +481,7 @@ def _ensure_dedupe_columns(con: sqlite3.Connection) -> None:
     全是读 + 至多两条补列语句，缺省时零写入，不抢 WAL 写锁。
     """
     names = _table_names(con)
-    if not set(_DEDUPE_TABLES + _POOL_TABLES + _PICK_STATS_TABLES) <= names:
+    if not set(_DEDUPE_TABLES + _POOL_TABLES + _PICK_STATS_TABLES + _EVIDENCE_TABLES) <= names:
         # 表整个不存在（开发期拿半成品库跑过）：把 _SCHEMA 里那两句
         # ``CREATE TABLE IF NOT EXISTS`` 补上——全是 IF NOT EXISTS，已有对象一律不动。
         for statement in _SCHEMA.strip().split(";"):
@@ -518,6 +550,8 @@ def _ensure_schema(con: sqlite3.Connection) -> None:
         _migrate_v12_region_pick_stats(con)
     if version < 14:
         _migrate_v13_source_sha(con)
+    if version < 15:
+        _migrate_v14_evidence_reviews(con)
     # 次序号的索引必须等迁移把列补上再建：
     # 老库里还没有 seq 这一列，先建索引就是一句「no such column: seq」，
     # 整个服务起不来。
@@ -750,6 +784,14 @@ def _migrate_v13_source_sha(con: sqlite3.Connection) -> None:
         if digest:
             con.execute("UPDATE batches SET source_sha256 = ? WHERE batch_id = ?",
                         (digest, row["batch_id"]))
+
+
+def _migrate_v14_evidence_reviews(con: sqlite3.Connection) -> None:
+    """v14 → v15：新增原页证据复核表（纯增量，不碰任何既有行）。"""
+    for statement in _SCHEMA.strip().split(";"):
+        text = statement.strip()
+        if "evidence_reviews" in text and text.upper().startswith("CREATE"):
+            con.execute(text)
 
 
 def _migrate_v2_columns(con: sqlite3.Connection) -> None:

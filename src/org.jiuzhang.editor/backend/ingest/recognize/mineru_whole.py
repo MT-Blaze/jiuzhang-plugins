@@ -21,7 +21,16 @@ from ..render import pdf as page_pdf
 from . import mineru_download
 from . import mineru_extract
 from . import shared as recognize_shared
+from . import ai_backfill
+from . import pdf_question_text
 from . import whole_text
+from . import mineru_badpages, mineru_blocks, mineru_figures, mineru_verify
+from .mineru_stage import (PIPELINE_PDF, PIPELINE_WORD, STAGE_LABELS,
+                           WAIT_LABELS, budget_text as _budget_text,
+                           event_text, stage_label, stage_phase, stage_snapshot)
+from .mineru_stitch import (namespace_part as _namespace_part,
+                            part_files as _part_files,
+                            stitch_outcomes)
 from .whole_anchor import (HEAD_RE, attach_option_images,
                            attach_solution_images, attach_stem_images,
                            batch_page_images, document_of_with_images,
@@ -41,90 +50,7 @@ MAX_WHOLE_BYTES = 200 * 1024 * 1024
 WHOLE_STEP = "识别·MinerU（整卷）"
 MISSING_STEP = "整卷识别·漏切"
 BACKFILL_STEP = "答案回填"
-PIPELINE_PDF = "PDF整卷→MinerU 云端"
-PIPELINE_WORD = "Word 整卷→MinerU 云端"
 WORD_ETA_TEXT = "预计 3–10 分钟，上限 30 分钟"
-STAGE_LABELS = {
-    "apply": "申请上传地址",
-    "upload": "上传原文件",
-    "download": "下载结果包",
-    "unpack": "解压结果包",
-    "done": "结果包已下载，准备拆题",
-}
-# 等待期 state 翻人话：排队/解析中/其他原样注明。
-WAIT_LABELS = {
-    "": "云端排队中", "pending": "云端排队中", "queued": "云端排队中",
-    "waiting": "云端排队中", "running": "云端解析中",
-    "converting": "云端解析中", "processing": "云端解析中",
-}
-
-
-def stage_label(stage: str, state: str = "") -> str:
-    """MinerU 阶段 → 老师看得懂的短语；未知 state 原样挂出，绝不吞成空白。"""
-    if stage == "wait":
-        return WAIT_LABELS.get(state, "云端处理中（%s）" % state if state else "云端排队中")
-    return STAGE_LABELS.get(stage, stage or "云端处理中")
-
-
-def stage_phase(stage: str, attempt: int = 0,
-                prefix: str = "mineru_whole") -> str:
-    """阶段 → 进度栏 phase：下载按「第几次」分开，重试时人眼能看出是新的一轮。"""
-    if stage == "download" and attempt:
-        return "%s_download_%d" % (prefix, attempt)
-    return prefix + "_" + (stage or "wait")
-
-
-def _budget_text(seconds: int) -> str:
-    if seconds >= 60 and seconds % 60 == 0:
-        return "%d 分钟" % (seconds // 60)
-    return "%d 秒" % seconds
-
-
-def event_text(event: dict[str, Any]) -> str:
-    """结果包阶段事件 → 老师看得懂的一行：第几次、用了多久、收了多少、总预算。"""
-    data = event if isinstance(event, dict) else {}
-    stage = str(data.get("stage") or "")
-    state = str(data.get("state") or "")
-    attempt = int(data.get("attempt") or 0)
-    attempts = int(data.get("attempts") or 0)
-    # 只有下载/解压这两步分「第几次」；收口那行不该挂次数，免得读成还在重试。
-    rounds = ("第 %d/%d 次" % (attempt, attempts)
-              if attempts and stage in ("download", "unpack") else "")
-    reason = str(data.get("reason") or "").strip()
-    if state == "retry":
-        return "结果包下载重试（%s）：%s" % (rounds or "下一次", reason or "本次没取回来")
-    parts = [stage_label(stage, state)]
-    if rounds:
-        parts.append(rounds)
-    received = int(data.get("received") or 0)
-    total = int(data.get("total") or 0)
-    if received:
-        parts.append("已收 %s%s" % (mineru_download.size_text(received),
-                                   "/" + mineru_download.size_text(total) if total else ""))
-    elapsed = int(data.get("elapsed") or 0)
-    budget = int(data.get("budget") or 0)
-    if elapsed:
-        parts.append("用时 %d 秒" % elapsed)
-    if budget:
-        parts.append("总预算 %s" % _budget_text(budget))
-    return "，".join(parts)
-
-
-def stage_snapshot(event: dict[str, Any], *, total: int = 0, eta_text: str = "",
-                   pipeline: str = PIPELINE_PDF, prefix: str = "mineru_whole"
-                   ) -> dict[str, Any]:
-    """阶段事件 → route 补丁；预取心跳、正式结算与 Word 整卷共用这一处文案与 phase。"""
-    data = event if isinstance(event, dict) else {}
-    stage = str(data.get("stage") or "")
-    text = event_text(data)
-    return {
-        "note": pipeline + " · " + text,
-        "recognize_progress": {
-            "phase": stage_phase(stage, int(data.get("attempt") or 0), prefix),
-            "pipeline": pipeline, "stage": stage, "stage_text": text,
-            "eta_text": eta_text, "done": 0, "total": total,
-        },
-    }
 
 
 def repair_with_kinds(parsed: list[tuple[int, str, str]],
@@ -203,90 +129,6 @@ def decide(batch_id: str, on_crash: Any = None) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001 - 读不出就回退单题，不瞎送
         return {"ok": False, "reason": "原卷副本读不出（%s）" % exc}
     return decide_pdf(path.name, data, on_crash=on_crash)
-
-
-def _part_files(decision: dict[str, Any],
-                chunks: list[dict[str, Any]]) -> list[tuple[str, bytes]]:
-    """拆出的子 PDF → 送云文件清单：名字带原卷主语、块序号与页码段。"""
-    stem = str(decision.get("name") or "原卷.pdf").rsplit(".", 1)[0] or "原卷"
-    files: list[tuple[str, bytes]] = []
-    for index, chunk in enumerate(chunks, start=1):
-        name = "%s_part%02d_p%d-%d.pdf" % (
-            stem[:60], index, int(chunk.get("page_start") or 0),
-            int(chunk.get("page_end") or 0))
-        files.append((name, bytes(chunk.get("data") or b"")))
-    return files
-
-
-def _namespace_part(part_no: int, markdown: str, images: Any, layout: Any,
-                    page_offset: int) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
-    """一块结果改成全局命名：图片加块前缀防重名，版面页码平移回原卷页序。"""
-    blobs = images if isinstance(images, dict) else {}
-    mapping: dict[str, str] = {}
-    renamed: dict[str, bytes] = {}
-    for old_path, blob in blobs.items():
-        basename = str(old_path or "").replace("\\", "/").rsplit("/", 1)[-1]
-        if not basename or not isinstance(blob, (bytes, bytearray)):
-            continue
-        new_path = "images/c%d_%s" % (part_no, basename)
-        renamed[new_path] = bytes(blob)
-        mapping[basename] = new_path
-    text = str(markdown or "")
-    if mapping:
-        names = sorted(mapping, key=len, reverse=True)
-        pattern = re.compile(r"(?:images/)?(" + "|".join(re.escape(n) for n in names) + r")")
-        text = pattern.sub(lambda match: mapping.get(match.group(1), match.group(0)), text)
-    merged_layout: list[dict[str, Any]] = []
-    for record in layout if isinstance(layout, list) else []:
-        if not isinstance(record, dict):
-            continue
-        path = str(record.get("path") or record.get("img_path") or "").replace("\\", "/")
-        basename = path.rsplit("/", 1)[-1]
-        new_path = mapping.get(basename, "images/c%d_%s" % (part_no, basename) if basename else path)
-        page_idx = record.get("page_idx")
-        try:
-            shifted = int(page_idx) + int(page_offset) if page_idx is not None else None
-        except (TypeError, ValueError):
-            shifted = page_idx
-        updated = dict(record)
-        updated["path"] = new_path
-        updated["page_idx"] = shifted
-        merged_layout.append(updated)
-    return text, renamed, merged_layout
-
-
-def stitch_outcomes(chunks: list[dict[str, Any]],
-                    outcomes: list[dict[str, Any]]) -> dict[str, Any]:
-    """分块 MinerU 结果按原页序拼成一份整卷结果；任一块失败整份显性失败。"""
-    total = len(chunks)
-    if len(outcomes) != total:
-        return {"ok": False, "detail": "分块结果数量不符：发出 %d 块，收回 %d 块"
-                % (total, len(outcomes))}
-    parts: list[str] = []
-    images: dict[str, bytes] = {}
-    layout: list[dict[str, Any]] = []
-    for index, (chunk, outcome) in enumerate(zip(chunks, outcomes), start=1):
-        data = outcome if isinstance(outcome, dict) else {}
-        first = int(chunk.get("page_start") or 0)
-        last = int(chunk.get("page_end") or 0)
-        if not data.get("ok"):
-            detail = str(data.get("detail") or "接口没返回成功").strip()
-            return {"ok": False,
-                    "detail": "分块识别失败（第 %d/%d 块，第 %d–%d 页）：%s"
-                              % (index, total, first, last, detail)}
-        markdown = str(data.get("markdown") or "")
-        if not markdown.strip():
-            return {"ok": False,
-                    "detail": "分块识别失败（第 %d/%d 块，第 %d–%d 页）：结果包里没有 Markdown"
-                              % (index, total, first, last)}
-        text, part_images, part_layout = _namespace_part(
-            index, markdown, data.get("images"), data.get("layout"), max(0, first - 1))
-        parts.append(text.strip())
-        images.update(part_images)
-        layout.extend(part_layout)
-    return {"ok": True, "markdown": "\n\n".join(parts), "images": images,
-            "layout": layout, "chunks": total,
-            "detail": "MinerU 已识别（分 %d 块拼接）" % total}
 
 
 def send(binding: Any, decision: dict[str, Any],
@@ -385,6 +227,17 @@ async def run_word_document(name: str, data: bytes, binding: Any,
     if not outcome.get("ok"):
         detail = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         return {"ok": False, "markdown": "", "detail": detail}
+    route["mineru_bundle_validation"] = mineru_verify.skipped(
+        "skipped", "Word 原文件不是 PDF，原件绑定校验不适用")
+    page_checks = outcome.get("page_checks") if isinstance(
+        outcome.get("page_checks"), dict) else {}
+    rejected_pages = mineru_badpages.bad_page_numbers(page_checks)
+    if rejected_pages:
+        route["mineru_pages_rejected"] = [
+            row for row in (page_checks.get("rejected") or []) if isinstance(row, dict)]
+        return {"ok": False, "markdown": "",
+                "detail": "MinerU Word 结果包第 %s 页版面校验未过，整份不采信"
+                          % "、".join(str(number) for number in rejected_pages)}
     markdown = str(outcome.get("markdown") or "")
     if not markdown.strip():
         return {"ok": False, "markdown": "", "detail": "MinerU 结果包里没有 Markdown"}
@@ -445,6 +298,8 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         note="整卷 %d 页" % pages,
     )
     if not outcome.get("ok"):
+        if isinstance(outcome.get("bundle_validation"), dict):
+            route["mineru_bundle_validation"] = dict(outcome["bundle_validation"])
         reason = str(outcome.get("detail") or "").strip() or "接口没返回成功"
         _record_failure(route, reason, reason)
         _say(route, on_progress,
@@ -452,6 +307,22 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
     markdown = str(outcome.get("markdown") or "")
+    cloud_markdown = markdown
+    bundle = outcome.get("bundle_validation") if isinstance(
+        outcome.get("bundle_validation"), dict) else None
+    validation = bundle if bundle is not None else mineru_verify.validate_outcome_origin(
+        outcome, bytes(decision.get("data") or b""))
+    route["mineru_bundle_validation"] = dict(validation)
+    if validation.get("warning"):
+        route.setdefault("warnings", []).append(str(validation["warning"]))
+    if not validation.get("ok"):
+        reason = ("MinerU 结果包原件绑定校验未通过：%s"
+                  % (validation.get("reason") or "结果包与上传原卷不一致"))
+        _record_failure(route, reason, reason)
+        _say(route, on_progress,
+             "整卷 MinerU 结果不可信（%s），保留本地切图。" % reason[:120], 0, total)
+        return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
+                "whole": True, "detail": reason}
     package_images = (outcome.get("images")
                       if isinstance(outcome.get("images"), dict) else {})
     package_layout = (outcome.get("layout")
@@ -460,11 +331,70 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
     chunk_count = int(outcome.get("chunks") or 1)
     if chunk_count > 1:
         route["mineru_chunks"] = chunk_count
+    # 版面块校验：坏页不直接采信；先按页文本/题号映射剔除，再尝试视觉整页回退。
+    page_checks = outcome.get("page_checks") if isinstance(
+        outcome.get("page_checks"), dict) else {}
+    if page_checks.get("available"):
+        route["mineru_page_checks"] = [
+            {"page": row.get("page"), "ok": bool(row.get("ok")),
+             "issues": list(row.get("issues") or []),
+             "blocks": int(row.get("blocks") or 0),
+             "text_chars": int(row.get("text_chars") or 0)}
+            for row in (page_checks.get("pages") or []) if isinstance(row, dict)]
+    rejected_pages = mineru_badpages.bad_page_numbers(page_checks)
+    bad_numbers: set[int] = set()
+    recovered_numbers: set[int] = set()
+    if rejected_pages:
+        rejected_rows = [row for row in (page_checks.get("rejected") or [])
+                         if isinstance(row, dict)]
+        route["mineru_pages_rejected"] = rejected_rows
+        texts = mineru_badpages.page_texts(page_checks, rejected_pages)
+        for page_no in rejected_pages:
+            bad_numbers.update(mineru_blocks.head_numbers(texts.get(page_no, "")))
+        for row in rejected_rows:
+            page_no = int(row.get("page") or 0)
+            issues = "、".join(str(item) for item in (row.get("issues") or [])[:4])
+            _append_failure(route, WHOLE_STEP,
+                            "MinerU 版面校验未通过第 %d 页（%s），该页结果不直接采信"
+                            % (page_no, issues or "未知原因"),
+                            page_no=page_no, severity="warn",
+                            code="mineru_bad_page")
+        recovered_markdown = ""
+        try:
+            fallback = await mineru_badpages.transcribe_bad_pages(batch_id, rejected_pages)
+        except Exception as exc:  # noqa: BLE001 - 回退失败只记诊断
+            fallback = {"ok": False, "reason": str(exc)[:160]}
+        if fallback.get("ok"):
+            recovered_markdown = str(fallback.get("markdown") or "")
+            rec_parsed, _rec_tail = split_with_tail_kinds(recovered_markdown)
+            recovered_numbers = {int(number) for number, _text, _kind in rec_parsed}
+            route["mineru_pages_recovered"] = list(fallback.get("pages") or [])
+        else:
+            route["mineru_pages_fallback"] = {
+                "ok": False, "reason": str(fallback.get("reason") or "坏页回退未成")}
+            _append_failure(route, WHOLE_STEP,
+                            "坏页回退视觉识别未完成：%s"
+                            % str(fallback.get("reason") or "原因不明"),
+                            severity="warn", code="mineru_bad_page_fallback")
+        effective_bad = bad_numbers - recovered_numbers
+        markdown, removed = mineru_badpages.rebuild_without(
+            markdown, bad_numbers, recovered_markdown)
+        if removed:
+            route["mineru_bad_question_nos"] = removed
+    else:
+        effective_bad = set()
+    figure_slot_stats = {"placeholders_resolved": 0, "placeholders_unmatched": 0}
+    markdown = mineru_figures.substitute_placeholders(
+        markdown, package_layout, figure_slot_stats)
+    if package_layout:
+        route["mineru_figure_slots"] = mineru_figures.figure_slots(package_layout)
     parsed, tail = split_with_tail_kinds(markdown)
+    if effective_bad:
+        parsed = [row for row in parsed if row[0] not in effective_bad]
     # 原文留在批次 route 上：本地切题失败/事后重切都不再让云端清单跟着丢
     # （B-003 曾因密度闸拒切把已回的整卷结果丢掉，题干只能由裁图重认）。
     whole_text.stash(
-        route, markdown,
+        route, cloud_markdown,
         sha=(str(decision.get("source_sha256") or "")
              or (hashlib.sha256(bytes(decision.get("data"))).hexdigest()
                  if decision.get("data") else "")))
@@ -476,11 +406,36 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         match = re.search(r"\d{1,3}", str(source.get("question_no") or ""))
         if match:
             queues.setdefault(int(match.group()), []).append(index)
+    # 原卷 PDF 文本层兜底：MinerU 掉整题/掉选项时先补回源文再交给 AI 提取，
+    # 不靠正则拼题目结构；同时给每个题号一份真实页码。
+    pdf_blocks: dict[int, dict[str, Any]] = {}
+    pdf_page_map: dict[int, int] = {}
+    ai_markdown = markdown
+    expected_base = sorted((set(number for number, _text, _kind in parsed)
+                            | set(queues)) - effective_bad)
+    try:
+        pdf_blocks = pdf_question_text.question_blocks_from_pdf(
+            bytes(decision.get("data") or b""))
+        if pdf_blocks:
+            pdf_page_map = {number: int(info.get("page_no") or 0)
+                            for number, info in pdf_blocks.items()
+                            if int(info.get("page_no") or 0) > 0}
+            ai_markdown, recovered = pdf_question_text.augment_markdown_from_pdf(
+                markdown, parsed, expected_base, pdf_blocks)
+            if recovered:
+                route["pdf_text_recovered"] = recovered
+                parsed, tail = split_with_tail_kinds(ai_markdown)
+                if effective_bad:
+                    parsed = [row for row in parsed if row[0] not in effective_bad]
+    except Exception:  # noqa: BLE001 - 文本层兜底失败不该打断整卷回填
+        ai_markdown = markdown
     # 无号题（原卷/ Markdown 里没有题号）按本地页区域文字锚点切出，只搬原文。
     anchors = region_anchors(batch_id)
     parsed, repairs = repair_with_kinds(parsed, sorted(queues), anchors)
     if repairs:
         route["markdown_repairs"] = repairs
+    if effective_bad:
+        parsed = [row for row in parsed if row[0] not in effective_bad]
     route["markdown_questions"] = [number for number, _text, _kind in parsed]
     entries: dict[int, Any] = {}
     backfill_notes: list[str] = []
@@ -494,14 +449,106 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                      else "choice" if section in ("single_choice", "multiple_choice")
                      else "fill" if section == "fill_blank" else "")
             for number, _text, section in parsed}
+        # 答案区确定性速查解析：只作答案兜底（B-106 等 AI 漏答案时补回），
+        # 不产出题干/选项。
         entries = intake_solutions.parse(
             tail, detailed=True, conflicts=backfill_notes,
             max_no=paper_max or 99, kinds=question_kinds)
-    _say(route, on_progress, "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(parsed),
-         0, len(parsed), {"blocks": len(parsed),
-                          "answer": _answer_number_count(route)})
-    if not parsed:
-        if entries:
+    local_by_number = {number: (block, section)
+                       for number, block, section in parsed}
+    local_kinds = {number: section for number, _block, section in parsed}
+    ai_mode = ai_backfill.mode()
+    ai_result: dict[str, Any] | None = None
+    ai_records: dict[int, dict[str, Any]] = {}
+    expected = sorted((set(local_by_number) | set(queues)) - effective_bad)
+    has_source_answers = False
+    if ai_mode != "rule":
+        try:
+            has_source_answers = bool("\n".join(
+                ai_backfill.split_paper_answer(ai_markdown)[1]).strip())
+        except Exception:  # noqa: BLE001
+            has_source_answers = bool(entries)
+        _say(route, on_progress,
+             "AI 整卷回填中：按题号分块提取题干/选项/答案/解析...",
+             0, len(expected) or len(local_by_number),
+             {"blocks": len(expected) or len(local_by_number),
+              "answer": _answer_number_count(route)})
+        ai_result = await ai_backfill.extract(
+            ai_markdown, expected_numbers=expected, local_kinds=local_kinds,
+            route=route, mode_override=ai_mode, label=batch_id)
+        ai_records = ai_result.get("records") or {}
+        route["ai_backfill"] = {
+            "mode": ai_result.get("mode"), "chunks": ai_result.get("chunks", 0),
+            "calls": ai_result.get("calls", 0), "accepted": sorted(ai_records),
+            "rejected": {str(no): reasons for no, reasons
+                         in (ai_result.get("rejected") or {}).items()},
+            "errors": list(ai_result.get("errors") or []),
+            "warnings": list(ai_result.get("warnings") or [])[:80],
+            "answer_coverage": ai_result.get("answer_coverage") or {},
+            "normalize": ai_result.get("normalize") or {},
+        }
+        if ai_result.get("warnings"):
+            route.setdefault("ai_backfill_warnings", []).extend(
+                str(note) for note in ai_result["warnings"][:80])
+        _say(route, on_progress,
+             "AI 整卷回填完成：通过 %d 题，拒收/缺失 %d 题"
+             % (len(ai_records), len(ai_result.get("rejected") or {})),
+             0, len(ai_records) or len(local_by_number))
+    work: list[dict[str, Any]] = []
+    use_ai = ai_mode == "ai" and bool(ai_records)
+    if ai_mode == "ai":
+        rejected = (ai_result.get("rejected") or {}) if ai_result else {}
+        errors = list(ai_result.get("errors") or []) if ai_result else []
+        work = [{"number": number, "ai": ai_records[number],
+                 "section": str(ai_records[number].get("type") or "")}
+                for number in sorted(ai_records)]
+        for number in sorted(rejected):
+            reasons = rejected[number]
+            _append_failure(
+                route, ai_backfill.STEP,
+                "第 %d 题 AI 回填校验未过（不回退旧本地规则）：%s"
+                % (number, "；".join(str(item) for item in reasons[:3])),
+                severity="warn", code="whole_ai_rejected", question_no=number)
+        if errors:
+            _append_failure(route, ai_backfill.STEP,
+                            "AI 整卷回填部分分块失败：%s"
+                            % "；".join(str(item) for item in errors[:3]),
+                            severity="warn", code="whole_ai_chunk_error")
+        if not ai_records:
+            detail = "；".join(str(item) for item in errors[:3])
+            if not detail and rejected:
+                detail = "；".join(
+                    "第 %d 题：%s" % (no, "；".join(str(x) for x in reasons[:2]))
+                    for no, reasons in list(rejected.items())[:3])
+            _append_failure(route, ai_backfill.STEP,
+                            "AI 整卷回填失败（不回退旧本地规则）：%s"
+                            % (detail or "AI 没有返回可用题目"),
+                            severity="warn", code="whole_ai_failed")
+    else:
+        if ai_mode == "shadow" and ai_result is not None:
+            route["ai_backfill_shadow"] = {
+                "accepted": sorted(ai_records),
+                "rejected": {str(no): list(reasons) for no, reasons
+                             in (ai_result.get("rejected") or {}).items()},
+                "warnings": list(ai_result.get("warnings") or [])[:40],
+            }
+        work = [{"number": number, "block": block, "section": section}
+                for number, block, section in parsed]
+    route["markdown_questions"] = [item["number"] for item in work]
+    counts = {"blocks": len(work), "answer": _answer_number_count(route)}
+    if use_ai:
+        _say(route, on_progress,
+             "AI 整卷回填写入（%d 题，分 %d 块）..."
+             % (len(work), int(ai_result.get("chunks") or 1)),
+             0, len(work), counts)
+    else:
+        _say(route, on_progress,
+             "已回整卷 Markdown（认出 %d 题），按题号回填..." % len(work),
+             0, len(work), counts)
+    if not work:
+        if ai_mode == "ai" and ai_result is not None:
+            reason = "AI 整卷回填没有通过任何题目（详见失败账）"
+        elif entries:
             reason = ("整卷 Markdown 只有答案/解析（认出 %d 条答案）、没有题干，"
                       "无法自动建题，请改传含题目的试卷原卷" % len(entries))
         else:
@@ -509,56 +556,149 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
         _record_failure(route, reason, "")
         return {"ok": False, "attempted": total, "filled": 0, "filled_indexes": [],
                 "whole": True, "detail": reason}
-    # 心跳说人话（P3）：块数＝云端拆出的题块，不再报旧「本地已切」计数。
-    counts = {"blocks": len(parsed), "answer": _answer_number_count(route)}
     filled_indexes: list[int] = []
     # X 驱动：云端认出的每个题号都要建题；本地缺图只是标记，不再整题丢弃。
     missing_local: list[int] = []
-    for position, (number, block, section) in enumerate(parsed, start=1):
+    saved_numbers: list[int] = []
+    empty_answer_numbers: list[int] = []
+    saved_with_answer = 0
+    crop_session = None
+    if package_layout and isinstance(decision.get("data"), (bytes, bytearray)):
+        crop_session = mineru_figures.PDFCropSession(
+            bytes(decision.get("data") or b""), package_layout, package_images)
+    for position, item in enumerate(work, start=1):
+        number = int(item["number"])
+        section = str(item.get("section") or "")
         waiting = queues.get(number)
         index = waiting.pop(0) if waiting else None
         base = items[index].get("question") if index is not None and isinstance(
             items[index].get("question"), dict) else {}
         page_no = int(items[index].get("page_no") or 0) if index is not None else 0
-        document, option_refs, stem_refs = document_of_with_images(
-            block, number, section, include_stem=True)
+        if pdf_page_map.get(number):
+            page_no = int(pdf_page_map[number])
+        ai_record = item.get("ai")
+        entry: Any = None
+        if ai_record is not None:
+            try:
+                document, option_refs, stem_refs = ai_backfill.build_base(
+                    ai_record, number, section)
+                entry = ai_backfill.entry_of(ai_record)
+            except Exception as exc:  # noqa: BLE001 - AI 结果构建失败只记该题
+                _append_failure(
+                    route, ai_backfill.STEP,
+                    "第 %d 题 AI 结果构建文档失败：%s"
+                    % (number, str(exc)[:160]),
+                    severity="warn", code="whole_ai_build_failed", question_no=number)
+                continue
+        else:
+            block = item.get("block") if item.get("block") is not None else \
+                (local_by_number.get(number) or ("", ""))[0]
+            section = section or str(item.get("section") or "")
+            document, option_refs, stem_refs = document_of_with_images(
+                block, number, section, include_stem=True)
+            entry = entries.get(number)
         # 先合并本地整题裁图，再补题干图/选项图：本地对照图永远排在最前，
         # 云端题干图只作正文原位补充。图片字节随 save_back 落进
         # pending_assets/，uri 由 save_draft 统一改写。
         if base:
             document = recognize_shared.merge_local(
                 document, base, question_no=number)
-        if (not document.get("options")
+        if (not use_ai and not document.get("options")
                 and str(document.get("type") or "") in ("single_choice", "multiple_choice")):
-            # MinerU 偶尔漏掉整行选项（B-038 Q7 只剩①②③④）：本地 OCR 区域文字里有
-            # A-D 时补回选项，避免选择题因「必须提供选项」被契约整题拒收。
+            # 旧本地规则的缺选项兜底只在显式 rule/shadow 模式保留；
+            # AI 主链路不再用页区域文字拼选项。
             picked = _options_from_anchor(anchors.get(number), number, section)
             if picked:
                 document["options"] = picked
+        if (page_no <= 1 and package_layout
+                and (stem_refs or option_refs)):
+            from . import whole_anchor as _anchor
+
+            layout_index = _anchor._layout_index(package_layout)
+            refs = list((stem_refs or {}).values())
+            for values in (option_refs or {}).values():
+                refs.extend(values or [])
+            for ref in refs:
+                record = _anchor._layout_record(layout_index, str(ref))
+                if record and record.get("page_idx") is not None:
+                    try:
+                        page_no = int(record["page_idx"]) + 1
+                    except (TypeError, ValueError):
+                        pass
+                    break
         document_package = _augment_package_images(
             base, package_images, stem_refs, option_refs)
+        if crop_session is not None:
+            crop_refs = list((stem_refs or {}).values())
+            for values in (option_refs or {}).values():
+                crop_refs.extend(values or [])
+            document_package = crop_session.apply(document_package, crop_refs)
         stem_assets = attach_stem_images(
             document, stem_refs, document_package,
             layout=package_layout, page_no=page_no or None,
             pages=package_pages)
         option_assets = attach_option_images(document, option_refs, document_package)
-        entry = entries.get(number)
         if entry is not None:
+            from .. import answer_extract
             from ..intake import text as intake_text
 
-            intake_text.apply_entry(document, entry, backfill_notes)
+            if ai_record is not None:
+                ai_notes: list[str] = []
+                intake_text.apply_entry(document, entry, ai_notes)
+                # AI 漏答案而源文答案区有答案时，合并回退本地归一后的答案
+                # （题干/选项仍以 AI 为准；答案来自原卷，answer_from=original）。
+                local_entry = entries.get(number)
+                if (answer_extract.answer_is_empty(document)
+                        and local_entry is not None
+                        and str(local_entry.answer or "").strip()):
+                    local_notes: list[str] = []
+                    intake_text.apply_entry(document, local_entry, local_notes)
+                    if not answer_extract.answer_is_empty(document):
+                        answer_extract.mark_answer_source(
+                            document, answer_extract.ANSWER_FROM_ORIGINAL)
+                        ai_notes.extend(local_notes)
+                important = [note for note in ai_notes
+                             if "已按题干规则修复" not in str(note)]
+                if important:
+                    route.setdefault("ai_backfill_warnings", []).extend(
+                        "第 %d 题：%s" % (number, note)
+                        for note in important[:40])
+                if (has_source_answers
+                        and answer_extract.answer_is_empty(document)
+                        and not str(document.get("solution") or "").strip()):
+                    empty_answer_numbers.append(number)
+                    _append_failure(
+                        route, ai_backfill.STEP,
+                        "第 %d 题源文有答案区但回填后答案与解析仍为空" % number,
+                        severity="warn", code="whole_answer_missing",
+                        question_no=number)
+            else:
+                intake_text.apply_entry(document, entry, backfill_notes)
         # 解析图要等答案区回填之后才出现在 solution 里，同一包字节一起落盘。
         document_package = _augment_package_images(
             base, document_package, solution_text=document.get("solution"))
+        if crop_session is not None:
+            document_package = crop_session.apply(
+                document_package, mineru_figures.solution_refs(document.get("solution")))
         solution_assets = attach_solution_images(document, document_package)
-        item = items[index] if index is not None else {"page_no": page_no or 1}
+        from .. import answer_extract as _answer_extract
+        document_has_answer = not _answer_extract.answer_is_empty(document)
+        if index is not None:
+            row = dict(items[index])
+            if page_no > 0:
+                row["page_no"] = page_no
+        else:
+            row = {"page_no": page_no or 1}
         # 自动切题已关闭：本地没切出图不再写 local_crop_missing 旧提示标记，
         # 云端题干/选项/答案照常建题；missing_local 只作统计返回。
         failure: list[str] = []
-        if recognize_shared.save_back(item, document, batch_id,
+        if recognize_shared.save_back(row, document, batch_id,
                                       "ingest.mineru", failure,
                                       assets=stem_assets + option_assets + solution_assets):
             whole_text.mark(route, number, "whole")
+            saved_numbers.append(number)
+            if document_has_answer:
+                saved_with_answer += 1
             if index is None:
                 missing_local.append(number)
             else:
@@ -572,7 +712,7 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                             detail=failure[0] if failure else "",
                             code="whole_backfill_rejected", question_no=number)
         _say(route, on_progress, "整卷 Markdown 回填中：%d/%d 题"
-             % (position, len(parsed)), position, len(parsed), counts)
+             % (position, len(work)), position, len(work), counts)
     for number, waiting in queues.items():
         for index in waiting:
             _append_failure(route, WHOLE_STEP,
@@ -580,21 +720,56 @@ async def _run_whole(batch_id: str, items: list[dict[str, Any]], indexes: list[i
                             "本地切图与占位题干保留）" % number,
                             page_no=int(items[index].get("page_no") or 0),
                             code="whole_not_recognized", question_no=number)
-    if entries:
+    if entries and not use_ai:
         covered = sum(1 for entry in entries.values()
                       if str(entry.answer or "").strip() or str(entry.solution or "").strip())
         reason = "答案区回填：认出 %d 题，有答案或解析 %d 题" % (len(entries), covered)
         if backfill_notes:
             reason += "；" + "；".join(str(note) for note in backfill_notes[:5])
         _append_failure(route, BACKFILL_STEP, reason, severity="warn")
-    # 分母改成云端题数：云端认出几题就按几题算（本地题数只作切图进度）。
-    total_cloud = len(parsed)
+    # 新建行后按原卷题号重排 seq：已有行 id/created_at 不动，只收敛录入次序。
+    if missing_local and batch_id:
+        try:
+            from ...pending.batch import batches as pending_batches
+
+            pending_batches.resequence_by_question_no(batch_id)
+        except Exception:  # noqa: BLE001 - 测试/旧库环境没有真实批库时不拦回填
+            pass
+    # 分母改成云端题数：云端认出几题就按几题算（本地题数只作切图进度）；
+    # stats/note 用真实落库数，缺题号显式列出（B-105 曾把 21 行写成 22 题）。
+    total_cloud = len(work)
+    filled = len(saved_numbers)
+    figure_diag = (crop_session.diagnostics(package_images) if crop_session is not None
+                   else {"source": "package", "refs": 0, "cropped": 0,
+                         "fallback": 0, "invalid_bbox": 0, "failed": 0,
+                         "source_images": len(package_images),
+                         "layout_records": len(package_layout)})
+    figure_diag.update(figure_slot_stats)
+    route["mineru_figure_crops"] = figure_diag
     route["mineru_questions"] = total_cloud
+    route["persisted_questions"] = filled
     route["missing_local"] = list(missing_local)
-    filled = len(filled_indexes) + len(missing_local)
+    missing_numbers = sorted(
+        (set(expected) - set(saved_numbers))
+        | (effective_bad - set(saved_numbers)))
+    route["missing_question_nos"] = missing_numbers
+    if ai_result is not None and isinstance(route.get("ai_backfill"), dict):
+        coverage = dict(route["ai_backfill"].get("answer_coverage") or {})
+        coverage.update({
+            "persisted": filled,
+            "persisted_with_answer": saved_with_answer,
+            "persisted_empty_answer": list(empty_answer_numbers),
+            "missing_question_nos": missing_numbers,
+        })
+        route["ai_backfill"]["answer_coverage"] = coverage
+        stats = route.setdefault("stats", {})
+        if isinstance(stats, dict):
+            stats["answer_coverage"] = coverage
     return {"ok": filled > 0, "attempted": total_cloud, "filled": filled,
             "filled_indexes": filled_indexes, "whole": True,
-            "missing_local": missing_local,
+            "missing_local": missing_local, "persisted": filled,
+            "persisted_questions": filled,
+            "missing_question_nos": missing_numbers,
             "detail": "" if filled == total_cloud
                       else "只有 %d/%d 道回来了" % (filled, total_cloud)}
 

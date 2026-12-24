@@ -26,14 +26,6 @@
       var aiConfigListEl = document.getElementById("epAiConfigList");
       var aiConfigModalEl = document.getElementById("epAiConfigModal");
       var aiOverwriteModalEl = document.getElementById("epAiOverwriteModal");
-      // 本地 YOLO 模型选择（按需下载）：整块独立，删掉 ui_model.js 与这段即可下架。
-      var modelModalEl = document.getElementById("edModelModal");
-      var modelNoteEl = document.getElementById("edModelNote");
-      var modelProgressEl = document.getElementById("edModelProgress");
-      var modelProgressTextEl = document.getElementById("edModelProgressText");
-      var modelBarEl = document.getElementById("edModelBar");
-      var modelFullEl = document.getElementById("edModelFull");
-      var modelCancelEl = document.getElementById("edModelCancel");
       // 模型配置页（可整块下架）：删掉 ui_model_config.js 与这段即可，取不到节点全是 null。
       var modelConfigBtnEl = document.getElementById("epModelConfigList");
       var modelConfigModalEl = document.getElementById("edModelConfigModal");
@@ -237,13 +229,6 @@
       aiConfigListEl: aiConfigListEl,
       aiConfigModalEl: aiConfigModalEl,
       aiOverwriteModalEl: aiOverwriteModalEl,
-      modelModalEl: modelModalEl,
-      modelNoteEl: modelNoteEl,
-      modelProgressEl: modelProgressEl,
-      modelProgressTextEl: modelProgressTextEl,
-      modelBarEl: modelBarEl,
-      modelFullEl: modelFullEl,
-      modelCancelEl: modelCancelEl,
       modelConfigBtnEl: modelConfigBtnEl,
       modelConfigModalEl: modelConfigModalEl,
       modelConfigListEl: modelConfigListEl,

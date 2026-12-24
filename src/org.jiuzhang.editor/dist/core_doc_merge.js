@@ -18,7 +18,7 @@
 
   // 受管顶层键：这些键归题面与表单，重建结果说了算。
   var OWNED_KEYS = ["schema_version", "type", "stem", "stem_key", "prompt",
-    "ordinal", "options", "answer", "solution", "difficulty", "grade",
+    "ordinal", "options", "answer", "solution", "solutions", "difficulty", "grade",
     "taxonomy", "source", "images", "extensions"];
   // taxonomy 的受管子键：教材 / 章 / 节 / 知识点 ID。
   var TAXONOMY_KEYS = ["textbook", "chapter", "section", "knowledge_point_ids"];
@@ -44,13 +44,36 @@
     return out;
   }
 
+  // 契约 3.1 根上没有这些列：模块住在 extensions.org.jiuzhang.editor，题号住在
+  // source.question_no，知识点住在 taxonomy。AI 旧结构若把它们留在根上，保存前
+  // 一律摘掉（题号能救则迁回 source），免得后端整单 422。
+  var LEGACY_ROOT_KEYS = ["module_code", "question_no", "knowledge_point_ids", "knowledge_names"];
+  function legacyRootNo(doc) {
+    if (!doc || typeof doc !== "object" || Array.isArray(doc) || !hasDocKey(doc, "question_no")) {
+      return "";
+    }
+    return String(doc.question_no == null ? "" : doc.question_no).trim().slice(0, 20);
+  }
+  function stripLegacyRoot(doc) {
+    if (!doc || typeof doc !== "object" || Array.isArray(doc)) return doc;
+    LEGACY_ROOT_KEYS.forEach(function (key) {
+      if (hasDocKey(doc, key)) delete doc[key];
+    });
+    return doc;
+  }
+
   /** 在现有文档上覆盖受管字段，而不是用受管字段重建文档：非受管字段逐字保留。 */
   function mergeDoc(base, rebuilt) {
     var doc = base && typeof base === "object" && !Array.isArray(base) ? cloneDoc(base) : {};
-    // 3.1 契约根上没有 module_code（模块住在 extensions.org.jiuzhang.editor）：
-    // 内存里的旧文档若带过这个根键，保存前一律摘掉，免得后端整单 422。
-    if (hasDocKey(doc, "module_code")) delete doc.module_code;
-    if (!rebuilt || typeof rebuilt !== "object") return doc;
+    var legacyNo = legacyRootNo(doc);
+    stripLegacyRoot(doc);
+    if (!rebuilt || typeof rebuilt !== "object") {
+      if (legacyNo) {
+        if (!doc.source || typeof doc.source !== "object" || Array.isArray(doc.source)) doc.source = {};
+        if (!doc.source.question_no) doc.source.question_no = legacyNo;
+      }
+      return doc;
+    }
     OWNED_KEYS.forEach(function (key) {
       if (key === "taxonomy") {
         // 受管子键（教材/章/节/知识点 ID）按本次输入增删；knowledge_names 等非受管
@@ -75,7 +98,11 @@
     Object.keys(rebuilt).forEach(function (key) {
       if (OWNED_KEYS.indexOf(key) < 0) doc[key] = cloneDoc(rebuilt[key]);
     });
-    if (hasDocKey(doc, "module_code")) delete doc.module_code;
+    stripLegacyRoot(doc);
+    if (legacyNo) {
+      if (!doc.source || typeof doc.source !== "object" || Array.isArray(doc.source)) doc.source = {};
+      if (!doc.source.question_no) doc.source.question_no = legacyNo;
+    }
     return doc;
   }
 

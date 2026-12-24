@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from typing import Iterator
 
 _ENGINE_LOCKS = {name: threading.RLock()
-                 for name in ("ocr", "yolo", "mineru_local", "vlm_local")}
+                 for name in ("mineru_local",)}
 _ENABLED = True
 
 

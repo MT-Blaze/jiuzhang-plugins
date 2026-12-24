@@ -310,6 +310,55 @@ def next_seq(con: sqlite3.Connection, batch_id: str) -> int:
     return int(row["top"] or 0) + 1
 
 
+def resequence_by_question_no(batch_id: str) -> list[dict[str, Any]]:
+    """按原卷题号重排这一批的 ``seq``（补建新行后调用）。
+
+    只改 ``seq``（以及批次 updated_at），id / created_at / 题目内容一个字不动；
+    没有数字题号的行保留原相对次序排在后面。返回变更前的旧序对照。
+    """
+    text = str(batch_id or "").strip()
+    if not BATCH_ID_RE.match(text):
+        return []
+    con = connect()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        rows = con.execute(
+            "SELECT id, seq, doc_json FROM pending_questions WHERE batch_id = ?"
+            " ORDER BY seq ASC, id ASC", (text,)).fetchall()
+        ordered: list[tuple[int, int, int, str]] = []
+        for row in rows:
+            try:
+                document = wire.loads(row["doc_json"] or "{}")
+            except (TypeError, ValueError):
+                document = {}
+            source = document.get("source") if isinstance(document, dict) else {}
+            raw = str((source or {}).get("question_no") or "").strip()
+            match = re.search(r"\d{1,3}", raw)
+            number = int(match.group()) if match else 0
+            ordered.append((0 if number > 0 else 1, number,
+                            int(row["seq"] or 0), str(row["id"])))
+        ordered.sort()
+        changes: list[dict[str, Any]] = []
+        for new_seq, (_has, _number, old_seq, pending_id) in enumerate(ordered, start=1):
+            if new_seq == old_seq:
+                continue
+            con.execute(
+                "UPDATE pending_questions SET seq = ? WHERE id = ? AND batch_id = ?",
+                (new_seq, pending_id, text))
+            changes.append({"id": pending_id, "old_seq": old_seq,
+                            "new_seq": new_seq})
+        if changes:
+            con.execute("UPDATE batches SET updated_at = ? WHERE batch_id = ?",
+                        (questions.now_iso(), text))
+        con.commit()
+        return changes
+    except BaseException:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+
+
 def list_batch_questions(batch_id: str) -> dict[str, Any]:
     """按批次拉取待审题目（原卷题号升序；没有题号的按录入先后稳排在后）。"""
     if not BATCH_ID_RE.match(str(batch_id or "")):

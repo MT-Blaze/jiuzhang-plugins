@@ -103,7 +103,7 @@ function build(options) {
   const state = { items: opts.items || [makeItem(OLD_SOURCE)], active: opts.active == null ? 0 : opts.active, batchId: opts.batchId == null ? "B-1" : opts.batchId, ai: { busy: false } };
   const events = {
     ai: [], stash: [], meta: [], refresh: [], writeBack: [], dirty: 0, toast: [], warn: [], dock: [],
-    render: [], jump: [], publish: 0, queue: 0, done: [],
+    render: [], jump: [], publish: 0, queue: 0, done: [], focus: [],
   };
   const copilot = global.JzoEditorAiCopilot.create({
     coreState: { state, TYPE_VALUES: ["single_choice", "multiple_choice", "fill_blank", "solution", "proof"], POINT_LIMIT: 8 },
@@ -114,7 +114,9 @@ function build(options) {
       }
       if (method === "pending.save_draft") {
         events.stash.push(payload);
-        return Promise.resolve({ saved_ids: ["p_new"], batch_id: "B-1", saved_assets: [{ assets: [] }] });
+        return Promise.resolve(opts.saveReply
+          ? opts.saveReply(payload)
+          : { saved_ids: ["p_new"], batch_id: "B-1", saved_assets: [{ assets: [] }] });
       }
       return Promise.resolve({});
     },
@@ -172,7 +174,7 @@ function build(options) {
     applyResult: copilot.applyResult,
     applyAiMeta: copilot.applyAiMeta,
     stashQuietly: copilot.stashQuietly,
-    focusStem() {},
+    focusStem(index) { events.focus.push(index); },
   });
   return { box, copilot, state, events };
 }
@@ -386,7 +388,169 @@ A
     assert.strictEqual(parsed.analysis, "");
   }
 
-  console.log("ok - 原卷框选 AI 动作：AI识题覆盖题干选项 / 截图解析覆盖答案+解析 / 新增切题插当前题后");
+  // 4c. 新增切题分流·手动新建（不送 AI）：只插一个空题位，不发 ai.recognize，不自动存池，聚焦源码栏。
+  {
+    const second = makeItem(OLD_SOURCE, { key: "p_2", pendingId: "p_2" });
+    const { box, state, events } = build({
+      items: [makeItem(OLD_SOURCE), second],
+      active: 0,
+    });
+    const ok = await box.run("split_manual", {
+      dataUrl: "data:image/png;base64,BLANK",
+      pageNo: 2,
+      pageUri: "/static/pending/p2.png",
+    }, { index: 0 }, makeButton());
+    assert.strictEqual(ok, true);
+    assert.strictEqual(events.ai.length, 0, "手动新建不调用 AI");
+    assert.strictEqual(events.stash.length, 0, "空题不自动存回待审池（等老师录入后再保存）");
+    assert.strictEqual(state.items.length, 3, "新增一个空题位");
+    assert.strictEqual(state.active, 1, "插在当前题后面并成为当前题");
+    const created = state.items[1];
+    assert.strictEqual(created.source, exam.buildExamSource(box.blankQuestionDoc()),
+      "空题源码是标准骨架（题干/答案/解析全空）");
+    const parsed = exam.parseExamSource(created.source);
+    assert.strictEqual(parsed.stem, "", "题干留空");
+    assert.strictEqual(parsed.answer, "", "答案留空");
+    assert.strictEqual(parsed.analysis, "", "解析留空");
+    assert.strictEqual(created.dirty, true, "保持标脏待老师录入");
+    assert.strictEqual(created.pendingId, "", "尚无池子编号");
+    assert.deepStrictEqual(created.pageImage, { uri: "/static/pending/p2.png", page: 2 },
+      "记住框选来源页");
+    assert.deepStrictEqual(events.focus, [1], "自动把光标送进源码栏手输代码");
+    assert(events.render.includes("all") && events.jump.includes(1), "重建画布并跳到新题");
+    assert(events.dirty >= 1 && events.publish >= 1 && events.queue >= 1);
+    assert(events.toast.some((t) => String(t.message).indexOf("未送 AI") >= 0), "提示未送 AI");
+    assert(events.dock.some((m) => String(m).indexOf("未送 AI") >= 0), "底部提示未送 AI");
+  }
+
+  // 4d. 空列表时手动新建成为第一题。
+  {
+    const { box, state, events } = build({ items: [], active: 0, batchId: "" });
+    const ok = await box.run("split_manual", { dataUrl: "data:image/png;base64,BLANK", pageNo: 1 },
+      { index: -1 }, makeButton());
+    assert.strictEqual(ok, true);
+    assert.strictEqual(events.ai.length, 0);
+    assert.strictEqual(state.items.length, 1);
+    assert.strictEqual(state.active, 0, "空列表时成为第一题");
+    assert.deepStrictEqual(events.focus, [0]);
+  }
+
+  // 4e. 新增切题（AI 识别新建）带题干配图与旧 AI 根字段：
+  //     发往待审池的文档不得携带契约 3.1 根上不允许的字段；存池回执把 asset:// 换真地址。
+  {
+    const { box, state, events } = build({
+      items: [makeItem(OLD_SOURCE)],
+      active: 0,
+      aiReply: () => ({
+        ok: true,
+        question: {
+          type: "fill_blank",
+          stem: "如图![](asset://img_fig_1_f1)与![](asset://img_fig_2_f2)，求值。",
+          options: [],
+          answer: "",
+          solution: "",
+          question_no: "12",
+          difficulty: "L3",
+          module_code: "solid_geometry",
+          knowledge_point_ids: ["kp_solid"],
+          knowledge_names: { kp_solid: "立体几何" },
+          images: [
+            { id: "img_fig_1_f1", role: "stem", uri: "" },
+            { id: "img_fig_2_f2", role: "stem", uri: "" },
+          ],
+        },
+        figure_assets: [
+          { id: "img_fig_1_f1", data_url: "data:image/png;base64,AAA" },
+          { id: "img_fig_2_f2", data_url: "data:image/png;base64,BBB" },
+        ],
+      }),
+      saveReply: () => ({
+        saved_ids: ["p_ai"],
+        batch_id: "B-1",
+        saved_assets: [{
+          assets: [
+            { id: "img_fig_1_f1", uri: "/static/pending/pimg_f1.png" },
+            { id: "img_fig_2_f2", uri: "/static/pending/pimg_f2.png" },
+          ],
+        }],
+      }),
+    });
+    const ok = await box.run("split", { dataUrl: "data:image/png;base64,SPLIT" }, { index: 0 }, makeButton());
+    await flush();
+    assert.strictEqual(ok, true);
+    assert.strictEqual(events.stash.length, 1, "新增切题自动存回待审池");
+    const question = events.stash[0].questions[0].question;
+    for (const key of ["question_no", "module_code", "knowledge_point_ids", "knowledge_names"]) {
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(question, key), false,
+        "待审文档根上不得带 " + key);
+    }
+    assert.strictEqual(question.source.question_no, "12", "AI 认出的题号归 source.question_no");
+    assert.strictEqual(question.extensions["org.jiuzhang.editor"].module_code, "solid_geometry");
+    assert.deepStrictEqual(question.taxonomy.knowledge_point_ids, ["kp_solid"]);
+    assert.deepStrictEqual(events.stash[0].questions[0].assets.map((asset) => asset.id),
+      ["img_fig_1_f1", "img_fig_2_f2"], "配图字节随暂存一起交给底座");
+    const created = state.items[1];
+    assert.strictEqual(created.pendingId, "p_ai", "存池成功写回池子编号");
+    assert(created.source.indexOf("/static/pending/pimg_f1.png") >= 0
+      && created.source.indexOf("/static/pending/pimg_f2.png") >= 0,
+    "正文 asset:// 已换成真实地址：" + created.source);
+    assert.strictEqual(created.source.indexOf("asset://"), -1, "源码不再留 asset:// 占位");
+    const byId = {};
+    (created.question.images || []).forEach((image) => { byId[image.id] = image; });
+    assert.strictEqual(byId.img_fig_1_f1.uri, "/static/pending/pimg_f1.png");
+    assert.strictEqual(byId.img_fig_2_f2.uri, "/static/pending/pimg_f2.png");
+    assert.deepStrictEqual(created.figureAssets, [], "落盘后清掉内存里的 data URL 资产");
+    assert.strictEqual(created.dirty, false);
+    assert(events.warn.length === 0, "不应出现存池失败："
+      + events.warn.map((item) => item.message).join("；"));
+  }
+
+  // 4f. 新增切题带选项配图：选项正文补 asset:// 引用，存池回执后跟着换真实地址。
+  {
+    const { box, state, events } = build({
+      items: [makeItem(OLD_SOURCE)],
+      active: 0,
+      aiReply: () => ({
+        ok: true,
+        question: {
+          type: "single_choice",
+          stem: "下列图形正确的是\\paren",
+          options: [
+            { key: "A", content: "圆" },
+            { key: "B", content: "", image_ids: ["img_fig_2_f2"] },
+          ],
+          answer: "",
+          solution: "",
+          images: [
+            { id: "img_fig_2_f2", role: "option", option_key: "B", uri: "" },
+          ],
+        },
+        figure_assets: [
+          { id: "img_fig_2_f2", data_url: "data:image/png;base64,BBB" },
+        ],
+      }),
+      saveReply: () => ({
+        saved_ids: ["p_opt"],
+        batch_id: "B-1",
+        saved_assets: [{
+          assets: [{ id: "img_fig_2_f2", uri: "/static/pending/pimg_opt.png" }],
+        }],
+      }),
+    });
+    const ok = await box.run("split", { dataUrl: "data:image/png;base64,SPLIT" }, { index: 0 }, makeButton());
+    await flush();
+    assert.strictEqual(ok, true);
+    const created = state.items[1];
+    assert(created.source.indexOf("![](/static/pending/pimg_opt.png)") >= 0,
+      "选项配图落盘后写回源码：" + created.source);
+    assert.strictEqual(created.source.indexOf("asset://"), -1);
+    assert(created.question.options[1].content.indexOf("/static/pending/pimg_opt.png") >= 0);
+    assert.strictEqual(created.question.images[0].uri, "/static/pending/pimg_opt.png");
+    assert.strictEqual(created.pendingId, "p_opt");
+    assert.strictEqual(events.warn.length, 0, "不应出现存池失败");
+  }
+
+  console.log("ok - 原卷框选动作：AI识题覆盖题干选项 / 截图解析覆盖答案+解析 / 新增切题（AI 识别新建 + 手动新建空题位 + 配图落盘）");
 }
 
 main().catch((error) => {

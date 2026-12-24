@@ -34,7 +34,10 @@ _OPTION_LINE_RE = re.compile(r"^\s*([A-HＡ-Ｈ])\s*[.．、:：)）]\s*(.*)$")
 _INLINE_OPTION_RE = re.compile(r"(?<=[ \t\u3000\u00a0])([A-HＡ-Ｈ])\s*[.．、:：)）]\s*")
 # 内联选项候选（含小写 c. 与全角标签）；是否真是标签由「A→B→C… 连续链」与
 # 所在位置（行首/空白后/数学段开头）共同判定。
-_INLINE_CHAIN_LABEL_RE = re.compile(r"([A-Ha-hＡ-Ｈ])\s*[.．、:：)）]")
+# 2026-12-20 B-093 Q11：正文「其中 a、b、c、S 为三角形的三边和面积」是一条小写
+# 顿号链，不是选项；候选里额外记下原始大小写与分隔符，由 _line_option_candidates
+# 先挡掉「小写 + 非点号」的变量枚举，再由 _best_choice_chain 要求链头必须是大写 A。
+_INLINE_CHAIN_LABEL_RE = re.compile(r"([A-Ha-hＡ-Ｈ])\s*([.．、:：)）])")
 # 只含选项字母的裸标签行（Q3 这类「图片在前、A/B/C/D 单独成行在后」）。
 _BARE_LABEL_RE = re.compile(r"^\s*([A-Ha-hＡ-Ｈ])\s*[.．、:：)）]?\s*$")
 # 行内选项缺分隔的窄修复：MinerU 偶尔把下一项标签紧贴在前一项末尾
@@ -134,7 +137,13 @@ def _line_option_candidates(line: str, spans: list[tuple[int, int, bool]]
     candidates: list[dict[str, Any]] = []
     for match in _INLINE_CHAIN_LABEL_RE.finditer(line):
         position = match.start(1)
-        key = _option_key(match.group(1))
+        raw = match.group(1)
+        delimiter_char = match.group(2) or ""
+        key = _option_key(raw)
+        # 小写字母只在紧跟点号时可能是 OCR 漏读的选项标号（历史用例 Q8 的 ``c.``）；
+        # ``a、b、c`` 这类顿号变量枚举一律不进入选链。
+        if raw.islower() and delimiter_char not in (".", "．"):
+            continue
         span = next(((start, end) for start, end, _open in spans
                      if start <= position < end), None)
         delimiter = ""
@@ -154,6 +163,7 @@ def _line_option_candidates(line: str, spans: list[tuple[int, int, bool]]
         candidates.append({
             "key": key, "token_start": token_start,
             "label_end": match.end(), "delimiter": delimiter,
+            "raw": raw, "lower": raw.islower(),
         })
     return candidates
 
@@ -161,7 +171,8 @@ def _line_option_candidates(line: str, spans: list[tuple[int, int, bool]]
 def _best_choice_chain(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
     best: list[dict[str, Any]] = []
     for start in range(len(candidates)):
-        if candidates[start]["key"] != "A":
+        # 选项链必须从大写 A 起头；正文里的 ``a. b. c.`` 小写枚举不拆。
+        if candidates[start]["key"] != "A" or candidates[start].get("lower"):
             continue
         chain = [candidates[start]]
         expected = "B"
@@ -609,7 +620,12 @@ def _layout_record(index: dict[str, dict[str, Any]],
 
 
 def _stem_page_ok(record: dict[str, Any], page_no: int | None) -> bool:
-    if not page_no:
+    """版面页码与题目页码是否一致；``page_no<=1`` 视为「未回填的旧值」不拦截。
+
+    历史整卷建题把每道题都写成第 1 页（B-106 Q22 实际在第 8 页），拿它过滤
+    只会把真实题干图误杀；真页码由调用方按版面/PDF 文本层回填。
+    """
+    if not page_no or int(page_no) <= 1:
         return True
     page = record.get("page_idx")
     if page is None:
@@ -644,6 +660,27 @@ def _stem_blacklisted(raw: bytes, root: Any) -> bool:
 
         return bool(image_blacklist.match_bytes(raw, root).hit)
     except Exception:  # noqa: BLE001 - 黑名单读失败不该打断整卷识别
+        return False
+
+
+def _looks_like_watermark(raw: bytes) -> bool:
+    """浅灰单色水印图（如 B-106 Q17 的灰「考」字）没有深色墨迹：直接判水印。"""
+    if not raw:
+        return False
+    try:
+        from PIL import Image
+
+        image = Image.open(io.BytesIO(raw))
+        image.load()
+        gray = image.convert("L")
+        hist = gray.histogram()
+        total = sum(hist)
+        if total <= 0:
+            return False
+        darkest = next((level for level, count in enumerate(hist) if count), 255)
+        dark_ratio = sum(hist[:128]) / float(total)
+        return darkest >= 170 and dark_ratio < 0.002
+    except Exception:  # noqa: BLE001 - 解不开图就按非水印处理，交给其它过滤
         return False
 
 
@@ -731,6 +768,9 @@ def _recrop_from_page(raw: bytes, mime: str, record: dict[str, Any] | None,
                 gray, 160, width, height, left, top, right, bottom)
         except Exception:  # noqa: BLE001 - 方框线追不到就按留白后的框裁
             pass
+        # 上下左右再统一多裁出一点，保证下边缘/框线不被吃掉。
+        left, top, right, bottom = figure_frame.pad_outer(
+            width, height, left, top, right, bottom)
         if right <= left or bottom <= top:
             return raw
         if (right - left) * (bottom - top) < raw_width * raw_height:
@@ -794,23 +834,20 @@ def attach_stem_images(document: dict[str, Any],
         document["stem"] = _IMAGE_PLACEHOLDER_RE.sub("", stem)
         return []
 
-    with_layout = [item for item in candidates if item["record"]]
-    if with_layout and len(with_layout) == len(candidates):
-        allowed = [item for item in with_layout
-                   if _stem_page_ok(item["record"], page_no)
-                   and not _stem_margin(item["record"])]
-        # 版面判读把图全排除了（坐标异常/整页图）时退回第一张，
-        # 至少保住原题图；不能因为版面清单坏掉把题干图又丢掉。
-        if not allowed:
-            allowed = candidates[:1]
-    else:
-        # 没有版面清单，或清单只覆盖了一部分图：已知页边图仍然排除，
-        # 剩下的图只挂第一张（MinerU 的正文图通常先出，页边水印在后）。
-        known_good = [item for item in candidates
-                      if not item["record"]
-                      or (_stem_page_ok(item["record"], page_no)
-                          and not _stem_margin(item["record"]))]
-        allowed = (known_good or candidates)[:1]
+    def allowed_item(item: dict[str, Any]) -> bool:
+        if _looks_like_watermark(item["raw"]):
+            return False
+        record = item.get("record")
+        if not record:
+            return True
+        return (_stem_page_ok(record, page_no)
+                and not _stem_margin(record))
+
+    allowed = [item for item in candidates if allowed_item(item)]
+    if not allowed:
+        # 版面清单把图全排除了（坐标异常/整页图）：退回非水印候选，保住原题图。
+        allowed = [item for item in candidates
+                   if not _looks_like_watermark(item["raw"])]
 
     picked: list[dict[str, Any]] = []
     seen_refs: set[str] = set()

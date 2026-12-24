@@ -166,13 +166,33 @@ def _insert_text_tables(
             "VALUES (?, ?, ?, 1, 0)",
             (question_id, answer_kind, answer),
         )
-    solution = str(question.solution or "").strip()
-    if solution:
-        conn.execute(
-            "INSERT INTO question_solutions (question_id, content, is_primary, sort_order) "
-            "VALUES (?, ?, 1, 0)",
-            (question_id, solution),
-        )
+    rows = []
+    for index, item in enumerate(getattr(question, "solutions", ()) or ()):
+        content = str(item.content or "").strip()
+        if not content:
+            continue
+        rows.append((
+            int(getattr(item, "sort_order", index)),
+            index,
+            str(item.title or "").strip() or None,
+            content,
+            bool(item.is_primary),
+        ))
+    if not rows:
+        legacy = str(question.solution or "").strip()
+        if legacy:
+            rows.append((0, 0, None, legacy, True))
+    if rows:
+        rows.sort(key=lambda row: (row[0], row[1]))
+        primary_index = next(
+            (index for index, row in enumerate(rows) if row[4]), 0)
+        for order, (_sort, _index, title, content, _flag) in enumerate(rows):
+            conn.execute(
+                "INSERT INTO question_solutions "
+                "(question_id, title, content, is_primary, sort_order) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (question_id, title, content, 1 if order == primary_index else 0, order),
+            )
     remark = str(question.remark or "").strip()
     if remark:
         conn.execute(

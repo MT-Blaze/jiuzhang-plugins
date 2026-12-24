@@ -357,6 +357,18 @@ function makeViewer(options) {
         events.crops.push({ uri: null, stage: "crop", region: Object.assign({}, region) });
         return { dataUrl: "data:image/png;base64,AAAA", width: region.w, height: region.h };
       },
+      stitchRegionsToDataUrl(pieces) {
+        const list = pieces.map((piece) => ({
+          uri: piece.uri, region: Object.assign({}, piece.region),
+          pageNo: piece.pageNo, pageIndex: piece.pageIndex,
+        }));
+        events.crops.push({ stage: "stitch", pieces: list });
+        // 按传入顺序生成可辨认的 dataUrl，宽高也按顺序算出不同值，便于断言顺序。
+        const order = list.map((piece) => piece.pageNo + ":" + piece.region.x + "," + piece.region.y).join("|");
+        const width = 300 + list.length * 11;
+        const height = list.reduce((sum, piece) => sum + piece.region.h, 0) + list.length;
+        return Promise.resolve({ dataUrl: "data:image/png;base64,STITCH[" + order + "]", width, height });
+      },
     }),
     onConfirm(action, crop, meta, button) {
       events.confirm.push({ action, crop, meta, button });
@@ -385,8 +397,8 @@ async function main() {
     assert.strictEqual(findAll(root, (n) => hasClass(n, "ed-origin-page")).length, 3);
 
     const tools = findAll(root, (n) => hasClass(n, "ed-origin-tool"));
-    assert.deepStrictEqual(tools.map((n) => n.textContent), ["新增切题", "AI识题", "截图解析"],
-      "工具条只放三颗入口按钮");
+    assert.deepStrictEqual(tools.map((n) => n.textContent), ["新增切题", "AI识题", "截图解析", "添加配图"],
+      "工具条放四颗入口按钮（新增切题 / AI识题 / 截图解析 / 添加配图）");
     assert(find(root, (n) => hasClass(n, "ed-origin-title")) === null, "「原卷」标题已移除");
     assert(find(root, (n) => hasClass(n, "ed-origin-close")) === null,
       "不再有关闭按钮（只切换显示/隐藏）");
@@ -398,17 +410,16 @@ async function main() {
     assert(find(root, (n) => n.getAttribute && n.getAttribute("data-resize") === "top"));
     assert(find(root, (n) => n.getAttribute && n.getAttribute("data-resize") === "bottom"));
 
-    // 工具条浮在整卷纸带外接框顶部：在 pagesEl 内，跟纸带一起平移/缩放。
+    // 工具条钉在蒙版可视窗口顶部（viewport 内），不随纸带平移/缩放/滚走而丢。
     const pagesEl = find(root, (n) => hasClass(n, "ed-origin-pages"));
     const head = find(root, (n) => hasClass(n, "ed-origin-head"));
-    assert(head && head.parentNode === pagesEl, "表头按钮条挂在整卷纸带容器内，随纸带外接角移动");
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    assert(head && viewport && head.parentNode === viewport,
+      "表头按钮条钉在蒙版可视窗口（viewport）内，不随纸带滚动/缩放被裁掉");
     const headKids = head.childNodes.filter((n) => n.nodeType === 1);
     assert.strictEqual(headKids[0] && hasClass(headKids[0], "ed-origin-tools"), true,
       "左上角是三个入口按钮");
     assert.strictEqual(headKids[headKids.length - 1] === hideBtn, true, "右上角是最小化按钮");
-
-    // portal 开通前的兜底帧：默认 820 宽浮窗居中。
-    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
     assert.strictEqual(viewport.style.left, "190px");
     assert.strictEqual(viewport.style.width, "820px");
     const page = viewer.pages()[0];
@@ -605,8 +616,9 @@ async function main() {
     assert.strictEqual(viewer.zoom(), 6, "缩放上限 600%");
     assert(viewer.pages()[0].displayWidth > frame.width * 5, "6 倍时页宽远超蒙版窗口");
     const zoomedHead = find(root, (n) => hasClass(n, "ed-origin-head"));
-    const zoomedPages = find(root, (n) => hasClass(n, "ed-origin-pages"));
-    assert(zoomedHead && zoomedHead.parentNode === zoomedPages, "表头仍在纸带容器内跟随外接角");
+    assert(zoomedHead && zoomedHead.parentNode === viewport,
+      "放大后表头仍钉在蒙版窗口内，按钮不随纸带越出窗口而丢");
+    assert.strictEqual(viewport.style.width, "1192px", "放大到纸宽超视口时窗口宽封顶在视口宽-8");
   }
 
   // 2. 隐藏/显示不销毁状态：保留滚动/缩放/蒙版位置与高度，隐藏时退出框选。
@@ -675,9 +687,10 @@ async function main() {
     fireWin("pointerup", viewport, { clientX: 140, clientY: 150 });
     assert(!hasClass(root, "is-panning"), "松手恢复 grab 小手");
     const afterPanFrame = { left: viewport.style.left, top: viewport.style.top };
-    assert.strictEqual(afterPanFrame.left, "120px", "小手挪动蒙版改变窗口位置（180-60）");
+    assert.strictEqual(afterPanFrame.left, "72px",
+      "放大后窗口中心不动地变宽到 916（left=132），小手再挪 -60 → 72");
     assert.strictEqual(afterPanFrame.top, "28px", "小手挪动蒙版改变窗口位置（78-50）");
-    assert.strictEqual(viewer.getRecord().frameLeft, 120, "记住蒙版位置");
+    assert.strictEqual(viewer.getRecord().frameLeft, 72, "记住蒙版位置");
     assert.strictEqual(viewer.getRecord().frameTop, 28, "记住蒙版位置");
     assert.deepStrictEqual(viewer.scroll(), afterZoomScroll, "小手挪蒙版不改纸带滚动");
 
@@ -723,11 +736,16 @@ async function main() {
     const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
     const solBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "solution_ocr");
     const splitBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "split");
+    const illBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "illustration");
+    assert(illBtn && illBtn.textContent === "添加配图", "顶部工具条有【添加配图】按钮");
     fire(aiBtn, "click");
     assert.strictEqual(viewer.boxMode(), "", "无当前题时 AI识题 不进框选");
     assert(events.toast.some((m) => m.indexOf("选一道题") >= 0), "提示先选题");
     fire(solBtn, "click");
     assert.strictEqual(viewer.boxMode(), "", "无当前题时 截图解析 不进框选");
+    fire(illBtn, "click");
+    assert.strictEqual(viewer.boxMode(), "", "无当前题时 添加配图 不进框选");
+    assert(events.toast.some((m) => m.indexOf("添加配图") >= 0), "无当前题时添加配图也提示先选题");
     fire(splitBtn, "click");
     assert.strictEqual(viewer.boxMode(), "split", "无当前题时新增切题可用");
     assert.strictEqual(splitBtn.getAttribute("aria-pressed"), "true", "入口按钮显示激活");
@@ -804,6 +822,361 @@ async function main() {
     assert.strictEqual(root.hidden, true, "收起后根节点隐藏");
   }
 
+  // 5b. 新增切题分流：拖框后确认条同时给【AI 识别新建】与【手动新建】两个出口。
+  {
+    const { viewer, state, events } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    const root = viewer.root();
+    const splitBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "split");
+    const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
+    const boxOk = find(root, (n) => hasClass(n, "ed-origin-box-ok"));
+    const boxManual = find(root, (n) => hasClass(n, "ed-origin-box-manual"));
+    const layer = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    const rect = viewer.pages()[0].pageEl.getBoundingClientRect();
+    assert(boxManual && boxManual.hidden === true, "非切题动作默认不显示手动新建出口");
+
+    fire(splitBtn, "click");
+    assert.strictEqual(viewer.boxMode(), "split");
+    assert.strictEqual(boxOk.textContent, "AI 识别新建", "新增切题确认钮标明送 AI");
+    assert.strictEqual(boxManual.hidden, false, "新增切题确认条多一个【手动新建】出口（不送 AI）");
+    fire(layer, "pointerdown", { clientX: rect.left + 30, clientY: rect.top + 40 });
+    fireWin("pointermove", layer, { clientX: rect.left + 160, clientY: rect.top + 220 });
+    fireWin("pointerup", layer, { clientX: rect.left + 160, clientY: rect.top + 220 });
+    fire(boxManual, "click");
+    await flush();
+    assert.strictEqual(events.confirm.length, 1, "手动新建只执行一次动作");
+    assert.strictEqual(events.confirm[0].action, "split_manual", "手动新建走 split_manual（不送 AI）");
+    assert.strictEqual(events.confirm[0].crop.pageNo, 1);
+    assert.strictEqual(events.confirm[0].crop.dataUrl, "data:image/png;base64,AAAA");
+    assert.strictEqual(viewer.boxMode(), "", "确认后退出框选");
+    assert.strictEqual(boxManual.hidden, true, "退出框选后手动新建出口收起");
+
+    fire(splitBtn, "click");
+    fire(layer, "pointerdown", { clientX: rect.left + 30, clientY: rect.top + 40 });
+    fireWin("pointermove", layer, { clientX: rect.left + 160, clientY: rect.top + 220 });
+    fireWin("pointerup", layer, { clientX: rect.left + 160, clientY: rect.top + 220 });
+    fire(boxOk, "click");
+    await flush();
+    assert.strictEqual(events.confirm.length, 2, "AI 识别新建执行一次");
+    assert.strictEqual(events.confirm[1].action, "split", "点【AI 识别新建】仍送 AI（原 split 动作）");
+
+    fire(aiBtn, "click");
+    assert.strictEqual(boxManual.hidden, true, "AI识题等其他动作不显示手动新建出口");
+    assert.strictEqual(boxOk.textContent, "确认框选", "其他动作确认钮保持确认框选");
+    fireDoc("keydown", root, { key: "Escape" });
+  }
+
+  // 5c. 多块截图：底部确认条钉在 viewport 内；Ctrl 追加编号/保留旧块；普通拖框替换；Esc 清空。
+  {
+    const { viewer, state } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    const board = find(root, (n) => hasClass(n, "ed-origin-board"));
+    const boxbar = find(root, (n) => hasClass(n, "ed-origin-boxbar"));
+    const boxhint = find(root, (n) => hasClass(n, "ed-origin-boxhint"));
+    const boxOk = find(root, (n) => hasClass(n, "ed-origin-box-ok"));
+    const boxCancel = find(root, (n) => hasClass(n, "ed-origin-box-cancel"));
+    const boxManual = find(root, (n) => hasClass(n, "ed-origin-box-manual"));
+    assert(boxbar && boxbar.parentNode === viewport,
+      "底部确认条改挂在原卷蒙版可视窗口（viewport）内，不会被 portal 裁掉");
+    assert(boxbar.parentNode !== board, "确认条不再直接挂在 board 底部");
+    assert.strictEqual(boxbar.hidden, true, "没拖框前确认条隐藏");
+    const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
+    fire(aiBtn, "click");
+    const page0 = viewer.pages()[0];
+    const page2 = viewer.pages()[2];
+    const r0 = page0.pageEl.getBoundingClientRect();
+    const r2 = page2.pageEl.getBoundingClientRect();
+    const layer0 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    const layer2 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[2];
+
+    // 第 1 块：普通拖框。
+    fire(layer0, "pointerdown", { clientX: r0.left + 30, clientY: r0.top + 40 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 160, clientY: r0.top + 220 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 160, clientY: r0.top + 220 });
+    assert.strictEqual(boxbar.hidden, false, "拖框后底部确认条可见");
+    assert.strictEqual(boxbar.parentNode, viewport, "确认条始终在 viewport 里");
+    assert(boxhint.textContent.indexOf("选中了 130×180 像素") >= 0,
+      "单块提示给出像素尺寸");
+    assert(boxhint.textContent.indexOf("双击或点【确认框选】确认") >= 0);
+    assert(boxhint.textContent.indexOf("按住 Ctrl 拖可再截一块") >= 0);
+    assert(boxhint.textContent.indexOf("Esc 取消") >= 0);
+    assert.strictEqual(boxOk.textContent, "确认框选");
+    assert.strictEqual(boxCancel.textContent, "取消");
+    assert.strictEqual(boxManual.hidden, true);
+    let segs0 = findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection"));
+    assert.strictEqual(segs0.length, 1, "第 1 块高亮");
+    assert.deepStrictEqual(findAll(segs0[0], (n) => hasClass(n, "ed-origin-sel-label"))
+      .map((n) => n.textContent), ["1"], "第 1 块标号 1");
+
+    // Ctrl 拖第 2 块（同页追加）。
+    fire(layer0, "pointerdown", { clientX: r0.left + 300, clientY: r0.top + 260, ctrlKey: true });
+    fireWin("pointermove", layer0, { clientX: r0.left + 500, clientY: r0.top + 500, ctrlKey: true });
+    fireWin("pointerup", layer0, { clientX: r0.left + 500, clientY: r0.top + 500, ctrlKey: true });
+    let selections = viewer.getSelections();
+    assert.strictEqual(selections.length, 2, "Ctrl 拖追加第 2 块，不覆盖第 1 块");
+    assert.strictEqual(selections[0].w, 130);
+    assert.strictEqual(selections[1].w, 200);
+    segs0 = findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection"));
+    assert.strictEqual(segs0.length, 2, "同页两块都保留高亮");
+    assert.deepStrictEqual(findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-sel-label"))
+      .map((n) => n.textContent), ["1", "2"], "两块按选取顺序标号 1、2");
+    assert.strictEqual(boxhint.textContent,
+      "已选 2 块，回车拼接并确认；按住 Ctrl 拖可继续追加；Esc 取消。", "多块提示文案");
+
+    // Ctrl 拖第 3 块到其他页（滚动/翻页后追加）。
+    fire(layer2, "pointerdown", { clientX: r2.left + 20, clientY: r2.top + 30, ctrlKey: true });
+    fireWin("pointermove", layer2, { clientX: r2.left + 120, clientY: r2.top + 140, ctrlKey: true });
+    fireWin("pointerup", layer2, { clientX: r2.left + 120, clientY: r2.top + 140, ctrlKey: true });
+    selections = viewer.getSelections();
+    assert.strictEqual(selections.length, 3, "可翻到其他页 Ctrl 再追加");
+    assert.strictEqual(selections[2].pageIndex, 2);
+    assert.deepStrictEqual(findAll(page2.pageEl, (n) => hasClass(n, "ed-origin-sel-label"))
+      .map((n) => n.textContent), ["3"], "第 3 块标号 3");
+    assert.strictEqual(boxhint.textContent,
+      "已选 3 块，回车拼接并确认；按住 Ctrl 拖可继续追加；Esc 取消。");
+
+    // 不按 Ctrl 直接拖：重新开始框选（替换原选区）。
+    fire(layer0, "pointerdown", { clientX: r0.left + 50, clientY: r0.top + 300 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 200, clientY: r0.top + 450 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 200, clientY: r0.top + 450 });
+    selections = viewer.getSelections();
+    assert.strictEqual(selections.length, 1, "普通拖框替换全部旧选区");
+    assert.strictEqual(selections[0].pageIndex, 0);
+    assert.strictEqual(findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection")).length, 1);
+    assert.deepStrictEqual(findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-sel-label"))
+      .map((n) => n.textContent), ["1"], "重新从 1 编号");
+    assert.strictEqual(findAll(page2.pageEl, (n) => hasClass(n, "ed-origin-selection")).length, 0,
+      "旧的第 3 块已清掉");
+    assert(boxhint.textContent.indexOf("选中了 150×150 像素") >= 0);
+
+    // 从旧选区内部直接拖（不按 Ctrl）：真拖动起来后替换旧选区，不残留旧块。
+    fire(layer0, "pointerdown", { clientX: r0.left + 50, clientY: r0.top + 300 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 300, clientY: r0.top + 500 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 300, clientY: r0.top + 500 });
+    selections = viewer.getSelections();
+    assert.strictEqual(selections.length, 1, "从旧选区内部直接拖也是替换而非追加");
+    assert.strictEqual(selections[0].w, 250);
+    assert.strictEqual(selections[0].h, 200);
+    assert.strictEqual(findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection")).length, 1);
+    assert(boxhint.textContent.indexOf("选中了 250×200 像素") >= 0);
+
+    // 点【取消】清空选区并退出框选。
+    fire(boxCancel, "click");
+    assert.strictEqual(viewer.boxMode(), "");
+    assert.strictEqual(viewer.getSelection(), null);
+    assert.strictEqual(viewer.getSelections().length, 0);
+    assert.strictEqual(boxbar.hidden, true);
+
+    // 再进入框选拖一块，Esc 清空并退出。
+    fire(aiBtn, "click");
+    fire(layer0, "pointerdown", { clientX: r0.left + 30, clientY: r0.top + 40 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 160, clientY: r0.top + 220 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 160, clientY: r0.top + 220 });
+    assert.strictEqual(viewer.getSelections().length, 1);
+    fireDoc("keydown", root, { key: "Escape" });
+    assert.strictEqual(viewer.boxMode(), "", "Esc 退出框选");
+    assert.strictEqual(viewer.getSelections().length, 0, "Esc 清空选区");
+    assert.strictEqual(boxbar.hidden, true);
+
+    // 确认条随窗口可拖动/调高一直挂在 viewport 内（不随画布/纸带移动）。
+    const css = fs.readFileSync(path.join(ROOT, "src/org.jiuzhang.editor/dist/origin_viewer.css"), "utf8");
+    const barBlock = /\.ed-origin-boxbar\s*\{([^}]*)\}/.exec(css);
+    assert(barBlock && /left\s*:\s*50%/.test(barBlock[1]) && /bottom\s*:\s*12px/.test(barBlock[1])
+      && /transform\s*:\s*translateX\(-50%\)/.test(barBlock[1])
+      && /z-index\s*:\s*(?:3\d|[4-9]\d|\d{3,})/.test(barBlock[1])
+      && /pointer-events\s*:\s*none/.test(barBlock[1]),
+    "确认条钉在 viewport 底部居中、层级高于选区、不挡拖框指针");
+    const barBtnRule = /\.ed-origin-box-ok,\s*\n\.ed-origin-box-manual,\s*\n\.ed-origin-box-cancel\s*\{([^}]*)\}/.exec(css);
+    assert(barBtnRule && /pointer-events\s*:\s*auto/.test(barBtnRule[1]),
+      "确认条按钮可点击（pointer-events:auto）");
+    const selLayerBlock = /\.ed-origin-sel-layer\s*\{([^}]*)\}/.exec(css);
+    assert(selLayerBlock && /pointer-events\s*:\s*none/.test(selLayerBlock[1]),
+      "选区层不挡指针");
+    assert(/\.ed-origin-sel-label\s*\{/.test(css), "选区带序号标签样式");
+  }
+
+  // 5d. 单个框拖过页边界：用整条纸带坐标，按页边界拆分切片并无缝拼接；Enter 确认直接执行。
+  {
+    const { viewer, state, events } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
+    fire(aiBtn, "click");
+    const page0 = viewer.pages()[0];
+    const page1 = viewer.pages()[1];
+    const r0 = page0.pageEl.getBoundingClientRect();
+    const r1 = page1.pageEl.getBoundingClientRect();
+    const layer0 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    const startX = r0.left + 100;
+    const startY = r0.top + r0.height - 100;
+    const endX = r0.left + 300;
+    const endY = r1.top + 80;
+    fire(layer0, "pointerdown", { clientX: startX, clientY: startY });
+    const moveEvent = fireWin("pointermove", layer0, { clientX: endX, clientY: endY });
+    assert(moveEvent.prevented, "跨页拖框仍阻止默认选择");
+    const sel0 = findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection"));
+    const sel1 = findAll(page1.pageEl, (n) => hasClass(n, "ed-origin-selection"));
+    assert.strictEqual(sel0.length, 1, "跨页框在第 1 页有高亮段");
+    assert.strictEqual(sel1.length, 1, "跨页框在第 2 页有高亮段");
+    assert.strictEqual(find(sel0[0], (n) => hasClass(n, "ed-origin-sel-label")).textContent, "1");
+    assert.strictEqual(find(sel1[0], (n) => hasClass(n, "ed-origin-sel-label")).textContent, "1");
+    assert.strictEqual(sel0[0].style.top, Math.round(r0.height - 100) + "px",
+      "第 1 页段贴到页底（不再被 clamp 在单页内）");
+    assert.strictEqual(sel1[0].style.top, "0px", "第 2 页段从页顶开始");
+    assert.strictEqual(sel1[0].style.height, "80px", "第 2 页段高度按跨页部分算");
+    fireWin("pointerup", layer0, { clientX: endX, clientY: endY });
+    const selections = viewer.getSelections();
+    assert.strictEqual(selections.length, 1, "跨页拖拽只生成 1 块选区");
+    assert.strictEqual(selections[0].pageIndex, 0);
+    assert.strictEqual(selections[0].w, 200);
+    assert(Math.abs(selections[0].h - 180) < 0.01, "选区高度跨过两页");
+    assert.strictEqual(viewport && find(root, (n) => hasClass(n, "ed-origin-boxhint"))
+      .textContent.indexOf("选中了 200×180 像素") >= 0, true);
+
+    // Enter 确认：直接按页边界拆两片、按顺序拼成一张图并执行当前动作。
+    fireDoc("keydown", root, { key: "Enter" });
+    await flush();
+    assert.strictEqual(events.confirm.length, 1, "Enter 直接确认执行当前动作（不弹二次预览）");
+    const call = events.confirm[0];
+    assert.strictEqual(call.action, "ai_ocr");
+    const stitch = events.crops.filter((each) => each.stage === "stitch").pop();
+    assert(stitch && stitch.pieces.length === 2, "跨页框按页边界拆成 2 个切片再拼接");
+    assert.deepStrictEqual(stitch.pieces.map((piece) => piece.pageNo), [1, 2],
+      "切片顺序：第 1 页在上、第 2 页在下");
+    const expectedOrder = stitch.pieces
+      .map((piece) => piece.pageNo + ":" + piece.region.x + "," + piece.region.y).join("|");
+    assert.strictEqual(call.crop.dataUrl, "data:image/png;base64,STITCH[" + expectedOrder + "]",
+      "传给 onConfirm 的 dataUrl 是拼接结果");
+    assert.strictEqual(call.crop.width, 300 + 2 * 11, "拼接后宽度取拼接口径");
+    assert.strictEqual(call.crop.height,
+      stitch.pieces.reduce((sum, piece) => sum + piece.region.h, 0) + 2, "拼接后高度");
+    assert.strictEqual(call.crop.pageNo, 1, "保留原 payload 字段：第一块所在页");
+    assert.strictEqual(call.crop.pageUri, "/static/pending/p1.png");
+    assert(call.crop.page === page0);
+    assert.strictEqual(call.crop.pieces.length, 2, "payload 附带 pieces 切片信息");
+    assert.deepStrictEqual(call.crop.pieces.map((piece) => piece.order), [1, 2]);
+    assert.deepStrictEqual(call.crop.pieces.map((piece) => piece.pageNo), [1, 2]);
+    assert(call.crop.display && call.crop.display.pageIndex === 0, "保留 display 旧字段");
+    assert.strictEqual(viewer.boxMode(), "", "确认后退出框选");
+    assert.strictEqual(viewer.getSelections().length, 0);
+    assert.strictEqual(find(root, (n) => hasClass(n, "ed-origin-boxbar")).hidden, true);
+  }
+
+  // 5e. 多块按选取顺序拼接（第 1 块在上、第 2 块在下）；split 模式手动新建取第一块所在页。
+  {
+    const { viewer, state, events } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const lesson = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "split");
+    fire(lesson, "click");
+    const page0 = viewer.pages()[0];
+    const page2 = viewer.pages()[2];
+    const r0 = page0.pageEl.getBoundingClientRect();
+    const r2 = page2.pageEl.getBoundingClientRect();
+    const layer0 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    const layer2 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[2];
+    // 先选第 3 页（第 1 块），再 Ctrl 选第 1 页（第 2 块）：拼图顺序按选取顺序，不按页序。
+    fire(layer2, "pointerdown", { clientX: r2.left + 20, clientY: r2.top + 30 });
+    fireWin("pointermove", layer2, { clientX: r2.left + 220, clientY: r2.top + 230 });
+    fireWin("pointerup", layer2, { clientX: r2.left + 220, clientY: r2.top + 230 });
+    fire(layer0, "pointerdown", { clientX: r0.left + 30, clientY: r0.top + 40, ctrlKey: true });
+    fireWin("pointermove", layer0, { clientX: r0.left + 130, clientY: r0.top + 140, ctrlKey: true });
+    fireWin("pointerup", layer0, { clientX: r0.left + 130, clientY: r0.top + 140, ctrlKey: true });
+    assert.strictEqual(viewer.getSelections().length, 2);
+    const boxManual = find(root, (n) => hasClass(n, "ed-origin-box-manual"));
+    assert.strictEqual(boxManual.hidden, false, "split 模式保留【手动新建】按钮");
+    assert(find(root, (n) => hasClass(n, "ed-origin-boxhint")).textContent.indexOf("已选 2 块") >= 0,
+      "split 多块同样显示多块提示");
+    fire(boxManual, "click");
+    await flush();
+    assert.strictEqual(events.confirm.length, 1);
+    const call = events.confirm[0];
+    assert.strictEqual(call.action, "split_manual", "手动新建走 split_manual");
+    const stitch = events.crops.filter((each) => each.stage === "stitch").pop();
+    assert.deepStrictEqual(stitch.pieces.map((piece) => piece.pageNo), [3, 1],
+      "按选取顺序拼接：第 1 块（第 3 页）在上，第 2 块（第 1 页）在下");
+    const expectedOrder = stitch.pieces
+      .map((piece) => piece.pageNo + ":" + piece.region.x + "," + piece.region.y).join("|");
+    assert.strictEqual(call.crop.dataUrl, "data:image/png;base64,STITCH[" + expectedOrder + "]");
+    assert.strictEqual(call.crop.pageNo, 3, "多块 split_manual 的 pageImage 取第一块所在页");
+    assert.strictEqual(call.crop.pageUri, "/static/pending/p3.png");
+    assert.strictEqual(call.crop.pieces.length, 2);
+  }
+
+  // 5f. 顶部【添加配图】进入 illustration 框选，确认后走现有 onConfirm 链路；支持多块拼接。
+  {
+    const { viewer, state, events } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const illBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "illustration");
+    fire(illBtn, "click");
+    assert.strictEqual(viewer.boxMode(), "illustration", "顶部【添加配图】进入 illustration 框选");
+    assert.strictEqual(illBtn.getAttribute("aria-pressed"), "true");
+    const page0 = viewer.pages()[0];
+    const r0 = page0.pageEl.getBoundingClientRect();
+    const layer0 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    fire(layer0, "pointerdown", { clientX: r0.left + 40, clientY: r0.top + 50 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 180, clientY: r0.top + 210 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 180, clientY: r0.top + 210 });
+    const boxOk = find(root, (n) => hasClass(n, "ed-origin-box-ok"));
+    assert.strictEqual(boxOk.textContent, "确认框选");
+    fire(boxOk, "click");
+    await flush();
+    assert.strictEqual(events.confirm.length, 1);
+    assert.strictEqual(events.confirm[0].action, "illustration");
+    assert.strictEqual(events.confirm[0].meta.index, 0, "作用于当前题");
+    assert.strictEqual(events.confirm[0].crop.dataUrl, "data:image/png;base64,AAAA");
+    assert.strictEqual(viewer.boxMode(), "");
+  }
+
+  // 5g. 选区随缩放/滚动一起走：缩放后坐标按纸带比例缩放，换算出的原页像素区域不变。
+  {
+    const { viewer, state } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
+    fire(aiBtn, "click");
+    const page0 = viewer.pages()[0];
+    const r0 = page0.pageEl.getBoundingClientRect();
+    const layer0 = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
+    fire(layer0, "pointerdown", { clientX: r0.left + 100, clientY: r0.top + 120 });
+    fireWin("pointermove", layer0, { clientX: r0.left + 300, clientY: r0.top + 420 });
+    fireWin("pointerup", layer0, { clientX: r0.left + 300, clientY: r0.top + 420 });
+    const before = viewer.getSelections()[0];
+    const geoBefore = viewer.regionForSelection();
+    const segBefore = findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection"))[0];
+    viewer.setZoom(2);
+    const after = viewer.getSelections()[0];
+    assert(Math.abs(after.x - before.x * 2) <= 2 && Math.abs(after.w - before.w * 2) <= 2
+      && Math.abs(after.y - before.y * 2) <= 2 && Math.abs(after.h - before.h * 2) <= 2,
+    "缩放后选区坐标按纸带比例放大，仍贴着原卷内容");
+    const segAfter = findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection"))[0];
+    assert(segAfter && Math.abs(parseFloat(segAfter.style.width) - after.w) <= 1,
+      "缩放后选区高亮同步重画");
+    const geoAfter = viewer.regionForSelection();
+    assert(Math.abs(geoAfter.region.x - geoBefore.region.x) <= 1
+      && Math.abs(geoAfter.region.y - geoBefore.region.y) <= 1
+      && Math.abs(geoAfter.region.w - geoBefore.region.w) <= 2
+      && Math.abs(geoAfter.region.h - geoBefore.region.h) <= 2,
+    "缩放前后换算出的原页像素区域一致");
+    // 滚动/平移纸带不动选区坐标（选区层跟着页一起走）。
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    fire(viewport, "wheel", { deltaY: 180, clientX: 200, clientY: 300 });
+    const afterScroll = viewer.getSelections()[0];
+    assert.strictEqual(afterScroll.x, after.x);
+    assert.strictEqual(afterScroll.y, after.y);
+    assert.strictEqual(findAll(page0.pageEl, (n) => hasClass(n, "ed-origin-selection")).length, 1,
+      "滚动后选区高亮仍在页内");
+  }
+
   // 6. 滚轮连续滚页：页高之和大于蒙版窗口，滚到末页底停住，不把纸带滚出窗口露空底。
   {
     const { viewer, state } = makeViewer();
@@ -827,7 +1200,7 @@ async function main() {
 
   // 6b. 旧版共用记忆里遗留的负/超大滚动偏移恢复时被钳回纸带范围，原卷不会只剩空框呼吸灯。
   {
-    const staleRecord = { __shared__: { zoom: 1.12, scrollLeft: -1200, scrollTop: -800, page: 1 } };
+    const staleRecord = { __shared__: { zoom: 2, scrollLeft: -1200, scrollTop: -800, page: 1 } };
     const hostCall = (method, payload) => {
       if (method === "draft.load") return Promise.resolve({ value: staleRecord });
       if (method === "stage.portal") {
@@ -870,6 +1243,98 @@ async function main() {
     fire(viewport, "wheel", { deltaY: 999999, deltaX: -999999, clientX: 100, clientY: 200 });
     assert(viewer.scroll().top === Math.max(0, totalH - frameH), "超大滚动被钳在末页底");
     assert(viewer.scroll().left <= Math.abs(frameW - maxW) / 2 + 1, "超大横移被钳在纸边");
+  }
+
+  // 6c. 呼吸灯左右边贴着纸张实际左右边缘（上下仍贴蒙版窗口）；纸超出窗口的部分交给 overflow 裁掉。
+  {
+    const { viewer, state } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    const defaultFrameW = parseFloat(viewport.style.width);
+    const atDefault = { left: parseFloat(viewport.style["--lamp-left"]),
+      width: parseFloat(viewport.style["--lamp-width"]) };
+    assert.strictEqual(atDefault.width, viewer.pages()[0].displayWidth, "默认灯宽等于纸张显示宽度");
+    assert.strictEqual(atDefault.left, 8, "默认纸居中，灯左边贴纸张左缘");
+
+    // 缩小：窗口左右宽度跟着纸收窄，灯仍贴着纸边，而不是撑在固定宽空区里。
+    viewer.setZoom(0.5);
+    const narrowFrameW = parseFloat(viewport.style.width);
+    const narrow = { left: parseFloat(viewport.style["--lamp-left"]),
+      width: parseFloat(viewport.style["--lamp-width"]) };
+    assert.strictEqual(narrowFrameW, viewer.pages()[0].displayWidth + 16,
+      "缩小时蒙版窗口宽度跟着纸宽收窄（纸宽+16）");
+    assert(Math.abs(narrow.width - viewer.pages()[0].displayWidth) <= 1,
+      "呼吸灯宽度等于纸张显示宽度（缩小时收在纸边）");
+    assert(narrowFrameW < defaultFrameW - 100, "缩小时窗口明显窄于默认 820");
+    assert(Math.abs(narrow.left - (narrowFrameW - narrow.width) / 2) <= 1,
+      "纸居中时灯左边贴着纸张左边缘");
+    assert(atDefault.width >= narrow.width && atDefault.left <= narrow.left,
+      "默认尺寸下灯框随之变宽");
+
+    // 放大到纸比视口宽：窗口封顶视口宽-8，灯按纸的真实坐标走（左沿为负/越出窗口），由窗口裁剪。
+    viewer.setZoom(2);
+    const wideFrameW = parseFloat(viewport.style.width);
+    const wide = { left: parseFloat(viewport.style["--lamp-left"]),
+      width: parseFloat(viewport.style["--lamp-width"]) };
+    assert.strictEqual(wideFrameW, 1192, "纸宽超视口时窗口封顶在视口宽-8");
+    assert(Math.abs(wide.width - viewer.pages()[0].displayWidth) <= 1,
+      "放大时呼吸灯宽度仍等于纸张显示宽度");
+    assert(wide.width > wideFrameW && wide.left < 0,
+      "放大后灯框宽于窗口并越出窗口左右边（超出部分被 overflow:hidden 裁掉）");
+    const beforeScroll = wide.left;
+    fire(viewport, "wheel", { deltaX: 120, clientX: 200, clientY: 300 });
+    const scrolled = parseFloat(viewport.style["--lamp-left"]);
+    assert(Math.abs(scrolled - (beforeScroll - 120)) <= 1,
+      "横向拖动纸带时呼吸灯跟着纸张真实左边缘平移");
+    assert(/\.ed-origin-viewport::after\s*\{[^}]*left\s*:\s*var\(--lamp-left[^}]*width\s*:\s*var\(--lamp-width/.test(
+      fs.readFileSync(path.join(ROOT, "src/org.jiuzhang.editor/dist/origin_viewer.css"), "utf8")),
+      "呼吸灯样式按 --lamp-left / --lamp-width 贴纸边定位");
+  }
+
+  // 6d. 蒙版窗口左右宽度随纸张缩放收放（不再固定死）：放大不被固定边框吃掉，工具栏钉在窗口顶部不丢。
+  {
+    const { viewer, state } = makeViewer();
+    viewer.enterBatch("B-100", state.pageImages);
+    await flush();
+    const root = viewer.root();
+    const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
+    const head = find(root, (n) => hasClass(n, "ed-origin-head"));
+    const centerOf = () => parseFloat(viewport.style.left) + parseFloat(viewport.style.width) / 2;
+    const center0 = centerOf();
+    assert.strictEqual(viewport.style.width, "820px", "zoom=1 时窗口宽 820（纸宽 804+16）");
+
+    viewer.setZoom(1.25);
+    const w125 = parseFloat(viewport.style.width);
+    assert.strictEqual(w125, viewer.pages()[0].displayWidth + 16,
+      "放大后窗口左右宽度跟着纸宽走（纸宽+16），不再固定 820");
+    assert(w125 > 820, "放大后窗口比默认宽，纸不会被固定边框吃掉");
+    assert(Math.abs(centerOf() - center0) <= 1, "放大时窗口围绕原中心向两侧扩");
+    assert.strictEqual(head.parentNode, viewport, "工具条钉在窗口内，不随纸带越出窗口丢掉");
+    assert.strictEqual(viewport.style["--lamp-left"], "8px",
+      "窗口贴纸宽后呼吸灯左右边仍贴纸边（左侧留 8px）");
+
+    viewer.setZoom(2);
+    assert.strictEqual(viewport.style.width, "1192px", "纸宽超过视口后窗口封顶在视口宽-8");
+    viewer.setZoom(0.5);
+    assert.strictEqual(parseFloat(viewport.style.width), viewer.pages()[0].displayWidth + 16,
+      "缩小时窗口左右宽度收回到纸宽+16");
+    assert(parseFloat(viewport.style.width) < 820, "缩小时窗口比默认窄");
+    viewer.setZoom(1);
+    assert.strictEqual(viewport.style.width, "820px", "缩放回 100% 恢复默认窗口宽");
+    viewer.setZoom(2);
+    // 放大后小手把窗口挪偏，隐藏再显示时保留蒙版位置（不会被自动宽度重置居中）。
+    fire(viewport, "pointerdown", { clientX: 200, clientY: 200 });
+    fireWin("pointermove", viewport, { clientX: 140, clientY: 150 });
+    fireWin("pointerup", viewport, { clientX: 140, clientY: 150 });
+    const movedLeft = viewport.style.left;
+    const hideBtn = find(root, (n) => hasClass(n, "ed-origin-min"));
+    fire(hideBtn, "click");
+    viewer.setOpen(true);
+    await flush();
+    assert.strictEqual(viewport.style.left, movedLeft, "放大状态下隐藏再显示保留蒙版位置");
+    assert.strictEqual(viewport.style.width, "1192px", "恢复后窗口宽仍随纸宽封顶");
   }
 
   // 7. 样式与接线：全屏透明无边画布 + 按钮半透明背景 + 无黑条/无把手/无标题。

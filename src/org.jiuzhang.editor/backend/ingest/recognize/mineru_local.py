@@ -21,6 +21,7 @@ from typing import Any, Callable
 
 from jzo_plugin_sdk import wire
 from . import shared as recognize_shared
+from . import mineru_badpages, mineru_download
 from .. import local_guard
 
 logger = logging.getLogger(__name__)
@@ -62,15 +63,28 @@ def _error_text(exc: Exception) -> str:
 
 
 def _pick_markdown(blob: bytes) -> str:
-    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-        names = [name for name in archive.namelist() if name.lower().endswith(".md")]
-        if not names:
+    with mineru_download._safe_open(blob) as archive:
+        infos = [info for info in archive.infolist()
+                 if not info.filename.endswith("/")
+                 and info.filename.lower().endswith(".md")]
+        if not infos:
             return ""
-        preferred = next(
-            (name for name in names
-             if name.rsplit("/", 1)[-1].lower() in ("markdown.md", "full.md")),
-            names[0])
-        return archive.read(preferred).decode("utf-8", errors="replace")
+        info = next(
+            (item for item in infos
+             if item.filename.rsplit("/", 1)[-1].lower() in ("markdown.md", "full.md")),
+            infos[0])
+        return mineru_download._safe_read(
+            archive, info, mineru_download.MAX_MARKDOWN_BYTES,
+            "Markdown 正文").decode("utf-8", errors="replace")
+
+
+def _page_checks(blob: bytes) -> dict[str, Any]:
+    try:
+        package = mineru_download.pick_package_extended(blob, include_origin=False)
+    except Exception:  # noqa: BLE001 - 坏包由 _pick_markdown 先报；这里按无可校验布局
+        return {}
+    checks = package.get("page_checks")
+    return checks if isinstance(checks, dict) and checks.get("available") else {}
 
 
 def _equation_boxes(blob: bytes) -> list[dict[str, Any]]:
@@ -81,13 +95,15 @@ def _equation_boxes(blob: bytes) -> list[dict[str, Any]]:
     带 bbox）；行内公式 equation_inline 是无 bbox 的 span，裁不出，一律当没有，不猜。
     """
     try:
-        with zipfile.ZipFile(io.BytesIO(blob)) as archive:
-            name = next((n for n in archive.namelist()
-                         if n.rsplit("/", 1)[-1] == "middle_json.json"), None)
-            if not name:
+        with mineru_download._safe_open(blob) as archive:
+            info = next((item for item in archive.infolist()
+                         if item.filename.rsplit("/", 1)[-1] == "middle_json.json"), None)
+            if info is None:
                 return []
-            data = wire.loads(archive.read(name).decode("utf-8", errors="replace"))
-    except (OSError, ValueError, zipfile.BadZipFile):
+            raw = mineru_download._safe_read(
+                archive, info, mineru_download.MAX_LAYOUT_BYTES, "版面清单")
+            data = wire.loads(raw.decode("utf-8", errors="replace"))
+    except (OSError, ValueError, zipfile.BadZipFile, mineru_download.ResultPackError):
         return []
     boxes: list[dict[str, Any]] = []
 
@@ -182,12 +198,23 @@ def _parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
         blob = _request(result_url, token, timeout=UPLOAD_TIMEOUT)
         markdown = _pick_markdown(blob)
         boxes = _equation_boxes(blob)
-    except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, zipfile.BadZipFile,
+            mineru_download.ResultPackError) as exc:
         return {"ok": False, "detail": "本地 MinerU 结果包下载/解压失败：%s" % _error_text(exc)}
     if not markdown.strip():
         return {"ok": False, "detail": "本地 MinerU 结果包里没有 Markdown"}
-    return {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
-            "formula_boxes": boxes, "detail": "本地 MinerU 已识别"}
+    checks = _page_checks(blob)
+    rejected = mineru_badpages.bad_page_numbers(checks)
+    if rejected:
+        return {"ok": False,
+                "detail": "本地 MinerU 结果包第 %s 页版面校验未过，不采信"
+                          % "、".join(str(number) for number in rejected),
+                "page_checks": checks}
+    outcome = {"ok": True, "markdown": markdown[:MAX_MARKDOWN_CHARS],
+               "formula_boxes": boxes, "detail": "本地 MinerU 已识别"}
+    if checks:
+        outcome["page_checks"] = checks
+    return outcome
 
 
 def _page_png(entry: dict[str, Any]) -> bytes:

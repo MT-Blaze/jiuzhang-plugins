@@ -183,4 +183,49 @@ check("保存链路：questionFromParsed 保留多行答案与解析", function 
   assert.strictEqual(doc.solution, "（1）由题意，先求导。");
 });
 
+check("多解保存回环：buildExamSource → parse → sourceToPatch / questionFromParsed", function () {
+  const doc = {
+    type: "solution",
+    stem: "已知 $x^2-2x+1=0$。",
+    answer: { kind: "text", content: "$x=1$", final: "$x=1$" },
+    solution: "配方法得 $(x-1)^2=0$。",
+    solutions: [
+      { title: "解法一", content: "配方法得 $(x-1)^2=0$。", is_primary: true },
+      { title: "解法二", content: "因式分解得 $(x-1)^2=0$。", is_primary: false },
+    ],
+  };
+  const source = exam.buildExamSource(doc);
+  const parsed = exam.parseExamSource(source);
+  assert.strictEqual(parsed.solutions.length, 2);
+  assert.deepStrictEqual(parsed.solutions.map((item) => item.title), ["解法一", "解法二"]);
+
+  const patch = exam.sourceToPatch(source, doc);
+  assert.strictEqual(patch.ok, true);
+  assert.strictEqual(patch.patch.solution, doc.solutions[0].content);
+  assert.strictEqual(patch.patch.solutions.length, 2);
+  assert.deepStrictEqual(patch.patch.solutions.map((item) => item.title), ["解法一", "解法二"]);
+
+  const built = coreSave.questionFromParsed({ question: {} }, parsed, {
+    type: "solution", difficulty: "L2",
+  });
+  assert.strictEqual(built.solution, doc.solutions[0].content);
+  assert.strictEqual(built.solutions.length, 2);
+  assert.deepStrictEqual(built.solutions.map((item) => item.title), ["解法一", "解法二"]);
+  assert.strictEqual(built.solutions[0].is_primary, true);
+  assert.strictEqual(built.solutions[1].is_primary, false);
+
+  // 单解不写 solutions 键：旧输出逐字不变。
+  const singleParsed = exam.parseExamSource(exam.buildExamSource({
+    type: "solution", stem: "题干", solution: "单解",
+  }));
+  const singleBuilt = coreSave.questionFromParsed({ question: {} }, singleParsed, {
+    type: "solution", difficulty: "L2",
+  });
+  assert.strictEqual(singleBuilt.solution, "单解");
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(singleBuilt, "solutions"), false);
+  const singlePatch = exam.sourceToPatch(
+    exam.buildExamSource({ type: "solution", stem: "题干", solution: "单解" }), {});
+  assert.strictEqual(Object.prototype.hasOwnProperty.call(singlePatch.patch, "solutions"), false);
+});
+
 console.log("\n" + passed + " 个用例全部通过");

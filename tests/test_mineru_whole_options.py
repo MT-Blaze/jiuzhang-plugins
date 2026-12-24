@@ -61,12 +61,14 @@ class WholePageRecropTest(unittest.TestCase):
             raw_buffer.getvalue(), "image/jpeg", record, [page_buffer.getvalue()])
         decoded = Image.open(io.BytesIO(out)).convert("L")
         width, height = decoded.size
-        self.assertGreaterEqual(width, 569)
-        self.assertGreaterEqual(height, 309)
-        for box in ((0, 4, width, 7), (0, height - 7, width, height - 4),
-                    (4, 0, 7, height), (width - 7, 0, width - 4, height)):
+        self.assertGreaterEqual(width, 589)
+        self.assertGreaterEqual(height, 329)
+        for box in ((0, 14, width, 17), (0, height - 17, width, height - 14),
+                    (14, 0, 17, height), (width - 17, 0, width - 14, height)):
             low, _high = decoded.crop(box).getextrema()
             self.assertLess(low, 128, "四周方框线必须保留在裁片里：%r" % (box,))
+        self.assertGreater(decoded.crop((0, height - 13, width, height)).getextrema()[0], 200,
+                           "方框下沿/下边多裁出白边，下边缘不被吃掉")
 
     def test_bad_record_keeps_original_bytes(self) -> None:
         raw = b"not-an-image"
@@ -159,6 +161,25 @@ class WholeOptionLayoutTest(unittest.TestCase):
         self.assertIn("$m\\in", by_key["C"])
         self.assertIn("c=2", by_key["D"])
         self.assertEqual(images, {})
+
+    def test_q11_lowercase_variable_list_is_not_options(self) -> None:
+        block = (
+            "11. 可用公式 $S=\\sqrt{\\frac{1}{4}\\left[c^{2}a^{2}-\\left(\\frac{c^{2}+a^{2}-b^{2}}{2}\\right)^{2}\\right]}$"
+            "（其中 a、b、c、S 为三角形的三边和面积）表示．在 $\\triangle ABC$ 中，"
+            "a、b、c 分别为角 A、B、C 所对的边，则下列命题正确的是（）\n"
+            "A. $\\triangle ABC$ 面积的最大值是 $\\frac{9}{4}\\sqrt{3}$ "
+            "B. $c = \\sqrt{3}a$ C. $b = \\sqrt{3}c$ "
+            "D. $\\triangle ABC$ 面积的最大值是 $\\sqrt{3}$\n"
+        )
+        document, refs = whole_anchor.document_of_with_images(
+            block, 11, "multiple_choice")
+        self.assertIn("为三角形的三边和面积", document["stem"])
+        self.assertIn("分别为角", document["stem"])
+        self.assertIn("所对的边", document["stem"])
+        self.assertNotIn("$A$.$B$", document["stem"])
+        self.assertEqual([option["key"] for option in document["options"]],
+                         ["A", "B", "C", "D"])
+        self.assertEqual(refs, {})
 
     def test_q8_pure_image_options_keep_written_order(self) -> None:
         block = (

@@ -34,6 +34,7 @@ WORKER_SCRIPT = Path(__file__).with_name("pdf_worker.py")
 # 单次子进程的耐心上限：整本 200 页 200dpi 渲染 / 19 块 300dpi 裁图都够用；
 # 超时按「崩溃」同款口径记账，绝不无限等。
 JOB_TIMEOUTS = {"pages": 900, "text_health": 300, "page_lines": 300, "crop": 600,
+                "crop_boxes": 300, "page_fingerprints": 300,
                 "page_pngs": 900, "page_count": 120, "page_digest": 120,
                 "split": 1200, "normalize_ocr": 900}
 
@@ -42,6 +43,8 @@ _OP_LABELS = {
     "text_health": "抽取 PDF 文本层",
     "page_lines": "读取 PDF 文字行",
     "crop": "从原卷裁题图",
+    "crop_boxes": "按版面框从原卷裁图",
+    "page_fingerprints": "比对原卷页面指纹",
     "page_pngs": "渲染 OCR 页图",
     "page_count": "读取原卷页数",
     "page_digest": "读取 PDF 文字层",

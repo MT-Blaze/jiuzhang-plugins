@@ -1,83 +1,22 @@
-# 模型目录（录题插件财产，2026-11-18 配置归插件卡）：加条目/改说明只动本文件，不改底座代码。
+# 模型目录（录题插件财产）：加条目/改说明只动本文件，不改底座代码。
 # 本文件随插件 zip 发行、随插件更新覆盖（清单可更新）；老师的勾选住 model_prefs.toml（carried 保住）。
 # 每条必填：id / name / capability（layout=切题、recognize=转写、both=两边）/ summary / summary_usage / rule。
-# rule＝三态规则名（底座通用契约解释器只认这七个，未知规则＝blocked＋提示更新底座）：
-#   import_probe：probe=模块名，import 探到＝ready、探不到＝degraded；
-#   weight_present：store=权重档，model_store 在＝ready、不在＝degraded＋degraded_action；
+# rule＝三态规则名（底座通用契约解释器只认这几个，未知规则＝blocked＋提示更新底座）：
 #   task_assign：task=AI 中心任务键，指派在＝ready、不在＝degraded＋degraded_action；
 #   mineru_local：隔离环境体检三态（install 动作照旧）；
-#   vlm_local：本地 VLM 隔离环境体检＋显存门组合（T6 多座：千问/书生/面壁；install_vlm[_座] 动作）；
-#   vram_gate：min_vram＋硬件探针，低于门槛直写不支持引导云；够格也只登记待接线；
 #   blocked：detail 全由本文件给。
-# 人话模板占位符由底座填：{name}/{model}（指派）、{version}/{message}（体检）、
-# {vram_label}/{min_vram}/{fits}（硬件）。缺占位符值时原样念模板，不静默。
-# plan_layout/plan_recognize＝选中本条时底座公共管道要走的步骤键（瀑布实现名归底座）；
+# 人话模板占位符由底座填：{name}/{model}（指派）、{version}/{message}（体检）。缺占位符值时原样念模板，不静默。
+# plan_layout/plan_recognize＝选中本条时底座公共管道要走的步骤键；
 # aliases_layout/aliases_recognize＝老插件旧引擎名兼容映射；
 # route_note_layout/route_note_recognize＝批次路由里「只走谁」的人话计划说明。
-# min_vram＝本地运行最低显存（G，0＝不吃显卡）；can_cpu＝能否纯 CPU 跑。
-# family：vlm＝本地视觉大模型（硬件门；千问/书生/面壁三座均已接推理，共享发动机单活座）。
-# gate_note：条目已就绪但调度尚未接线时，闸口回 auto 并照念这句（接线后删掉本行即放行）。
-# [auto] 段＝自动分流默认座：PDF 统一按原卷扫描，整页交 image_seat 本地 OCR；不再有文字直取＋公式裁图组合路。
-# Word 公式图独立选 formula_seat（默认云端 AI OCR；2026-11-22 #CLOUD-OCR-BENCH 3/3 有效公式；
-# 本地千问/书生/面壁可手选；未就绪＝显性失败，不偷换），只控 Word 内图片公式，不控 PDF。
-# Word 公式座只认 plan_recognize 首步为 ai / vlm_local；MinerU 云端只用于 PDF 整页，不进 Word 单公式下拉。
+# 本地模型接口只保留 MinerU·本地（mineru_local）一个；本地 VLM（千问/书生/面壁）与
+# RapidOCR/YOLO 本地切题模型已整体下架。云端一切识别走 API 配置里指派的账号。
+# [auto] 段＝自动分流默认座：PDF 整页扫描与图片默认交云端 AI OCR；Word 公式图默认云端 AI OCR。
 # 老师在模型配置「自动设置」区可改（prefs 键 auto_image_seat / auto_formula_seat，选「自动」＝沿用本段）。
-# 默认已按 2026-11-22 #CLOUD-OCR-BENCH 落云端 AI OCR；改默认只动本段。默认座未就绪＝显性失败引导，绝不静默换座。
-
-vram_note = "int4 显存为估算、标「约」，以实测加载为准；4G 档不开，低于 6G 仍可安装但只能 CPU 慢兜底，或改云端 AI OCR/MinerU。"
 
 [auto]
-image_seat = "mineru_local"
+image_seat = "cloud_vision"
 formula_seat = "cloud_vision"
-
-[[entry]]
-id = "rapidocr_fast"
-name = "RapidOCR·快"
-capability = "layout"
-min_vram = 0
-can_cpu = true
-summary = "本地轻量 OCR 切题（small 档），随底座安装，图片型卷的切题主路。"
-summary_usage = "干啥：把图片卷里的题目区域框出来。准不准：印刷体日常卷够用，手写与复杂公式要人工核对。快慢：快，普通电脑几秒一页。吃不吃卡：不吃，CPU 就能跑。免不免费：免费，随底座自带。"
-rule = "import_probe"
-probe = "rapidocr"
-ready_detail = "已随底座安装，本地切题主路可用。"
-degraded_detail = "rapidocr 没装上，本地 OCR 切题不可用。"
-plan_layout = ["ocr"]
-aliases_layout = ["ocr"]
-route_note_layout = "版面：只跑本地 RapidOCR 切题，失败不降级其他引擎。"
-
-[[entry]]
-id = "rapidocr_accurate"
-name = "RapidOCR·准"
-capability = "layout"
-min_vram = 0
-can_cpu = true
-summary = "更高精度的 OCR 切题档（medium 权重），点【安装】从国内镜像按需下载。"
-summary_usage = "干啥：更高精度的 OCR 切题档，与快档同源 RapidOCR，换更大的 medium 检测/识别模型。准不准：官方 PP-OCRv6 medium 档，口碑比 small 更稳（出处：RapidOCR 官方模型表），本机待实测。快慢：参数量比快档大，估排更慢，CPU 仍是小模型秒级一路。吃不吃卡：不吃，CPU 就能跑。免不免费：免费，权重约 139MB（det 62MB＋rec 77MB）从国内镜像点击安装，落 engines/ocr/ 不碰底座。现状：默认仍是快档，准档要不要升默认等对照实测后另拍板。"
-rule = "weight_present"
-store = "ocr_medium"
-ready_detail = "medium 权重已落地本机（det/rec 校验通过），本地高精度切题可用。"
-degraded_detail = "medium 权重未下载，点【安装】从国内镜像按需获取（约 139MB）。"
-degraded_action = "install_ocr"
-install_error_detail = "安装失败：{message}"
-plan_layout = ["ocr_medium"]
-route_note_layout = "版面：只跑本地 RapidOCR·准（medium）切题，失败不降级其他引擎。"
-
-[[entry]]
-id = "yolo"
-name = "YOLO·版面"
-capability = "layout"
-min_vram = 0
-can_cpu = true
-summary = "本地版面检测模型，权重按需下载（约 75MB），不进插件包。"
-summary_usage = "干啥：检测题目块版面，多栏混排比纯 OCR 稳。准不准：印刷卷版面定位好。快慢：有显卡更快，CPU 也能跑。吃不吃卡：可选，支持 DirectML/CUDA 加速。免不免费：免费，权重约 75MB 从国内镜像按需下载。"
-rule = "weight_present"
-store = "full"
-ready_detail = "权重已落地本机，本地版面检测可用。"
-degraded_detail = "权重未下载，点【下载】从国内镜像按需获取。"
-degraded_action = "download"
-plan_layout = ["yolo"]
-route_note_layout = "版面：只跑本机 YOLO，失败不降级其他引擎。"
 
 [[entry]]
 id = "cloud_vision"
@@ -85,8 +24,8 @@ name = "云端 AI OCR"
 capability = "both"
 min_vram = 0
 can_cpu = true
-summary = "API 配置里指派的视觉模型，切题兜底与整批转写共用。"
-summary_usage = "干啥：云端 AI OCR模型切题＋整批转写。准不准：看你指派的模型，公式手写普遍较强。快慢：看网络与账号排队。吃不吃卡：不吃本机，算力在云端。免不免费：按你 API 账号的额度计费，不免费。"
+summary = "API 配置里指派的视觉模型：整卷 PDF 逐页云端识图转写 Markdown/LaTeX，再拆题回填；图片与 Word 公式图共用。"
+summary_usage = "干啥：云端 AI OCR 模型，把 PDF 整页/图片/公式图转写成 Markdown + LaTeX，再交 AI 拆题回填。准不准：看你指派的模型，公式手写普遍较强。快慢：看网络与账号排队。吃不吃卡：不吃本机，算力在云端。免不免费：按你 API 账号的额度计费，不免费。"
 rule = "task_assign"
 task = "ocr"
 ready_detail = "已指派：{name}（{model}）。"
@@ -97,7 +36,7 @@ plan_recognize = ["ai"]
 aliases_layout = ["cloud"]
 aliases_recognize = ["full_ocr"]
 route_note_layout = "版面：只交云端 AI OCR，失败不降级其他引擎。"
-route_note_recognize = "识别：只交云端 AI OCR，整批单题截图并发识别，失败不降级。"
+route_note_recognize = "识别：云端 AI OCR 整页识图，失败不降级。"
 
 [[entry]]
 id = "mineru"
@@ -105,15 +44,15 @@ name = "MinerU·云端"
 capability = "recognize"
 min_vram = 0
 can_cpu = true
-summary = "API 配置里指派的 MinerU 云端解析，逐题转写题图；选此项时 Word 会原文件整卷送云端，按页计额度。"
-summary_usage = "干啥：MinerU 云端解析，把题图逐题转成 LaTeX。准不准：印刷公式强。快慢：看网络。吃不吃卡：不吃本机。免不免费：官方免费额度有每日限量与时效（以 API 配置页说明为准），超出按官方计费。"
+summary = "API 配置里指派的 MinerU 云端解析，整卷转写并按题号建题；Word 整卷也会原文件送云端，按页计额度。"
+summary_usage = "干啥：MinerU 云端解析，把整卷 PDF/Word 转成 Markdown 再按题建题。准不准：印刷公式强。快慢：看网络。吃不吃卡：不吃本机。免不免费：官方免费额度有每日限量与时效（以 API 配置页说明为准），超出按官方计费。"
 rule = "task_assign"
 task = "mineru"
 ready_detail = "已指派：{name}。"
 degraded_detail = "未指派 MinerU 账号。"
 degraded_action = "assign"
 plan_recognize = ["mineru"]
-route_note_recognize = "识别：只交 MinerU 云端，本地切好单题截图后整批一次发送、逐题回填，失败不降级。"
+route_note_recognize = "识别：只交 MinerU 云端，整卷一次发送、逐题回填，失败不降级。"
 
 [[entry]]
 id = "mineru_local"
@@ -121,8 +60,8 @@ name = "MinerU·本地"
 capability = "recognize"
 min_vram = 0
 can_cpu = true
-summary = "本地 MinerU 解析，试卷不出本机；一键装进 engines/mineru/ 隔离环境。"
-summary_usage = "干啥：本地 MinerU 解析题图，试卷不出本机。准不准：与云端同源引擎，印刷公式强。快慢：首次安装要下依赖（约 1–2GB）并预取解析模型（约 1–3GB，国内镜像）；预取没成功就在首次解析时再下，CPU 解析偏慢，单题最长等 15 分钟。吃不吃卡：可选，Windows 小模型走 DirectML 加速，无需 NVIDIA 卡；standard 档带本地小 VLM（llama-cpp 跑 GGUF，不需要 torch，VLM 走 CPU 稳跑）。免不免费：免费开源，装进独立环境不碰底座。现状：逐题本地解析已接线，选中后解析作业自动起本地服务，失败显性列清单、不偷换引擎。"
+summary = "唯一的本地模型接口：本地 MinerU 解析，试卷不出本机；一键装进 engines/mineru/ 隔离环境。"
+summary_usage = "干啥：本地 MinerU 解析题图，试卷不出本机。准不准：与云端同源引擎，印刷公式强。快慢：首次安装要下依赖（约 1–2GB）并预取解析模型（约 1–3GB，国内镜像）；预取没成功就在首次解析时再下，CPU 解析偏慢，单题最长等 15 分钟。吃不吃卡：可选，Windows 小模型走 DirectML 加速，无需 NVIDIA 卡。免不免费：免费开源，装进独立环境不碰底座。现状：逐题本地解析已接线，选中后解析作业自动起本地服务，失败显性列清单、不偷换引擎。"
 rule = "mineru_local"
 ready_detail = "已安装（{version}），隔离环境体检通过；逐题本地解析已接线，选中后解析作业自动起本地服务，试卷不出本机。"
 missing_detail = "未安装。点【安装本地 MinerU】一键装进隔离环境（国内镜像）。"
@@ -130,86 +69,3 @@ broken_detail = "{message}"
 install_error_detail = "安装失败：{message}"
 plan_recognize = ["mineru_local"]
 route_note_recognize = "识别：只交本地 MinerU，本地切好单题截图后逐题交本机服务解析，失败不降级。"
-
-[[entry]]
-id = "vlm_qwen"
-name = "千问 Qwen2.5-VL（本地）"
-capability = "recognize"
-family = "vlm"
-min_vram = 6
-can_cpu = true
-summary = "本地视觉大模型主力之一：读题写 LaTeX，试卷不出本机；T6 已接一键装与逐题推理。"
-brief = "本地 VLM·千问 3B：免费、卷子不出本机。要 {min_vram}G 以上显存；你这台 {vram_label} → {vram_verdict}。"
-summary_usage = "干啥：本地视觉大模型读题写 LaTeX（行内 $...$、独立 $$...$$），试卷不出本机，也能接公式裁图重认。准不准：3B 参数 int4 量化（Q4_K_M），日常印刷卷够用，复杂公式不如大档。快慢：3B 小档，显存够格走显卡加速；CPU 兜底明显更慢（慢一个数量级），首载模型更慢。吃不吃卡：吃，6G 显存起步走显卡；低于 6G 仍可安装，但只能 CPU 慢兜底，也可改云端 AI OCR或 MinerU。免不免费：免费，权重约 3.2GB（Q4_K_M 约 1.9GB＋视觉投影 mmproj 约 1.3GB）从国内镜像点击预取，装进 engines/vlm/ 独立环境不碰底座、不装 torch。现状：推理通道 T6 已接线，选中后解析作业自动起本地服务，失败显性列清单、不偷换引擎。"
-rule = "vlm_local"
-ready_detail = "已安装（llama-cpp {version}），权重就绪且显存 {vram_label} 够 {min_vram}G 门槛；逐题本地推理已接线，试卷不出本机。"
-missing_detail = "未安装。点【安装本地 VLM】一键装进 engines/vlm/ 隔离环境并预取 GGUF 权重（国内镜像，约 3.2GB）。"
-broken_detail = "{message}"
-install_error_detail = "安装失败：{message}"
-plan_recognize = ["vlm_local"]
-route_note_recognize = "识别：只交本地千问 VLM，本地切好单题截图后逐题交本机服务推理，失败不降级。"
-
-[[entry]]
-id = "vlm_intern"
-name = "书生 InternVL3-2B（本地）"
-capability = "recognize"
-family = "vlm"
-min_vram = 6
-can_cpu = true
-summary = "本地视觉大模型主力之一：中文卷面理解强；已接一键装与逐题推理，与千问座共享发动机、单活座切换。"
-brief = "本地 VLM·书生 2B：免费、卷子不出本机。要 {min_vram}G 以上显存；你这台 {vram_label} → {vram_verdict}。"
-summary_usage = "干啥：本地视觉大模型读题写 LaTeX（行内 $...$、独立 $$...$$），中文卷面理解强，试卷不出本机，也能接公式裁图重认。准不准：2B 参数 int4 量化（Q4_K_M），日常印刷卷够用，复杂公式不如大档。快慢：2B 小档比千问 3B 更轻，显存够格走显卡加速；CPU 兜底明显更慢（慢一个数量级），首载模型更慢。吃不吃卡：吃，6G 显存起步走显卡；低于 6G 仍可安装，但只能 CPU 慢兜底，也可改云端 AI OCR或 MinerU。免不免费：免费（Apache-2.0），权重约 1.74GB（Q4_K_M 约 1.12GB＋视觉投影 mmproj 约 0.63GB）从国内镜像点击预取；发动机与千问座共享 engines/vlm/，不碰底座、不装 torch。现状：推理通道已接线，选中后解析作业自动起本地服务；同一时刻只跑一座，切座先停旧座，失败显性列清单、不偷换引擎。"
-rule = "vlm_local"
-ready_detail = "已安装（llama-cpp {version}），书生座权重就绪且显存 {vram_label} 够 {min_vram}G 门槛；逐题本地推理已接线，试卷不出本机。"
-missing_detail = "未安装。点【安装】一键补齐书生座 GGUF 权重（国内镜像，约 1.74GB）；发动机与千问座共享，已装过则只下权重。"
-broken_detail = "{message}"
-install_error_detail = "安装失败：{message}"
-plan_recognize = ["vlm_local"]
-route_note_recognize = "识别：只交本地书生 VLM，本地切好单题截图后逐题交本机服务推理，失败不降级。"
-
-[[entry]]
-id = "vlm_minicpm"
-name = "面壁 MiniCPM-V-2.6（本地）"
-capability = "recognize"
-family = "vlm"
-min_vram = 6
-can_cpu = true
-summary = "本地视觉大模型主力之一：小显存友好，6G 档可跑 Q3_K_M；已接一键装与逐题推理，与千问座共享发动机、单活座切换。"
-brief = "本地 VLM·面壁 8B·Q3：权重免费（商用须遵官方许可）、卷子不出本机。要 {min_vram}G 以上显存；你这台 {vram_label} → {vram_verdict}。"
-summary_usage = "干啥：本地视觉大模型读题写 LaTeX（行内 $...$、独立 $$...$$），小显存友好，试卷不出本机，也能接公式裁图重认。准不准：8B 参数 Q3_K_M 量化，日常卷面理解好于 2B/3B 小档，极复杂公式仍不如云端大模型。快慢：显存够格走显卡加速；Q3_K_M 约 5.7G 显存占用，6G 卡稳进；CPU 兜底明显更慢（慢一个数量级），首载模型更慢。吃不吃卡：吃，6G 显存起步走显卡；低于 6G 仍可安装，但只能 CPU 慢兜底，也可改云端 AI OCR或 MinerU。免不免费：权重免费下载（约 4.85GB：Q3_K_M 约 3.81GB＋视觉投影 mmproj 约 1.04GB，国内镜像点击预取），许可为 MiniCPM Model License——个人/学术研究免费，商用须遵守官方许可条款（按要求登记）；发动机与千问座共享 engines/vlm/，不碰底座、不装 torch。现状：推理通道已接线，选中后解析作业自动起本地服务；同一时刻只跑一座，切座先停旧座，失败显性列清单、不偷换引擎。"
-rule = "vlm_local"
-ready_detail = "已安装（llama-cpp {version}），面壁座权重就绪且显存 {vram_label} 够 {min_vram}G 门槛；逐题本地推理已接线，试卷不出本机。"
-missing_detail = "未安装。点【安装】一键补齐面壁座 GGUF 权重（国内镜像，约 4.85GB）；发动机与千问座共享，已装过则只下权重。商用前请阅读 MiniCPM Model License 官方条款。"
-broken_detail = "{message}"
-install_error_detail = "安装失败：{message}"
-plan_recognize = ["vlm_local"]
-route_note_recognize = "识别：只交本地面壁 VLM，本地切好单题截图后逐题交本机服务推理，失败不降级。"
-
-# 本地 VLM 显存档位表（int4 估，标「约」，实测加载为准）：4G 档不建，6G 起。
-[[vram_tier]]
-min_gb = 6
-fits = "3B 级 / MiniCPM-V-2.6（int4 约）"
-
-[[vram_tier]]
-min_gb = 8
-fits = "7B/8B（int4 约）"
-
-[[vram_tier]]
-min_gb = 10
-fits = "7B/8B int8（10–12G 档）"
-
-[[vram_tier]]
-min_gb = 16
-fits = "7B fp16 / 26B int4（约）"
-
-[[vram_tier]]
-min_gb = 20
-fits = "32B int4（约，20–24G 档）"
-
-[[vram_tier]]
-min_gb = 32
-fits = "32B int8"
-
-[[vram_tier]]
-min_gb = 48
-fits = "72B/78B int4（约）"

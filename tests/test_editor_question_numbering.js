@@ -395,14 +395,22 @@ function main() {
   assert(!/key\s*=\s*"format"|value\s*=\s*"boxed"|卡片/.test(manifest),
     "plugin.toml 已移除卡片格式控件");
 
-  // 题卡 AI 按钮：新增独立「截图解析」，并走框选入口。
+  // 题卡 AI 按钮：已搬到源码卡片工具栏（src_card_tools.js），并走框选入口。
+  const toolsJs = fs.readFileSync(path.join(DIST, "src_card_tools.js"), "utf8");
+  assert(toolsJs.indexOf("截图解析") >= 0 && toolsJs.indexOf("solution_ocr") >= 0,
+    "源码卡片工具栏带截图解析按钮");
+  assert(toolsJs.indexOf("AI识题") >= 0 && toolsJs.indexOf("AI解析") >= 0
+    && toolsJs.indexOf('"ai_ocr"') >= 0 && toolsJs.indexOf('"solve"') >= 0,
+  "源码卡片工具栏带 AI识题 / 截图解析 / AI解析 三钮");
   const qMetaJs = fs.readFileSync(path.join(DIST, "ui_q_meta.js"), "utf8");
-  assert(qMetaJs.indexOf("截图解析") >= 0 && qMetaJs.indexOf("solution_ocr") >= 0,
-    "题卡工具条新增截图解析按钮");
+  assert(qMetaJs.indexOf("ed-q-meta-ai") < 0 && qMetaJs.indexOf('"截图解析"') < 0
+    && qMetaJs.indexOf("ed-q-meta-ais") < 0,
+  "题头动作条不再重复放 AI 按钮，只留 保存 / 删除");
   const copilotJs = fs.readFileSync(path.join(DIST, "ui_ai_copilot.js"), "utf8");
-  assert(/mode === "ocr" \|\| mode === "solution_ocr"/.test(copilotJs)
-    && copilotJs.indexOf("onBoxAction") >= 0,
-  "题卡 AI识题/截图解析先进入原卷浮窗框选");
+  assert(/mode === "ai_ocr" \|\| mode === "solution_ocr"/.test(copilotJs)
+    && copilotJs.indexOf("onBoxAction") >= 0
+    && /raw === "ocr" \? "ai_ocr"/.test(copilotJs),
+  "题卡 AI识题/截图解析先进入原卷浮窗框选，旧 ocr 统一映射成 ai_ocr");
   const protocolJs = fs.readFileSync(path.join(DIST, "core_protocol.js"), "utf8");
   assert(protocolJs.indexOf("origin_state") >= 0 && protocolJs.indexOf("applyOrigin") >= 0,
     "协议层双向同步原卷浮窗显隐状态");

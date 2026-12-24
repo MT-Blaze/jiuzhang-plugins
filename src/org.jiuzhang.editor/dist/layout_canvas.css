@@ -760,10 +760,11 @@
   vertical-align: baseline;
 }
 
-/* 行内公式与相邻汉字之间的显示间距（2026-12-09）：只在公式紧贴汉字时由
-   core_rich.js 挂 .ed-math-gap-l / .ed-math-gap-r——源码里有空格或紧挨标点
-   时都不挂。0.3em ≈ 正文一个自然空格（14px 下 4.2px），与题干里「$…$ 或
-   $…$」自带空格的观感同宽；题干、选项、答案解析共用这一档。删这两条即回滚。 */
+/* 行内公式与相邻文字/字母/数字之间的显示间距（2026-12-19 统一口径）：
+   core_rich.js 在公式紧贴汉字/字母/数字时挂 .ed-math-gap-l / .ed-math-gap-r，
+   不管源码里 $ 两侧有没有空格渲染后都统一 0.3em（源码空格在渲染副本里吃掉）；
+   公式紧挨标点（，。；：、！？括号等）时不挂，标点保持紧贴。
+   题干、选项、答案解析、查重对比共用这一档。删这两条即回滚。 */
 .ed-math.ed-math-gap-l {
   margin-left: 0.3em;
 }
@@ -790,6 +791,7 @@
   border: 0.8px solid #b9ae9c;
   padding: 2px 8px;
   text-align: center;
+  vertical-align: middle;
 }
 
 .ed-table th {
@@ -864,6 +866,50 @@
 .ed-img-tool[data-action="delete"]:hover {
   background: #fbeeec;
   color: var(--danger);
+}
+
+/* 【移到】下拉菜单：紧贴工具条下方，按本题实际字段列目标；当前所在位置置灰。 */
+.ed-img-move-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  z-index: 31;
+  display: flex;
+  flex-direction: column;
+  min-width: 96px;
+  padding: 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(42, 36, 29, 0.18);
+}
+
+.ed-img-move-item {
+  display: block;
+  width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ed-img-move-item:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ed-img-move-item[disabled] {
+  opacity: 0.45;
+  cursor: default;
+  background: transparent;
+  color: var(--ink-soft);
 }
 
 .ed-img-tool.is-off {

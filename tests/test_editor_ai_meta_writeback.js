@@ -187,6 +187,60 @@ check("空答案/空解析可保存入库且合并时摘掉根 module_code", fun
   assert.strictEqual(merged.module_code, undefined, "根上不允许 module_code");
 });
 
+check("旧 AI 形状的非法根字段在写回与合并时都摘掉，题号搬回 source.question_no", function () {
+  const built = buildCoreSave({ items: [], active: 0 });
+  const parsed = exam.parseExamSource(NO_ANSWER_SOURCE);
+  const rebuilt = built.coreSave.questionFromParsed(
+    { key: "k10", source: NO_ANSWER_SOURCE,
+      question: { extensions: {}, images: [] }, savedId: "", pendingId: "" },
+    parsed, { difficulty: "L3", module_code: "set_logic" });
+  const merged = global.JzoEditorDocMerge.mergeDoc({
+    question_no: "12",
+    module_code: "sequence",
+    knowledge_point_ids: ["kp_1"],
+    knowledge_names: { kp_1: "集合" },
+    extensions: {}
+  }, rebuilt);
+  assert.strictEqual(merged.question_no, undefined, "根上不允许 question_no");
+  assert.strictEqual(merged.module_code, undefined, "根上不允许 module_code");
+  assert.strictEqual(merged.knowledge_point_ids, undefined, "根上不允许 knowledge_point_ids");
+  assert.strictEqual(merged.knowledge_names, undefined, "根上不允许 knowledge_names");
+  assert.strictEqual(merged.source.question_no, "12", "题号迁回 source.question_no");
+  const keptRebuilt = built.coreSave.questionFromParsed(
+    { key: "k10", source: NO_ANSWER_SOURCE,
+      question: { extensions: {}, images: [] }, savedId: "", pendingId: "" },
+    parsed, { difficulty: "L3", module_code: "set_logic", question_no: "7" });
+  const kept = global.JzoEditorDocMerge.mergeDoc(
+    { question_no: "99", source: { question_no: "7" } }, keptRebuilt);
+  assert.strictEqual(kept.source.question_no, "7", "source 已有题号时不覆盖");
+  assert.strictEqual(kept.question_no, undefined);
+
+  const item = {
+    question: {
+      type: "solution",
+      question_no: "12",
+      module_code: "sequence",
+      knowledge_point_ids: ["kp_1"],
+      knowledge_names: { kp_1: "集合" },
+      extensions: {}
+    }
+  };
+  meta.writeBack(item, {
+    type: "solution",
+    difficulty: "L4",
+    module_code: "sequence",
+    knowledge_point_ids: ["kp_1"],
+    knowledge_names: { kp_1: "集合" }
+  }, null, 8, 0);
+  assert.strictEqual(item.question.question_no, undefined);
+  assert.strictEqual(item.question.module_code, undefined);
+  assert.strictEqual(item.question.knowledge_point_ids, undefined);
+  assert.strictEqual(item.question.knowledge_names, undefined);
+  assert.strictEqual(item.question.source.question_no, "12");
+  assert.strictEqual(item.question.extensions["org.jiuzhang.editor"].module_code, "sequence");
+  assert.deepStrictEqual(item.question.taxonomy.knowledge_point_ids, ["kp_1"]);
+});
+
 function runOcrFlow() {
   const item = {
     key: "k1",

@@ -93,7 +93,8 @@ def _put_raw(url: str, data: bytes, timeout: float) -> None:
 
 def _download_markdown(url: str, sleep: Callable[[float], None],
                        clock: Callable[[], float] = time.monotonic,
-                       on_stage: Callable[[dict[str, Any]], None] | None = None
+                       on_stage: Callable[[dict[str, Any]], None] | None = None,
+                       base_url: str = ""
                        ) -> dict[str, Any]:
     """结果包 → Markdown：整段 180 秒总预算、只走 IPv4，细节全在 ``mineru_download``。
 
@@ -101,7 +102,7 @@ def _download_markdown(url: str, sleep: Callable[[float], None],
     host 没有 A 记录、20 秒没新字节、总预算到点都当场收口，失败原因带现场。
     """
     return mineru_download.download_markdown(
-        url, sleep=sleep, clock=clock, on_stage=on_stage)
+        url, sleep=sleep, clock=clock, on_stage=on_stage, base_url=base_url)
 
 
 def extract(name: str, data: bytes, base_url: str, token: str, *,
@@ -183,7 +184,7 @@ def extract(name: str, data: bytes, base_url: str, token: str, *,
                       + (f"（最后状态：{last_state}）" if last_state else ""),
         }
 
-    return _download_markdown(result_url, sleep, clock)
+    return _download_markdown(result_url, sleep, clock, base_url=base_url)
 
 
 def extract_batch(files: list[tuple[str, bytes]], base_url: str, token: str, *,
@@ -363,7 +364,8 @@ def _extract_chunk(chunk: list[tuple[str, bytes]], offset: int, root: str,
         # 整批只有 1 份（整卷/Word/单文件）：结果包每次尝试、心跳都往上报；
         # 逐题批送是多份包并行，阶段事件会互相覆盖，只回诊断串不报阶段。
         return _download_markdown(zip_urls[i], sleep, clock,
-                                  on_stage if total == 1 else None)
+                                  on_stage if total == 1 else None,
+                                  base_url=root.rsplit("/api/v4", 1)[0])
 
     had_download = bool(zip_urls)
     if had_download:

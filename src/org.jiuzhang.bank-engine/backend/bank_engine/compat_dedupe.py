@@ -10,6 +10,7 @@ from jzo_plugin_sdk.dedupe import (
     fingerprint,
     normalize_text,
     normalized_options,
+    solution_label,
 )
 from jzo_plugin_sdk.errors import BankConflict, BankNotFound
 
@@ -168,6 +169,33 @@ def _merge_extensions(documents: list[dict[str, Any]]) -> tuple[dict[str, Any], 
     return merged, taken, conflicts
 
 
+def _solution_entries(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """文档的全部解析条目：优先 solutions 数组，旧文档退化成单条 solution。"""
+    raw = document.get("solutions")
+    items: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or "").strip()
+            if not content:
+                continue
+            entry: dict[str, Any] = {"content": content}
+            title = str(item.get("title") or "").strip()
+            if title:
+                entry["title"] = title
+            items.append(entry)
+        if items:
+            primary = next(
+                (index for index, item in enumerate(raw)
+                 if isinstance(item, dict) and item.get("is_primary")), 0)
+            if 0 < primary < len(items):
+                items.insert(0, items.pop(primary))
+            return items
+    text = str(document.get("solution") or "").strip()
+    return [{"content": text}] if text else []
+
+
 def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
     primary = _question_id(primary_id, "保留项")
     if not isinstance(copy_ids, (list, tuple)):
@@ -196,17 +224,46 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
     source_groups = [_document_sources(item) for item in documents]
     sources = _merge_sources(source_groups)
 
-    solution = str(documents[0].get("solution") or "")
-    used = {normalize_text(solution)} - {""}
+    structured = any(
+        isinstance(document.get("solutions"), list) and document.get("solutions")
+        for document in documents
+    )
     appended: list[str] = []
+    solution = ""
+    merged_solutions: list[dict[str, Any]] = []
+    if structured:
+        for index, item in enumerate(_solution_entries(documents[0])):
+            merged_solutions.append({
+                "title": item.get("title"),
+                "content": item["content"],
+                "is_primary": index == 0,
+            })
+    used = {normalize_text(item["content"]) for item in merged_solutions} - {""}
     for document in documents[1:]:
-        text = str(document.get("solution") or "")
-        mark = normalize_text(text)
-        if not mark or mark in used:
+        if not structured:
+            text = str(document.get("solution") or "")
+            mark = normalize_text(text)
+            if not mark or mark in used:
+                continue
+            used.add(mark)
+            appended.append(document["id"])
+            solution = append_solution(solution, text, len(appended))
             continue
-        used.add(mark)
-        appended.append(document["id"])
-        solution = append_solution(solution, text, len(appended))
+        before = len(merged_solutions)
+        for item in _solution_entries(document):
+            mark = normalize_text(item["content"])
+            if not mark or mark in used:
+                continue
+            used.add(mark)
+            merged_solutions.append({
+                "title": item.get("title") or solution_label(len(merged_solutions)),
+                "content": item["content"],
+                "is_primary": False,
+            })
+        if len(merged_solutions) > before:
+            appended.append(document["id"])
+    if structured and merged_solutions:
+        solution = merged_solutions[0]["content"]
 
     def exam_point_ids_of(document: dict[str, Any]) -> list[str]:
         source = document.get("taxonomy") or {}
@@ -228,10 +285,15 @@ def merge_questions(primary_id: Any, copy_ids: Any) -> dict[str, Any]:
 
     merged = dict(documents[0])
     merged["extensions"] = merged_ext
-    if solution:
+    if structured and merged_solutions:
+        merged["solutions"] = merged_solutions
+        merged["solution"] = merged_solutions[0]["content"]
+    elif solution:
+        merged.pop("solutions", None)
         merged["solution"] = solution
     else:
         merged.pop("solution", None)
+        merged.pop("solutions", None)
     if taxonomy:
         merged["taxonomy"] = taxonomy
     base_slots = {

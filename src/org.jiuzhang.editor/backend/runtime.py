@@ -31,11 +31,10 @@ def seed_host_state(logger: Any = None) -> None:
 
 
 async def stop_local_services() -> None:
-    """本地 MinerU / VLM 是懒起服的子进程：收口必须显式停＋端口复验。"""
-    from .ingest.recognize import mineru_service, vlm_service
+    """本地 MinerU 是懒起服的子进程：收口必须显式停＋端口复验。"""
+    from .ingest.recognize import mineru_service
 
     await asyncio.to_thread(mineru_service.stop)
-    await asyncio.to_thread(vlm_service.stop)
 
 
 __all__ = ["bind", "seed_host_state", "stop_local_services"]

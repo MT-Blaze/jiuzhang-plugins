@@ -1,0 +1,33 @@
+Nine Zhang Plugins (jiuzhang-plugins)
+Copyright (C) 2026 九章算子 contributors
+License: GNU Affero General Public License v3.0 only (AGPL-3.0-only)
+
+Third-party / reference-project reuse
+-------------------------------------
+This repository reuses and adapts code, layout ideas and logic from:
+
+  JudgePeach/math-question-bank
+  License: AGPL-3.0-only (compatible with this repository's AGPL-3.0-only license)
+  Reused in: src/org.jiuzhang.paper-gen (v2.0.0 "智能组卷排版" rewrite, 2026-12-24)
+
+Files carrying adapted code or logic include (each file header states the source,
+license and that it has been modified):
+
+  - src/org.jiuzhang.paper-gen/backend/__init__.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/latex_content.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/latex_gen.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/answer_sheet.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/latex_compile.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/preview_store.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/word_export.py
+  - src/org.jiuzhang.paper-gen/backend/papergen/export_service.py
+  - src/org.jiuzhang.paper-gen/dist/core_selection.js (blueprint allocation idea)
+
+Adaptation notes:
+  - Reimplemented against this project's Question contract 3.2 (options / answer /
+    solution / solutions / images), sandbox-iframe Host API relay, plugin backend
+    runtime and workspace TOML storage. No reference fonts, .sty templates,
+    databases, question data or images are copied.
+  - Reference's PyMuPDF preview was replaced with TeX Live pdfinfo/pdftoppm;
+    Word export degrades explicitly when pandoc is absent.
+  - The reference project is not bundled, linked or required at runtime.

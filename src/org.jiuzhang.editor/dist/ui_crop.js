@@ -959,6 +959,7 @@
       cropRegionToDataUrl: cropRegionToDataUrl,
       dataUrlToBlob: dataUrlToBlob,
       loadPageBitmap: loadPageBitmap,
+      stitchRegionsToDataUrl: stitchRegionsToDataUrl,
       splitPageRegion: splitPageRegion,
       splitSpanRegion: splitSpanRegion,
       updatePageRegion: updatePageRegion,

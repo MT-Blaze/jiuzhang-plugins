@@ -37,15 +37,126 @@ def _one(conn: sqlite3.Connection, sql: str, params: tuple | list = ()):
         return None
 
 
-def _exam_point_scope(
-    conn: sqlite3.Connection, *, topic: str, chapter: str, textbook: str
-) -> list[int] | None:
-    """v26 考点字典已删表：按考点/章节/教材筛选不再命中任何题。"""
+def _resolve_dim_ids(conn: sqlite3.Connection, table: str, value: str,
+                     columns: tuple[str, ...]) -> set[int]:
+    """把 id / code / name 解析成字典行 id 集合；解析不到返回空集。"""
+    raw = str(value or "").strip()[:100]
+    if not raw:
+        return set()
+    if raw.isdigit():
+        return {int(raw)}
+    for column in columns:
+        rows = _fetch_all(conn, f"SELECT id FROM {table} WHERE {column} = ?", (raw,))
+        if rows:
+            return {int(row[0]) for row in rows}
+    return set()
+
+
+def _fetch_all(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) -> list:
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def _chapter_subtree(conn: sqlite3.Connection, seeds: set[int]) -> set[int]:
+    rows = _fetch_all(conn, "SELECT id, parent_id FROM dim_textbook_chapters")
+    children: dict[int, list[int]] = {}
+    for row in rows:
+        parent = int(row[1]) if row[1] is not None else None
+        if parent is not None:
+            children.setdefault(parent, []).append(int(row[0]))
+    found = set(seeds)
+    stack = list(seeds)
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def _resolve_chapters(conn: sqlite3.Connection, value: str,
+                      textbook_ids: set[int] | None) -> set[int]:
+    raw = str(value or "").strip()[:100]
+    if not raw:
+        return set()
+    if raw.isdigit():
+        return {int(raw)}
+    for column in ("name", "code"):
+        if textbook_ids:
+            marks = ",".join("?" for _ in textbook_ids)
+            rows = _fetch_all(
+                conn,
+                f"SELECT id FROM dim_textbook_chapters WHERE {column} = ?"
+                f" AND textbook_id IN ({marks})",
+                (raw, *sorted(textbook_ids)),
+            )
+        else:
+            rows = _fetch_all(
+                conn, f"SELECT id FROM dim_textbook_chapters WHERE {column} = ?", (raw,))
+        if rows:
+            return {int(row[0]) for row in rows}
+    return set()
+
+
+def _points_of_chapters(conn: sqlite3.Connection, chapter_ids: set[int]) -> set[int]:
+    if not chapter_ids:
+        return set()
+    rows = _fetch_all(
+        conn,
+        "SELECT knowledge_point_id FROM chapter_knowledge_map WHERE chapter_id IN ("
+        + ",".join("?" for _ in chapter_ids) + ")",
+        tuple(sorted(chapter_ids)),
+    )
+    return {int(row[0]) for row in rows}
+
+
+def _knowledge_scope(conn: sqlite3.Connection, *, topic: str, chapter: str,
+                     textbook: str) -> set[int] | None:
+    """教材册次 / 章节 / 知识点 → 命中的知识点 id 集合（交集）。
+
+    知识点即考点：任一关联命中即算，没有主 / 辅角色之分。
+    """
     if not (topic or chapter or textbook):
         return None
-    if topic and not re.fullmatch(TOPIC_ID_RE, topic):
-        raise BankConflict("考点节点 ID 非法")
-    return []
+    scopes: list[set[int]] = []
+    textbook_ids: set[int] | None = None
+    if textbook:
+        textbook_ids = _resolve_dim_ids(
+            conn, "dim_textbooks", textbook, ("code", "name", "volume_name"))
+        if not textbook_ids:
+            return set()
+        marks = ",".join("?" for _ in textbook_ids)
+        rows = _fetch_all(
+            conn,
+            "SELECT id FROM dim_textbook_chapters WHERE textbook_id IN ("
+            + marks + ")",
+            tuple(sorted(textbook_ids)),
+        )
+        chapter_ids = {int(row[0]) for row in rows}
+        if not chapter_ids:
+            return set()
+        scopes.append(_points_of_chapters(conn, chapter_ids))
+    if chapter:
+        chapter_ids = _resolve_chapters(conn, chapter, textbook_ids)
+        if not chapter_ids:
+            return set()
+        chapter_ids = _chapter_subtree(conn, chapter_ids)
+        scopes.append(_points_of_chapters(conn, chapter_ids))
+    if topic:
+        if re.fullmatch(TOPIC_ID_RE, topic):
+            # 旧考点节点 ID 在 v26 已退役：认不出就按空结果处理，绝不静默放宽。
+            return set()
+        point_ids = _resolve_dim_ids(
+            conn, "dim_knowledge_points", topic, ("code", "name"))
+        if not point_ids:
+            return set()
+        scopes.append(point_ids)
+    if not scopes:
+        return None
+    return set.intersection(*scopes)
 
 
 def _module_filter(conn: sqlite3.Connection, module: str, module_id: Any) -> int | None:
@@ -63,9 +174,20 @@ def _module_filter(conn: sqlite3.Connection, module: str, module_id: Any) -> int
     return int(row[0]) if row is not None else -1
 
 
-def _search_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[Any]]:
-    """关键词检索：题干 / 题号 / 旧扩展快照 / v18 卷名与学校名，命中任一路即算。"""
-    like = _like(term)
+def _term_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[Any]]:
+    """单个关键词：``#题号`` 只查题号 / 题目 id，其余查题干、解析、来源、标签等。"""
+    raw = term.strip()
+    if raw.startswith("#") and len(raw) > 1:
+        number = raw[1:][:20]
+        like = _like(number)
+        parts = [
+            "q.id = ?",
+            "q.id LIKE ? ESCAPE '\\'",
+            "EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
+            " AND (se.question_no = ? OR se.question_no LIKE ? ESCAPE '\\'))",
+        ]
+        return ["(" + " OR ".join(parts) + ")"], [number, like, number, like]
+    like = _like(raw)
     parts = [
         "s.stem LIKE ? ESCAPE '\\'",
         "q.id = ?",
@@ -78,14 +200,30 @@ def _search_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], lis
         " AND e.namespace = ? AND e.ext_key LIKE 'school_ids.%'"
         " AND e.ext_value IN (SELECT code FROM dim_schools"
         " WHERE name LIKE ? ESCAPE '\\' OR short_name LIKE ? ESCAPE '\\'))",
+        "EXISTS (SELECT 1 FROM question_answers qa WHERE qa.question_id = q.id"
+        " AND qa.answer_content LIKE ? ESCAPE '\\')",
+        "EXISTS (SELECT 1 FROM question_solutions qs WHERE qs.question_id = q.id"
+        " AND qs.content LIKE ? ESCAPE '\\')",
     ]
-    params: list[Any] = [like, term, compat_ext.EXT_TAGS_KEY, like,
-                         compat_ext.SOURCE_NS, like, compat_ext.SOURCE_NS, like, like]
-    exam_ids = {int(row[0]) for row in conn.execute(
-        "SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'", (like,))}
-    school_ids = [int(row[0]) for row in conn.execute(
+    params: list[Any] = [like, raw[:80], compat_ext.EXT_TAGS_KEY, like,
+                         compat_ext.SOURCE_NS, like, compat_ext.SOURCE_NS, like, like,
+                         like, like]
+    exam_rows = _fetch_all(
+        conn,
+        "SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'"
+        " OR file_name LIKE ? ESCAPE '\\'",
+        (like, like),
+    )
+    if not exam_rows:
+        exam_rows = _fetch_all(
+            conn, "SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'", (like,))
+    exam_ids = {int(row[0]) for row in exam_rows}
+    school_ids = [int(row[0]) for row in _fetch_all(
+        conn,
         "SELECT id FROM dim_schools WHERE name LIKE ? ESCAPE '\\'"
-        " OR short_name LIKE ? ESCAPE '\\'", (like, like))]
+        " OR short_name LIKE ? ESCAPE '\\'",
+        (like, like),
+    )]
     if school_ids:
         marks = ",".join("?" for _ in school_ids)
         exam_ids.update(int(row[0]) for row in conn.execute(
@@ -97,6 +235,103 @@ def _search_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], lis
                      " AND se.exam_id IN (" + marks + "))")
         params.extend(sorted(exam_ids))
     return ["(" + " OR ".join(parts) + ")"], params
+
+
+def _search_clauses(conn: sqlite3.Connection, search: str) -> tuple[list[str], list[Any]]:
+    """空格分隔多词 AND（最多 8 个）；每个词可分布在题干/解析/答案/来源/标签。"""
+    terms = [item for item in re.split(r"\s+", str(search or "").strip()) if item][:8]
+    clauses: list[str] = []
+    params: list[Any] = []
+    for term in terms:
+        if len(term) > MAX_SEARCH:
+            term = term[:MAX_SEARCH]
+        part_clauses, part_params = _term_clauses(conn, term)
+        clauses.extend(part_clauses)
+        params.extend(part_params)
+    return clauses, params
+
+
+RULE_FIELDS = ("all", "stem", "answer", "solution", "source", "tags")
+RULE_OPERATORS = ("include", "exclude")
+MAX_RULES = 8
+
+
+def parse_rules(raw: Any) -> list[tuple[str, str, str]]:
+    """解析多条关键词条件：``field~operator~keyword``，最多 8 条。"""
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        rows = [str(item) for item in raw]
+    else:
+        rows = [line for line in str(raw).split("\n") if line.strip()]
+    if len(rows) > MAX_RULES:
+        raise ValueError(f"关键词条件最多 {MAX_RULES} 条")
+    parsed: list[tuple[str, str, str]] = []
+    for line in rows:
+        parts = line.split("~", 2)
+        if len(parts) != 3:
+            raise ValueError("关键词条件格式应为 field~operator~keyword")
+        field, operator, keyword = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if field not in RULE_FIELDS:
+            raise ValueError(f"未知关键词字段：{field[:20]}")
+        if operator not in RULE_OPERATORS:
+            raise ValueError(f"未知关键词算子：{operator[:20]}")
+        if not keyword or len(keyword) > MAX_SEARCH:
+            raise ValueError("关键词条件的关键词不能为空且不超过 100 字")
+        parsed.append((field, operator, keyword))
+    return parsed
+
+
+def _rule_clauses(conn: sqlite3.Connection, raw_rules: Any) -> tuple[list[str], list[Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    for field, operator, keyword in parse_rules(raw_rules):
+        like = _like(keyword)
+        if field == "all":
+            inner, inner_params = _search_clauses(conn, keyword)
+        elif field == "stem":
+            inner, inner_params = ["s.stem LIKE ? ESCAPE '\\'"], [like]
+        elif field == "answer":
+            inner = [
+                "(EXISTS (SELECT 1 FROM question_answers qa WHERE qa.question_id = q.id"
+                " AND qa.answer_content LIKE ? ESCAPE '\\')"
+                " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\'))"
+            ]
+            inner_params = [like, compat_ext.ANSWER_NS, like]
+        elif field == "solution":
+            inner = [
+                "(EXISTS (SELECT 1 FROM question_solutions qs WHERE qs.question_id = q.id"
+                " AND qs.content LIKE ? ESCAPE '\\')"
+                " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\'))"
+            ]
+            inner_params = [like, compat_ext.ANSWER_NS, like]
+        elif field == "source":
+            inner = [
+                "(EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
+                " OR EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
+                " AND se.exam_id IN (SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'"
+                " OR file_name LIKE ? ESCAPE '\\'))"
+                " OR EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
+                " AND se.exam_id IN (SELECT em.exam_id FROM exam_school_map em"
+                " WHERE em.school_id IN (SELECT id FROM dim_schools WHERE name LIKE ? ESCAPE '\\'"
+                " OR short_name LIKE ? ESCAPE '\\'))))"
+            ]
+            inner_params = [compat_ext.SOURCE_NS, like, like, like, like, like]
+        else:  # tags
+            inner = [
+                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
+                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
+            ]
+            inner_params = [compat_ext.EXT_TAGS_KEY, like]
+        condition = "(" + " AND ".join(inner) + ")"
+        if operator == "exclude":
+            condition = "NOT " + condition
+        clauses.append(condition)
+        params.extend(inner_params)
+    return clauses, params
 
 
 def _build_where(
@@ -111,7 +346,8 @@ def _build_where(
     textbook: str,
     topic: str,
     search: str,
-    flag: str,
+    flag: str = "",
+    rules: Any = "",
 ) -> tuple[list[str], list[Any]]:
     where = ["q.deleted_at IS NULL", "s.deleted_at IS NULL"]
     params: list[Any] = []
@@ -135,15 +371,27 @@ def _build_where(
             " AND e.namespace = ? AND e.ext_key = 'grade' AND e.ext_value = ?)"
         )
         params.extend([compat_ext.EXT_GRADE_KEY, grade[:20]])
-    scope = _exam_point_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
+    scope = _knowledge_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
     if scope is not None:
-        # v26 考点表已删：按考点/章节/教材筛选一律筛空（保留参数兼容旧客户端）。
-        where.append("0")
+        if not scope:
+            where.append("0")
+        else:
+            ordered = sorted(scope)[:800]
+            marks = ",".join("?" for _ in ordered)
+            where.append(
+                "EXISTS (SELECT 1 FROM question_knowledge_map qkm"
+                " WHERE qkm.question_id = q.id AND qkm.knowledge_point_id IN ("
+                + marks + "))"
+            )
+            params.extend(ordered)
     term = _clean(search, MAX_SEARCH)
     if term:
         clauses, search_params = _search_clauses(conn, term)
         where.extend(clauses)
         params.extend(search_params)
+    rule_clauses, rule_params = _rule_clauses(conn, rules)
+    where.extend(rule_clauses)
+    params.extend(rule_params)
     if flag:
         if flag == "any":
             where.append(
@@ -174,6 +422,7 @@ def list_questions(
     textbook: str = "",
     topic: str = "",
     search: str = "",
+    rules: Any = "",
     flag: str = "",
     page: int = 1,
     page_size: int = 20,
@@ -186,7 +435,8 @@ def list_questions(
         where, params = _build_where(
             conn, grade=grade, difficulty=difficulty, question_type=question_type,
             module=module, module_id=module_id,
-            chapter=chapter, textbook=textbook, topic=topic, search=search, flag=flag,
+            chapter=chapter, textbook=textbook, topic=topic, search=search,
+            rules=rules, flag=flag,
         )
         clause = " WHERE " + " AND ".join(where)
         total = int(conn.execute(

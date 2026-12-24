@@ -43,12 +43,14 @@
       emptyEl: null,
       boxbar: null,
       boxhint: null,
+      boxOk: null,
+      boxManual: null,
       status: null,
       tools: {},
       visible: false,
       suspended: false,
       box: null,
-      selection: null,
+      selections: [],
       boxDrag: null,
       confirming: false,
       pan: null,
@@ -214,12 +216,48 @@
       }
     }
 
+    function setViewportVar(name, value) {
+      var style = ui.viewport && ui.viewport.style;
+      if (!style) return;
+      if (typeof style.setProperty === "function") style.setProperty(name, value);
+      else style[name] = value;
+    }
+
+    function clearViewportVar(name) {
+      var style = ui.viewport && ui.viewport.style;
+      if (!style) return;
+      if (typeof style.removeProperty === "function") style.removeProperty(name);
+      else delete style[name];
+    }
+
+    /**
+     * 呼吸灯左右边贴着纸张实际左右边缘（上下仍贴蒙版窗口的上下边界）：
+     * 纸比窗口窄时灯收在纸两侧；放大到纸比窗口宽或横向拖动时，
+     * 灯按纸的真实坐标走，超出窗口的部分由 viewport overflow:hidden 裁掉。
+     */
+    function syncLampSpan(stripLeft, stripWidth) {
+      if (!ui.viewport) return;
+      if (!(stripWidth > 0)) {
+        clearViewportVar("--lamp-left");
+        clearViewportVar("--lamp-width");
+        return;
+      }
+      setViewportVar("--lamp-left", Math.round(stripLeft) + "px");
+      setViewportVar("--lamp-width", Math.round(stripWidth) + "px");
+    }
+
     function applyPan() {
       if (!ui.pagesEl || !ui.pagesEl.style) return;
       clampScroll();
       var x = Math.round(ui.baseLeft - ui.scrollLeft);
       var y = Math.round(ui.baseTop - ui.scrollTop);
       ui.pagesEl.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+      var stripWidth = 0;
+      ui.pages.forEach(function (page) {
+        var w = Number(page.displayWidth) || 0;
+        if (w > stripWidth) stripWidth = w;
+      });
+      syncLampSpan(x, stripWidth);
     }
 
     function currentPageNo() {
@@ -293,8 +331,8 @@
       var empty = el("p", "ed-origin-empty", "这个批次没有原卷页图。");
       empty.hidden = true;
 
-      // 工具条浮在整卷纸带外接框顶部：三颗入口贴左上角、最小化贴右上角，
-      // 随纸带一起平移/缩放（无黑色整条底栏，各按钮自带半透明背景）。
+      // 工具条钉在蒙版可视窗口顶部：三颗入口贴左上角、最小化贴右上角，
+      // 不随纸带平移/缩放/滚走而丢（无黑色整条底栏，各按钮自带半透明背景）。
       var head = el("header", "ed-origin-head");
       var tools = el("div", "ed-origin-tools");
       tools.setAttribute("role", "toolbar");
@@ -302,7 +340,8 @@
       [
         ["split", "新增切题", "框选一块原卷内容，用 OCR 新建一道题"],
         ["ai_ocr", "AI识题", "框选整道题，AI 识别并覆盖题干与选项"],
-        ["solution_ocr", "截图解析", "框选原卷解析区域，回填答案与解析"]
+        ["solution_ocr", "截图解析", "框选原卷解析区域，回填答案与解析"],
+        ["illustration", "添加配图", "框选原卷区域作为配图，插入当前题"]
       ].forEach(function (spec) {
         var button = makeButton("ed-origin-tool", spec[1], spec[2], spec[0]);
         button.setAttribute("aria-pressed", "false");
@@ -318,8 +357,8 @@
       hideBtn.setAttribute("aria-label", "隐藏原卷浮窗（最小化）");
       head.appendChild(hideBtn);
 
-      pagesEl.appendChild(head);
       viewport.appendChild(pagesEl);
+      viewport.appendChild(head);
       viewport.appendChild(empty);
       body.appendChild(viewport);
 
@@ -327,9 +366,14 @@
       boxbar.hidden = true;
       var boxhint = el("span", "ed-origin-boxhint", "");
       var boxOk = makeButton("ed-origin-box-ok", "确认框选", "确认当前框选");
+      // 新增切题分流：不送 AI，只新增一个空题位，老师自己在源码栏手输代码。
+      var boxManual = makeButton("ed-origin-box-manual", "手动新建",
+        "不送 AI：只新增一个空题位，自己手输代码");
+      boxManual.hidden = true;
       var boxCancel = makeButton("ed-origin-box-cancel", "取消", "取消框选");
       boxbar.appendChild(boxhint);
       boxbar.appendChild(boxOk);
+      boxbar.appendChild(boxManual);
       boxbar.appendChild(boxCancel);
 
       var resizeTop = el("div", "ed-origin-resize ed-origin-resize-top");
@@ -347,7 +391,8 @@
       board.appendChild(body);
       board.appendChild(resizeTop);
       board.appendChild(resizeBottom);
-      board.appendChild(boxbar);
+      // 底部确认条钉在蒙版可视窗口（viewport）底部居中，随窗口移动/缩放/调高一起可见。
+      viewport.appendChild(boxbar);
       boardApi.bindHead(head);
       ui.resizeTop = resizeTop;
       ui.resizeBottom = resizeBottom;
@@ -361,6 +406,8 @@
       ui.emptyEl = empty;
       ui.boxbar = boxbar;
       ui.boxhint = boxhint;
+      ui.boxOk = boxOk;
+      ui.boxManual = boxManual;
       ui.status = status;
 
       addListener(hideBtn, "click", function (event) {
@@ -376,7 +423,11 @@
       });
       addListener(boxOk, "click", function (event) {
         if (event && event.preventDefault) event.preventDefault();
-        confirmSelection();
+        confirmSelection(false);
+      });
+      addListener(boxManual, "click", function (event) {
+        if (event && event.preventDefault) event.preventDefault();
+        confirmSelection(true);
       });
       addListener(boxCancel, "click", function (event) {
         if (event && event.preventDefault) event.preventDefault();
@@ -475,19 +526,20 @@
 
     function renderPages() {
       ui.pages = [];
-      ui.selection = null;
+      ui.selections = [];
       ui.boxDrag = null;
       ui.pages = support.renderPages({
         pages: pageList(),
         container: ui.pagesEl,
-        keep: ui.head,
         emptyEl: ui.emptyEl,
         el: el,
         doc: doc,
         safeAssetUri: safeAssetUri,
         onBoxDown: onBoxDown,
         onBoxDblClick: function (event, page) {
-          if (!ui.box || !ui.selection || ui.selection.pageIndex !== page.index) return;
+          if (!ui.box || !ui.selections.length) return;
+          var pt = support.stripPoint(page, event, ui.pages);
+          if (!support.pointInsidePieces(ui.selections, pt)) return;
           if (event && event.preventDefault) event.preventDefault();
           if (event && event.stopPropagation) event.stopPropagation();
           confirmSelection();
@@ -499,6 +551,8 @@
     var FRAME_TOP_GAP = 18;
     var FRAME_BOTTOM_GAP = 18;
     var DEFAULT_FRAME_WIDTH = 820;
+    var MIN_FRAME_WIDTH = 260;
+    var MIN_FIT_FRAME_WIDTH = 300;
     var MIN_FRAME_HEIGHT = 180;
 
     function stageKeyOf(stage) {
@@ -506,11 +560,21 @@
       return [stage.left, stage.top, stage.width, stage.height].join(",");
     }
 
+    /** zoom=1 时蒙版窗口的基准宽度（纸带按它 fit）；缩放后窗口左右宽度跟着纸宽收放，不再固定死。 */
+    function baseFrameWidth(stage) {
+      var vw = Number(win.innerWidth) || 1200;
+      if (stage && Number(stage.width) > 0 && Number(stage.height) > 0) {
+        return Math.min(DEFAULT_FRAME_WIDTH,
+          Math.max(MIN_FRAME_WIDTH, Math.round(Number(stage.width) - 40)));
+      }
+      return Math.min(DEFAULT_FRAME_WIDTH, Math.max(MIN_FRAME_WIDTH, vw - 16));
+    }
+
     function defaultFrame(stage) {
       var vw = Number(win.innerWidth) || 1200;
       var vh = Number(win.innerHeight) || 800;
+      var width = baseFrameWidth(stage);
       if (stage && Number(stage.width) > 0 && Number(stage.height) > 0) {
-        var width = Math.min(DEFAULT_FRAME_WIDTH, Math.max(260, Math.round(Number(stage.width) - 40)));
         var height = Math.max(MIN_FRAME_HEIGHT,
           Math.round(Number(stage.height) - FRAME_TOP_GAP - FRAME_BOTTOM_GAP));
         return {
@@ -520,15 +584,15 @@
           height: height
         };
       }
-      var width2 = Math.min(DEFAULT_FRAME_WIDTH, Math.max(260, vw - 16));
-      return { left: Math.round((vw - width2) / 2), top: FRAME_TOP_GAP, width: width2,
+      return { left: Math.round((vw - width) / 2), top: FRAME_TOP_GAP, width: width,
         height: Math.max(MIN_FRAME_HEIGHT, vh - FRAME_TOP_GAP - FRAME_BOTTOM_GAP) };
     }
 
     function clampFrame(frame) {
       var vw = Number(win.innerWidth) || 1200;
       var vh = Number(win.innerHeight) || 800;
-      var width = clamp(Math.round(num(frame.width, DEFAULT_FRAME_WIDTH)), 260, Math.max(260, vw - 8));
+      var width = clamp(Math.round(num(frame.width, DEFAULT_FRAME_WIDTH)),
+        MIN_FRAME_WIDTH, Math.max(MIN_FRAME_WIDTH, vw - 8));
       var height = clamp(Math.round(num(frame.height, 400)), MIN_FRAME_HEIGHT, Math.max(MIN_FRAME_HEIGHT, vh - 8));
       var left = clamp(Math.round(num(frame.left, 0)), 8 - width + 60, Math.max(8, vw - 60));
       var top = clamp(Math.round(num(frame.top, 18)), 0, Math.max(0, vh - 40));
@@ -569,7 +633,7 @@
     }
 
     function layoutPages(keepScroll) {
-      if (!ui.pages.length) return;
+      if (!ui.pages.length) { syncLampSpan(0, 0); return; }
       syncGeometry();
       var stage = boardApi && typeof boardApi.stage === "function" ? boardApi.stage() : null;
       var key = stageKeyOf(stage);
@@ -583,16 +647,55 @@
         ui.frameStageKey = key;
         ui.frameReady = true;
       }
-      applyFrame();
-      // 原卷弹窗蒙版：上下有边界且可拖动调高；窗口内页带仍可自由缩放/滚动。
-      ui.fitScale = support.layoutPages(ui.pages, ui.frame.width, ui.zoom);
+      // 原卷弹窗蒙版：上下边界可拖动调高；左右宽度不再固定死——先按基准宽 fit 出纸宽，
+      // 窗口宽度跟着纸宽收放（上限视口宽-8）。放大时窗口随纸变宽不再被固定边框吃掉，
+      // 缩小时窗口收回到纸边；纸仍宽过视口时才在窗口内横向滚动。
+      var fitWidth = baseFrameWidth(stage);
+      ui.fitWidth = fitWidth;
+      // 选区用纸带显示坐标；缩放/改窗口宽度时按纸带比例同步缩放，贴住原卷内容。
+      var oldMetrics = (ui.selections.length || (ui.boxDrag && ui.boxDrag.preview))
+        ? support.stripMetrics(ui.pages) : null;
+      ui.fitScale = support.layoutPages(ui.pages, fitWidth, ui.zoom);
+      if (oldMetrics && oldMetrics.maxW > 0 && oldMetrics.totalH > 0) {
+        var newMetrics = support.stripMetrics(ui.pages);
+        var sx = newMetrics.maxW / oldMetrics.maxW;
+        var sy = newMetrics.totalH / oldMetrics.totalH;
+        if (sx !== 1 || sy !== 1) {
+          var scalePiece = function (piece) {
+            if (!piece) return;
+            piece.x *= sx; piece.y *= sy; piece.w *= sx; piece.h *= sy;
+          };
+          ui.selections.forEach(scalePiece);
+          if (ui.boxDrag) {
+            if (ui.boxDrag.preview) scalePiece(ui.boxDrag.preview);
+            if (ui.boxDrag.start) {
+              ui.boxDrag.start.x *= sx;
+              ui.boxDrag.start.y *= sy;
+            }
+          }
+        }
+      }
       var maxW = 0;
       ui.pages.forEach(function (page) {
         if (page.displayWidth > maxW) maxW = page.displayWidth;
-        if (page.selEl && ui.selection && ui.selection.pageIndex === page.index) {
-          paintSelection(page, ui.selection);
-        }
       });
+      var vw = Number(win.innerWidth) || 1200;
+      var newW = clamp(Math.round(maxW + 16), MIN_FIT_FRAME_WIDTH, Math.max(MIN_FRAME_WIDTH, vw - 8));
+      var oldW = Number(ui.frame.width) || 0;
+      if (newW !== oldW) {
+        var centerX = Number(ui.frame.left) + oldW / 2;
+        var nextLeft = Math.round(centerX - newW / 2);
+        if (newW <= vw - 16) nextLeft = clamp(nextLeft, 8, vw - 8 - newW);
+        else nextLeft = Math.round((vw - newW) / 2);
+        ui.frame = clampFrame({
+          left: nextLeft, top: ui.frame.top, width: newW, height: ui.frame.height
+        });
+      } else {
+        ui.frame.width = newW;
+      }
+      applyFrame();
+      support.paintSelections(ui.pages, ui.box ? ui.selections : [],
+        ui.boxDrag && ui.boxDrag.preview ? ui.boxDrag.preview : null);
       ui.baseLeft = Math.round((ui.frame.width - maxW) / 2);
       ui.baseTop = 0;
       applyPan();
@@ -816,13 +919,80 @@
       if (ui.boxhint) ui.boxhint.textContent = text || "";
     }
 
+    function legacySelectionOf(piece) {
+      if (!piece) return null;
+      var pages = ui.pages || [];
+      var metrics = support.stripMetrics(pages);
+      var page = null;
+      for (var i = 0; i < pages.length; i += 1) {
+        if (pages[i].index === piece.pageIndex) { page = pages[i]; break; }
+      }
+      if (!page) {
+        for (var j = 0; j < metrics.items.length; j += 1) {
+          var it = metrics.items[j];
+          if (piece.y >= it.top && piece.y <= it.top + it.height) { page = it.page; break; }
+        }
+      }
+      if (!page) return null;
+      var item = null;
+      for (var k = 0; k < metrics.items.length; k += 1) {
+        if (metrics.items[k].page === page || metrics.items[k].page.index === page.index) {
+          item = metrics.items[k]; break;
+        }
+      }
+      var offLeft = item ? item.left : 0;
+      var offTop = item ? item.top : 0;
+      return {
+        pageIndex: page.index,
+        pageNo: page.pageNo,
+        x: piece.x - offLeft,
+        y: piece.y - offTop,
+        w: piece.w,
+        h: piece.h,
+        boxWidth: page.displayWidth,
+        boxHeight: page.displayHeight
+      };
+    }
+
+    function selectionHint() {
+      var count = ui.selections.length;
+      if (!count) return "";
+      if (count > 1) {
+        return "已选 " + count + " 块，回车拼接并确认；按住 Ctrl 拖可继续追加；Esc 取消。";
+      }
+      var piece = ui.selections[0];
+      var width = Math.round(piece.w);
+      var height = Math.round(piece.h);
+      if (ui.box && ui.box.action === "split") {
+        return "选中了 " + width + "×" + height
+          + " 像素：送 AI 识别点【AI 识别新建】，不送 AI 自己手输代码点【手动新建】；按住 Ctrl 拖可再截一块；Esc 取消。";
+      }
+      return "选中了 " + width + "×" + height
+        + " 像素，双击或点【确认框选】确认；按住 Ctrl 拖可再截一块；Esc 取消。";
+    }
+
+    function paintCurrentSelections() {
+      support.paintSelections(ui.pages, ui.box ? ui.selections : [],
+        ui.boxDrag && ui.boxDrag.preview ? ui.boxDrag.preview : null);
+    }
+
+    function clearAllSelectionEls() {
+      if (ui.pages) ui.pages.forEach(function (page) { clearSelectionEl(page); });
+    }
+
+    function refreshBoxbar() {
+      var count = ui.selections.length;
+      if (ui.boxbar) ui.boxbar.hidden = !(ui.box && count > 0);
+      if (count > 0) setHint(selectionHint());
+    }
+
     function enterBoxMode(action, meta) {
       if (!ui.visible) show();
       if (!ui.visible) return false;
       if (!ACTION_LABELS[action]) return false;
       var info = Object.assign({}, meta || {});
       ui.box = { action: action, meta: info, index: currentItemIndex(info), button: info.button || null };
-      ui.selection = null;
+      ui.selections = [];
       ui.boxDrag = null;
       ui.confirming = false;
       if (ui.root) {
@@ -830,9 +1000,17 @@
         ui.root.setAttribute("data-box-action", action);
       }
       if (ui.boxbar) ui.boxbar.hidden = true;
-      ui.pages.forEach(function (page) { clearSelectionEl(page); });
+      // 新增切题分流：AI 识别新建 / 手动新建空题位（不送 AI）。
+      if (ui.boxOk) {
+        ui.boxOk.textContent = action === "split" ? "AI 识别新建"
+          : (action === "split_manual" ? "手动新建" : "确认框选");
+        ui.boxOk.title = action === "split"
+          ? "把框选图送 AI 识别，直接生成题目代码" : "确认当前框选";
+      }
+      if (ui.boxManual) ui.boxManual.hidden = action !== "split";
+      clearAllSelectionEls();
       setToolActive(action);
-      setHint(ACTION_HINTS[action] || "在原卷上拖框框选；Esc 取消。");
+      setHint(ACTION_HINTS[action] || "在原卷拖框框选（按住 Ctrl 可追加多块）；Esc 取消。");
       if (ui.viewport && ui.viewport.focus) {
         try { ui.viewport.focus({ preventScroll: true }); } catch (error) { /* 聚焦失败不挡框选 */ }
       }
@@ -842,7 +1020,7 @@
     function exitBoxMode() {
       ui.box = null;
       ui.boxDrag = null;
-      ui.selection = null;
+      ui.selections = [];
       ui.confirming = false;
       if (ui.pages) ui.pages.forEach(function (page) { clearSelectionEl(page); });
       if (ui.root) {
@@ -850,6 +1028,7 @@
         ui.root.removeAttribute("data-box-action");
       }
       if (ui.boxbar) ui.boxbar.hidden = true;
+      if (ui.boxManual) ui.boxManual.hidden = true;
       setToolActive("");
       setHint("");
     }
@@ -871,29 +1050,32 @@
       support.paintSelection(page, sel);
     }
 
-    function pointInsideSelection(pageIndex, point) {
-      return support.pointInsideSelection(ui.selection, pageIndex, point);
-    }
-
     function onBoxDown(event, page) {
       if (!ui.box || ui.confirming || ui.boxDrag) return;
       if (event.button != null && event.button !== 0) return;
-      var pt = support.pagePoint(page, event);
-      // 双击确认的前两下会落在选区里：这里不能再清掉已有选框。
-      if (ui.selection && pointInsideSelection(page.index, pt)) return;
+      var append = Boolean(event.ctrlKey || event.metaKey);
+      var pt = support.stripPoint(page, event, ui.pages);
+      // 双击确认的前两下会落在选区里：先保留旧选区，真拖动起来才替换；Ctrl 拖可以追加到任意位置。
+      var insideExisting = ui.selections.length > 0 && support.pointInsidePieces(ui.selections, pt);
+      if (!append && insideExisting) {
+        // 允许从旧选区内直接拖出新手势；只有超过最小框时才替换，避免双击时把选区清掉。
+      } else if (!append) {
+        ui.selections = [];
+        clearAllSelectionEls();
+      }
       if (event.preventDefault) event.preventDefault();
       if (event.stopPropagation) event.stopPropagation();
-      ui.pages.forEach(function (other) { if (other !== page) clearSelectionEl(other); });
-      clearSelectionEl(page);
-      var rect = pt.rect;
       ui.boxDrag = {
         page: page,
+        append: append,
+        replaceInside: !append && insideExisting,
         start: { x: pt.x, y: pt.y },
-        boxWidth: Number(rect.width) || page.displayWidth || DEFAULT_PAGE_W,
-        boxHeight: Number(rect.height) || page.displayHeight || DEFAULT_PAGE_H
+        preview: null,
+        boxWidth: Number(pt.rect && pt.rect.width) || page.displayWidth || DEFAULT_PAGE_W,
+        boxHeight: Number(pt.rect && pt.rect.height) || page.displayHeight || DEFAULT_PAGE_H
       };
-      ui.selection = null;
-      if (ui.boxbar) ui.boxbar.hidden = true;
+      if (!ui.boxDrag.replaceInside && ui.boxbar) ui.boxbar.hidden = true;
+      paintCurrentSelections();
     }
 
     function onResizeDown(edge, event) {
@@ -957,18 +1139,28 @@
       }
       if (ui.boxDrag && ui.box) {
         var drag = ui.boxDrag;
-        var pt = support.pagePoint(drag.page, event);
-        var sel = {
+        var pt = support.stripPoint(drag.page, event, ui.pages);
+        var piece = {
           pageIndex: drag.page.index,
           x: Math.min(drag.start.x, pt.x),
           y: Math.min(drag.start.y, pt.y),
           w: Math.abs(pt.x - drag.start.x),
-          h: Math.abs(pt.y - drag.start.y),
-          boxWidth: drag.boxWidth,
-          boxHeight: drag.boxHeight
+          h: Math.abs(pt.y - drag.start.y)
         };
-        ui.selection = sel;
-        paintSelection(drag.page, sel);
+        if (drag.replaceInside) {
+          if (piece.w >= MIN_BOX && piece.h >= MIN_BOX) {
+            ui.selections = [];
+            clearAllSelectionEls();
+            drag.replaceInside = false;
+            drag.preview = piece;
+            if (ui.boxbar) ui.boxbar.hidden = true;
+          } else {
+            drag.preview = null;
+          }
+        } else {
+          drag.preview = piece;
+        }
+        paintCurrentSelections();
         if (event.preventDefault) event.preventDefault();
       }
     }
@@ -992,17 +1184,21 @@
       if (event && event.button != null && event.button !== 0) return;
       var drag = ui.boxDrag;
       ui.boxDrag = null;
-      var sel = ui.selection;
-      if (!sel || !(sel.w >= MIN_BOX) || !(sel.h >= MIN_BOX)) {
-        ui.selection = null;
-        clearSelectionEl(drag.page);
-        if (ui.boxbar) ui.boxbar.hidden = true;
-        setHint("框太小了，再拖一次。");
+      var piece = drag.preview;
+      if (!piece || !(piece.w >= MIN_BOX) || !(piece.h >= MIN_BOX)) {
+        // 取消这次拖框：Ctrl 追加 / 在旧选区内轻点（双击前奏）都保留已有选区。
+        paintCurrentSelections();
+        if (ui.selections.length) {
+          refreshBoxbar();
+        } else {
+          if (ui.boxbar) ui.boxbar.hidden = true;
+          setHint("框太小了，再拖一次。");
+        }
         return;
       }
-      if (ui.boxbar) ui.boxbar.hidden = false;
-      setHint("选中了 " + Math.round(sel.w) + "×" + Math.round(sel.h)
-        + " 像素，双击或点【确认框选】确认；Esc 取消。");
+      ui.selections = drag.append ? ui.selections.concat([piece]) : [piece];
+      paintCurrentSelections();
+      refreshBoxbar();
     }
 
     function onWindowCancel() {
@@ -1016,9 +1212,12 @@
       }
       if (ui.boxDrag) {
         ui.boxDrag = null;
-        ui.selection = null;
-        ui.pages.forEach(function (page) { clearSelectionEl(page); });
-        setHint("这次拖拽被打断了，再拖一次。");
+        paintCurrentSelections();
+        if (ui.selections.length) refreshBoxbar();
+        else {
+          if (ui.boxbar) ui.boxbar.hidden = true;
+          setHint("这次拖拽被打断了，再拖一次。");
+        }
       }
     }
 
@@ -1052,7 +1251,7 @@
       }
       if (!ui.box) return;
       if (event.key === "Enter") {
-        if (!ui.selection) return;
+        if (!ui.selections.length) return;
         if (event.preventDefault) event.preventDefault();
         if (event.stopPropagation) event.stopPropagation();
         confirmSelection();
@@ -1060,7 +1259,8 @@
     }
 
     function regionForSelection() {
-      return support.regionForSelection(ui.selection, ui.pages);
+      var slices = support.regionsForPieces(ui.selections, ui.pages);
+      return slices.length ? slices[0] : null;
     }
 
     function api() {
@@ -1072,40 +1272,62 @@
       return support.cropPage(page, region, meta, api(), deps.cropRegion);
     }
 
-    function confirmSelection() {
-      if (!ui.box || !ui.selection || ui.confirming) return;
-      if (isBusy()) {
+    function confirmSelection(manual) {
+      if (!ui.box || !ui.selections.length || ui.confirming) return;
+      var useManual = Boolean(manual) && ui.box.action === "split";
+      if (!useManual && isBusy()) {
         setHint("AI 正在处理，稍后再确认框选。");
         return;
       }
-      var geo = regionForSelection();
-      if (!geo) {
+      var slices = support.regionsForPieces(ui.selections, ui.pages);
+      if (!slices.length) {
         setHint("这次框选的坐标没算出来，请再拖一次。");
         return;
       }
-      var page = ui.pages.filter(function (each) { return each.index === geo.pageIndex; })[0];
-      if (!page) return;
+      var first = slices[0];
+      var firstPage = first.page;
+      if (!firstPage) return;
       var box = ui.box;
+      var action = useManual ? "split_manual" : box.action;
+      var pieceCount = ui.selections.length;
+      var legacyFirst = legacySelectionOf(ui.selections[0]);
       ui.confirming = true;
       if (ui.boxbar && ui.boxhint) ui.boxhint.textContent = "正在裁图…";
-      cropPage(page, geo.region, geo).then(function (cropped) {
+      support.cropPieces(slices, api(), deps.cropRegion, doc).then(function (cropped) {
         var payload = {
           dataUrl: cropped.dataUrl,
-          width: Number(cropped.width) || geo.region.w,
-          height: Number(cropped.height) || geo.region.h,
-          region: geo.region,
-          pageIndex: geo.pageIndex,
-          pageNo: geo.pageNo,
-          pageUri: geo.pageUri,
-          page: page,
-          display: ui.selection ? Object.assign({}, ui.selection) : null
+          width: Number(cropped.width) || first.region.w,
+          height: Number(cropped.height) || first.region.h,
+          region: first.region,
+          pageIndex: first.pageIndex,
+          pageNo: first.pageNo,
+          pageUri: first.pageUri,
+          page: firstPage,
+          display: legacyFirst ? Object.assign({}, legacyFirst) : null,
+          pieces: slices.map(function (slice, at) {
+            return {
+              order: at + 1,
+              pageIndex: slice.pageIndex,
+              pageNo: slice.pageNo,
+              pageUri: slice.pageUri,
+              region: Object.assign({}, slice.region),
+              display: slice.display ? Object.assign({}, slice.display) : null
+            };
+          })
         };
         ui.confirming = false;
         exitBoxMode();
-        if (deps.dock) deps.dock("已框选原卷第 " + geo.pageNo + " 页 "
-          + payload.width + "×" + payload.height + " 像素。");
-        return Promise.resolve(onConfirm(box.action, payload, box.meta || {}, box.button)).catch(function (error) {
-          dockWarn((ACTION_LABELS[box.action] || "框选动作") + "失败："
+        if (deps.dock) {
+          if (slices.length > 1) {
+            deps.dock("已框选原卷 " + pieceCount + " 块（" + slices.length
+              + " 个页面切片），拼接为 " + payload.width + "×" + payload.height + " 像素。");
+          } else {
+            deps.dock("已框选原卷第 " + first.pageNo + " 页 "
+              + payload.width + "×" + payload.height + " 像素。");
+          }
+        }
+        return Promise.resolve(onConfirm(action, payload, box.meta || {}, box.button)).catch(function (error) {
+          dockWarn((ACTION_LABELS[action] || "框选动作") + "失败："
             + ((error && error.message) || "未知原因"));
         });
       }, function (error) {
@@ -1159,8 +1381,11 @@
         ui.zoom = nextZoom;
         boardApi.applyZoom(nextZoom);
         layoutPages(false);
-        ui.scrollLeft = contentX * ratio + ui.baseLeft - px;
-        ui.scrollTop = contentY * ratio + ui.baseTop - py;
+        // 窗口宽度随纸宽收放后，按缩放后的新窗口中心反算纸带偏移（窗口居中于原中心）。
+        var newPx = (Number(ui.frame && ui.frame.width) || Number(frame.width)) / 2;
+        var newPy = (Number(ui.frame && ui.frame.height) || Number(frame.height)) / 2;
+        ui.scrollLeft = contentX * ratio + ui.baseLeft - newPx;
+        ui.scrollTop = contentY * ratio + ui.baseTop - newPy;
         applyPan();
         rememberScroll();
         persistRecords();
@@ -1202,7 +1427,13 @@
       enterBoxMode: enterBoxMode,
       cancelBoxMode: cancelBoxMode,
       boxMode: function () { return ui.box ? ui.box.action : ""; },
-      getSelection: function () { return ui.selection ? Object.assign({}, ui.selection) : null; },
+      getSelection: function () {
+        var legacy = ui.selections && ui.selections.length ? legacySelectionOf(ui.selections[0]) : null;
+        return legacy ? Object.assign({}, legacy) : null;
+      },
+      getSelections: function () {
+        return (ui.selections || []).map(function (piece) { return Object.assign({}, piece); });
+      },
       confirmSelection: confirmSelection,
       regionForSelection: regionForSelection,
       zoom: function () { return ui.zoom; },

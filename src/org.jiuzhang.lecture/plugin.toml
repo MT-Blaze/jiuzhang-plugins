@@ -1,0 +1,125 @@
+# 讲题台：最近会话与手写批注经宿主中继 lecture.sessions_load/save 落工作区 TOML。
+# 对应底座路由 GET/PUT /api/lecture-sessions 在启动期装载：更新底座代码后需重启一次底座才生效；
+# 未重启时讲题台仍可用，仅退化为页面内存（页头有明确提示，详见 README.md）。
+schema_version = "1.0"
+id = "org.jiuzhang.lecture"
+name = "讲题台"
+version = "0.1.0"
+api_version = "1.0"
+kind = "tool"
+description = "独立讲题台：按讲题清单逐题讲解，一题多解主解在前，展开/收起答案与解析，题号导航与进度，SVG 手写批注（笔/橡皮/撤销重做/清空），知识点关联例题，题库搜索与题目 ID 选题，最近会话与按来源恢复批注；可被组卷、讲义等插件经能力路由命令调起。"
+author = "九章算子"
+license = "AGPL-3.0-only"
+min_host_version = "1.3.0"
+slots = ["stage.center"]
+capabilities = ["question.render"]
+permissions = ["questions:read"]
+
+[entry]
+frontend = "dist/index.html"
+
+[stage]
+region = "center"
+mode = "takeover"
+title = "讲题台"
+priority = 60
+singleton = true
+
+[bus]
+subscribe = []
+publish = ["region.dock"]
+
+[contributes]
+
+[[contributes.commands]]
+id = "org.jiuzhang.action.view.start_lecture"
+title = "开始讲题"
+description = "把一份讲题清单载入讲题台并打开或切换会话；只改讲题台的展示状态，不改题目数据。"
+returns = "{session_key, title, source, item_count}"
+
+[contributes.commands.params_schema]
+type = "object"
+required = ["items"]
+additionalProperties = false
+
+[contributes.commands.params_schema.properties]
+
+[contributes.commands.params_schema.properties.title]
+type = "string"
+description = "讲题标题，最多 80 字"
+maxLength = 80
+
+[contributes.commands.params_schema.properties.source]
+type = "string"
+enum = ["paper", "handout", "bank", "pending", "demo"]
+description = "讲题来源类型"
+
+[contributes.commands.params_schema.properties.source_id]
+type = "string"
+description = "来源记录 id，可空"
+maxLength = 80
+
+[contributes.commands.params_schema.properties.items]
+type = "array"
+description = "讲题清单：题目项或知识点项"
+minItems = 1
+maxItems = 200
+
+[contributes.commands.params_schema.properties.items.items]
+type = "object"
+required = ["kind"]
+additionalProperties = false
+
+[contributes.commands.params_schema.properties.items.items.properties]
+
+[contributes.commands.params_schema.properties.items.items.properties.kind]
+type = "string"
+enum = ["question", "knowledge"]
+description = "清单项类型"
+
+[contributes.commands.params_schema.properties.items.items.properties.question_id]
+type = "string"
+description = "题目 id（q_ 开头）"
+maxLength = 80
+
+[contributes.commands.params_schema.properties.items.items.properties.number]
+type = "integer"
+minimum = 1
+maximum = 999
+description = "题号"
+
+[contributes.commands.params_schema.properties.items.items.properties.section]
+type = "string"
+description = "大题或分区名，最多 40 字"
+maxLength = 40
+
+[contributes.commands.params_schema.properties.items.items.properties.score]
+type = "number"
+minimum = 0
+maximum = 999
+description = "分值"
+
+[contributes.commands.params_schema.properties.items.items.properties.note]
+type = "string"
+description = "备注，最多 500 字"
+maxLength = 500
+
+[contributes.commands.params_schema.properties.items.items.properties.point_id]
+type = "string"
+description = "知识点 id，可空"
+maxLength = 80
+
+[contributes.commands.params_schema.properties.items.items.properties.title]
+type = "string"
+description = "知识点标题，最多 120 字"
+maxLength = 120
+
+[contributes.commands.params_schema.properties.items.items.properties.example_ids]
+type = "array"
+description = "关联例题的题目 id 列表"
+maxItems = 20
+
+[contributes.commands.params_schema.properties.items.items.properties.example_ids.items]
+type = "string"
+description = "例题题目 id（q_ 开头）"
+maxLength = 80

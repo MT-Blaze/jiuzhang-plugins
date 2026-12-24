@@ -15,7 +15,7 @@ from ...ai.platform import center as ai_center
 from . import (
     ai as recognize_ai, mineru as recognize_mineru,
     mineru_local as recognize_mineru_local, mineru_service,
-    shared as recognize_shared, vlm_local as recognize_vlm_local, vlm_service,
+    shared as recognize_shared,
 )
 
 RECOGNIZE_AUTO = "auto"
@@ -159,35 +159,24 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
                     mineru.get("detail") or "不可用")
                 route["note"] = reason + (("，%d 道保持本地切图" % len(pending)) if pending else "")
                 _surface(route, "识别·MinerU", reason, str(mineru.get("detail") or ""))
-    elif steps in (("mineru_local",), ("vlm_local",)):
-        service = mineru_service if steps[0] == "mineru_local" else vlm_service
-        runner = (recognize_mineru_local if steps[0] == "mineru_local"
-                  else recognize_vlm_local)
-        label = "MinerU本地" if steps[0] == "mineru_local" else "本地VLM"
-        if steps[0] == "mineru_local":
-            ready = await asyncio.to_thread(service.ensure_ready)
-        else:
-            ready = await asyncio.to_thread(
-                service.ensure_ready, picked.removeprefix("vlm_"))
+    elif steps == ("mineru_local",):
+        label = "MinerU本地"
+        ready = await asyncio.to_thread(mineru_service.ensure_ready)
         if not ready.get("ok"):
             route["mode"] = picked
-            reason = "%s 服务不可用（%s），只走选中引擎，不降级，保留本地切图待人工核对。" % (
-                "本地 MinerU" if steps[0] == "mineru_local" else "本地 VLM",
+            reason = "本地 MinerU 服务不可用（%s），只走选中引擎，不降级，保留本地切图待人工核对。" % (
                 ready.get("detail") or "未知原因")
             route["note"] = reason
             _surface(route, "识别·" + label, reason, str(ready.get("detail") or ""))
         else:
             local = await recognize_shared.guard(
-                recognize_mineru_local.run_pages if steps[0] == "mineru_local"
-                else runner.run,
+                recognize_mineru_local.run_pages,
                 batch_id, items, pending, ready, route, on_progress)
             pending = recognize_shared.remaining(pending, local)
             route["mode"] = picked
             if local.get("ok") and not pending:
-                done_word = ("整页扫描识别完成" if steps[0] == "mineru_local"
-                             else "逐题解析完成")
-                route["note"] = "%s %s：%d/%d 道回填成功。" % (
-                    label, done_word, local["filled"], local["attempted"])
+                route["note"] = "%s 整页扫描识别完成：%d/%d 道回填成功。" % (
+                    label, local["filled"], local["attempted"])
             else:
                 reason = "%s 解析未全部成功（%s），只走选中引擎，不降级，保留本地切图待人工核对。" % (
                     label, local.get("detail") or "不可用")

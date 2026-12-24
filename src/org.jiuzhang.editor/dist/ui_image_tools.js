@@ -30,9 +30,14 @@
     trash: "M4 7h16M9.5 4.5h5V7h-5z"
       + "M6.5 7l.9 12.1A1.9 1.9 0 0 0 9.3 21h5.4a1.9 1.9 0 0 0 1.9-1.9L17.5 7M10 11v6M14 11v6",
     // 裁切框：两条直角边交叉，表示从原卷上重新框一块。
-    recrop: "M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14"
+    recrop: "M6 2v14a2 2 0 0 0 2 2h14M2 6h14a2 2 0 0 1 2 2v14",
+    move: "M4 12h15M13 6l6 6-6 6"
   };
-  var GLYPHS = { "zoom-in": "＋", "zoom-out": "－", blacklist: "⊘", trash: "删", recrop: "切" };
+  var GLYPHS = { "zoom-in": "＋", "zoom-out": "－", blacklist: "⊘", trash: "删", recrop: "切", move: "→" };
+  var OPTION_LETTERS = "ABCDEFGH";
+  // 答案目标：question_contract 的 IMAGE_ROLES 只有 stem/option/solution，没有 answer。
+  // 用 solution（合法、无 option_key）落 images.role，答案正文里的图仍由 item.source 的 answer 环境渲染。
+  var ANSWER_IMAGE_ROLE = "solution";
 
   // 两颗红按钮都要二次确认：删除只摘本题，拉黑还要落库。文案分开写，
   // 老师一眼能看出自己点的是哪一件事，不会被「拉黑必删除」吓错。
@@ -60,6 +65,8 @@
     var refreshRow = deps.refreshRow || function () {};
     var refreshSourceCell = deps.refreshSourceCell || function () {};
     var markDirty = deps.markDirty || function () {};
+    var publishSelectionSoon = deps.publishSelectionSoon || function () {};
+    var queueWorklistSave = deps.queueWorklistSave || function () {};
     var recropImage = deps.recropImage || null;
     var doc = deps.document || global.document;
     var win = deps.window || global;
@@ -67,6 +74,7 @@
     var renderBodyEl = deps.renderBodyEl;
     var current = null;
     var activeConfirm = null;
+    var moveMenu = null;
 
     // ---------- 小工具 ----------
     function hasClass(node, name) {
@@ -241,7 +249,8 @@
         value = value.replace(new RegExp("!\\[[^\\]]*\\]\\(\\s*" + escaped + "\\s*\\)", "g"), "");
         value = value.replace(new RegExp(escaped, "g"), "");
       });
-      return value.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+\n/g, "\n");
+      // 只收行内多余空格；行首缩进（换行后的空格）原样保留。
+      return value.replace(/([^\s])[ \t]{2,}/g, "$1 ").replace(/[ \t]+\n/g, "\n");
     }
 
     function matchEnv(text, name) {
@@ -275,6 +284,25 @@
         var solution = matchEnv(text, "solution");
         return solution ? replaceEnv(text, solution, "solution", stripRefs(solution.body, targets)) : text;
       }
+      if (field === "answer") {
+        // 新格式 \begin{answer} 只删答案环境；旧 \begin{solution} 只删「答案：」那一行。
+        var answer = matchEnv(text, "answer");
+        if (answer) {
+          text = replaceEnv(text, answer, "answer", stripRefs(answer.body, targets));
+        }
+        var legacy = matchEnv(text, "solution");
+        if (legacy) {
+          var head = /^[ \t]*答案[ \t]*[:：][^\n]*/.exec(legacy.body);
+          if (head) {
+            var rest = legacy.body.slice(head[0].length);
+            text = replaceEnv(text, legacy, "solution", stripRefs(head[0], targets) + rest);
+          } else {
+            // 旧解析没有答案行时，答案目标与解析同体：只删引用，不破坏解析正文的其它内容。
+            text = replaceEnv(text, legacy, "solution", stripRefs(legacy.body, targets));
+          }
+        }
+        return text;
+      }
       if (!question) return text;
       var body = question.body;
       if (field === "option") {
@@ -294,6 +322,15 @@
           : stripRefs(body, targets);
       }
       return replaceEnv(text, question, name, body);
+    }
+
+    /** 选项图片被识别挂到多个选项时：把所有 \item 里的同一张图引用一起摘掉。 */
+    function stripAllOptionsSource(text, targets) {
+      var found = matchEnv(text, "choices");
+      if (!found) return text;
+      var parts = found.body.split(/\\item\b/);
+      for (var i = 1; i < parts.length; i += 1) parts[i] = stripRefs(parts[i], targets);
+      return replaceEnv(text, found, "choices", parts.join("\\item"));
     }
 
     function optionAt(question, key) {
@@ -341,6 +378,8 @@
         }
       } else if (target.field === "analysis") {
         if (typeof question.solution === "string") question.solution = stripRefs(question.solution, targets);
+      } else if (target.field === "answer") {
+        question.answer = stripAnswerRefsInDoc(question.answer, targets);
       } else {
         if (typeof question.stem === "string") question.stem = stripRefs(question.stem, targets);
       }
@@ -355,6 +394,404 @@
       refreshSourceCell(target.index);
       refreshRow(target.index);
       toast(message || "已从本题删除这张配图");
+    }
+
+    // ---------- 选项键 / 源码字段区间（与 ui_src_fields.valueRange 同口径） ----------
+    function envSpan(text, name, from) {
+      var begin = "\\begin{" + name + "}", end = "\\end{" + name + "}";
+      var start = text.indexOf(begin, Number(from) || 0);
+      if (start < 0) return null;
+      var bodyStart = start + begin.length, stop = text.indexOf(end, bodyStart);
+      if (stop < 0) return null;
+      return { start: start, bodyStart: bodyStart, bodyEnd: stop, end: stop + end.length };
+    }
+    function trimRange(text, start, end) {
+      var from = start, to = end;
+      while (from < to && /\s/.test(text.charAt(from))) from += 1;
+      while (to > from && /\s/.test(text.charAt(to - 1))) to -= 1;
+      return { start: from, end: to };
+    }
+    function envBodyRange(text, env) {
+      var start = env.bodyStart, end = env.bodyEnd;
+      if (text.slice(start, start + 2) === "\r\n") start += 2;
+      else if (text.charAt(start) === "\n") start += 1;
+      if (end - start >= 2 && text.slice(end - 2, end) === "\r\n") end -= 2;
+      else if (end > start && text.charAt(end - 1) === "\n") end -= 1;
+      return trimRange(text, start, end);
+    }
+    function stemHostOf(text) {
+      var question = envSpan(text, "question"), problem = envSpan(text, "problem");
+      if (!question) return problem;
+      if (!problem) return question;
+      return question.start <= problem.start ? question : problem;
+    }
+    function stemRangeOf(text, host) {
+      var start = host.bodyStart, end = host.bodyEnd;
+      var choices = envSpan(text, "choices", host.bodyStart);
+      if (choices && choices.start < host.bodyEnd) end = choices.start;
+      if (text.slice(start, start + 2) === "\r\n") start += 2;
+      else if (text.charAt(start) === "\n") start += 1;
+      return trimRange(text, start, end);
+    }
+    function answerRangeOf(text, env) {
+      var range = envBodyRange(text, env);
+      var head = /^答案[ \t]*[:：][ \t]*/.exec(text.slice(range.start, range.end));
+      if (head) range = { start: range.start + head[0].length, end: range.end };
+      return range;
+    }
+    function sourceChoiceRanges(text, env) {
+      var body = text.slice(env.bodyStart, env.bodyEnd);
+      var marks = [];
+      var re = /\\item\b/g;
+      var match;
+      while ((match = re.exec(body)) !== null) {
+        marks.push({ start: match.index, end: match.index + match[0].length });
+      }
+      var ranges = [];
+      if (!marks.length) {
+        var only = trimRange(text, env.bodyStart, env.bodyEnd);
+        return only.start < only.end ? [only] : [];
+      }
+      var lead = trimRange(text, env.bodyStart, env.bodyStart + marks[0].start);
+      if (lead.start < lead.end) ranges.push(lead);
+      for (var index = 0; index < marks.length; index += 1) {
+        var segStart = env.bodyStart + marks[index].end;
+        var segEnd = env.bodyStart + (index + 1 < marks.length ? marks[index + 1].start : body.length);
+        var segment = text.slice(segStart, segEnd);
+        if (!segment.trim()) ranges.push({ start: segStart, end: segStart });
+        else {
+          var leadLen = /^\s*/.exec(segment)[0].length;
+          var trailLen = /\s*$/.exec(segment)[0].length;
+          ranges.push({ start: segStart + leadLen, end: segEnd - trailLen });
+        }
+      }
+      return ranges;
+    }
+    function legacySolutionRanges(text, sol) {
+      var s = sol.bodyStart;
+      var e = sol.bodyEnd;
+      if (text.slice(s, s + 2) === "\r\n") s += 2;
+      else if (text.charAt(s) === "\n") s += 1;
+      if (e - s >= 2 && text.slice(e - 2, e) === "\r\n") e -= 2;
+      else if (e > s && text.charAt(e - 1) === "\n") e -= 1;
+      var coreStart = s;
+      var coreEnd = e;
+      while (coreStart < coreEnd && /\s/.test(text.charAt(coreStart))) coreStart += 1;
+      while (coreEnd > coreStart && /\s/.test(text.charAt(coreEnd - 1))) coreEnd -= 1;
+      var core = text.slice(coreStart, coreEnd);
+      var head = /^答案[ \t]*[:：][ \t]*/.exec(core);
+      var info = {
+        hasHead: Boolean(head),
+        coreStart: coreStart,
+        coreEnd: coreEnd,
+        answerRange: { start: coreStart, end: coreStart },
+        analysisRange: { start: coreStart, end: coreEnd }
+      };
+      if (!head) return info;
+      var prefixEnd = coreStart + head[0].length;
+      var nl = text.indexOf("\n", prefixEnd);
+      var lineEnd = nl >= 0 && nl < coreEnd ? nl : coreEnd;
+      info.answerRange = trimRange(text, prefixEnd, lineEnd);
+      info.analysisRange = lineEnd < coreEnd
+        ? trimRange(text, lineEnd + 1, coreEnd)
+        : { start: coreEnd, end: coreEnd };
+      return info;
+    }
+    function fieldSourceRange(text, field, optionIndex) {
+      if (field === "option") {
+        var host = stemHostOf(text);
+        if (!host) return null;
+        var choices = envSpan(text, "choices", host.bodyStart);
+        if (!choices) return null;
+        return sourceChoiceRanges(text, choices)[Number(optionIndex) || 0] || null;
+      }
+      if (field === "stem") {
+        var stemHost = stemHostOf(text);
+        return stemHost ? stemRangeOf(text, stemHost) : null;
+      }
+      if (field === "answer") {
+        var answerEnv = envSpan(text, "answer");
+        if (answerEnv) return answerRangeOf(text, answerEnv);
+        var solution = envSpan(text, "solution");
+        if (!solution) return null;
+        return legacySolutionRanges(text, solution).answerRange;
+      }
+      if (field === "analysis") {
+        var analysisEnv = envSpan(text, "analysis");
+        if (analysisEnv) return envBodyRange(text, analysisEnv);
+        var sol = envSpan(text, "solution");
+        return sol ? legacySolutionRanges(text, sol).analysisRange : null;
+      }
+      return null;
+    }
+    function insertStandaloneImage(text, range, uri, blankLine) {
+      if (!range) return text;
+      var hasContent = range.end > range.start;
+      var at = range.end;
+      var prefix = hasContent ? (blankLine ? "\n\n" : "\n") : "";
+      if (!hasContent && at > 0) {
+        var prev = text.charAt(at - 1);
+        if (prev && prev !== "\n" && prev !== "\r" && !/\s/.test(prev) && prev !== "{") prefix = " ";
+      }
+      var next = text.charAt(at);
+      var suffix = next && next !== "\n" && next !== "\r" ? "\n" : "";
+      return text.slice(0, at) + prefix + "![](" + uri + ")" + suffix + text.slice(at);
+    }
+    function appendFieldSource(text, field, optionIndex, uri) {
+      var source = String(text == null ? "" : text);
+      if (field === "stem") {
+        var host = stemHostOf(source);
+        if (!host) {
+          var block = "\\begin{question}\n![](" + uri + ")\n\\end{question}\n";
+          return source ? block + "\n" + source.replace(/^[ \t\r\n]+/, "") : block;
+        }
+        return insertStandaloneImage(source, stemRangeOf(source, host), uri, true);
+      }
+      if (field === "option") {
+        return insertStandaloneImage(source, fieldSourceRange(source, "option", optionIndex), uri, false);
+      }
+      if (field === "analysis") {
+        var analysisEnv = envSpan(source, "analysis");
+        if (analysisEnv) {
+          return insertStandaloneImage(source, envBodyRange(source, analysisEnv), uri, false);
+        }
+        var sol = envSpan(source, "solution");
+        if (sol) {
+          var legacy = legacySolutionRanges(source, sol);
+          return insertStandaloneImage(source, legacy.analysisRange, uri, false);
+        }
+        var answerEnv = envSpan(source, "answer");
+        if (answerEnv) {
+          var blockText = "\n\\begin{analysis}\n![](" + uri + ")\n\\end{analysis}\n";
+          return source.slice(0, answerEnv.end) + blockText + source.slice(answerEnv.end);
+        }
+        return source.replace(/\s+$/, "")
+          + "\n\n\\begin{answer}\n\n\\end{answer}\n\\begin{analysis}\n![](" + uri + ")\n\\end{analysis}\n";
+      }
+      if (field === "answer") {
+        var answer = envSpan(source, "answer");
+        if (answer) {
+          return insertStandaloneImage(source, answerRangeOf(source, answer), uri, false);
+        }
+        var solution = envSpan(source, "solution");
+        if (solution) {
+          var info = legacySolutionRanges(source, solution);
+          if (info.hasHead) return insertStandaloneImage(source, info.answerRange, uri, false);
+          return source.slice(0, info.coreStart) + "答案：![](" + uri + ")\n" + source.slice(info.coreStart);
+        }
+        var analysis = envSpan(source, "analysis");
+        if (analysis) {
+          var before = "\\begin{answer}\n![](" + uri + ")\n\\end{answer}\n\n";
+          return source.slice(0, analysis.start) + before + source.slice(analysis.start);
+        }
+        return source.replace(/\s+$/, "")
+          + "\n\n\\begin{answer}\n![](" + uri + ")\n\\end{answer}\n\\begin{analysis}\n\n\\end{analysis}\n";
+      }
+      return source;
+    }
+    function questionImageIdFor(question, uri, imageId) {
+      if (imageId) return imageId;
+      var images = question && Array.isArray(question.images) ? question.images : [];
+      for (var i = 0; i < images.length; i += 1) {
+        if (images[i] && uri && String(images[i].uri || "") === String(uri)) return String(images[i].id || "");
+      }
+      return "";
+    }
+    function appendImageLine(text, uri, blankLine) {
+      var value = String(text == null ? "" : text).replace(/\s+$/, "");
+      return value ? value + (blankLine ? "\n\n" : "\n") + "![](" + uri + ")" : "![](" + uri + ")";
+    }
+    function stripAnswerRefsInDoc(answer, targets) {
+      if (typeof answer === "string") return stripRefs(answer, targets);
+      if (!answer || typeof answer !== "object") return answer;
+      var copy = Object.assign({}, answer);
+      ["content", "final"].forEach(function (key) {
+        if (typeof copy[key] === "string") copy[key] = stripRefs(copy[key], targets);
+      });
+      return copy;
+    }
+    function appendAnswerRefInDoc(answer, uri) {
+      if (typeof answer === "string") return appendImageLine(answer, uri, false);
+      if (!answer || typeof answer !== "object") return answer;
+      var copy = Object.assign({}, answer);
+      if (typeof copy.content === "string") copy.content = appendImageLine(copy.content, uri, false);
+      else if (typeof copy.final === "string" && !Array.isArray(copy.choice_keys)) copy.final = appendImageLine(copy.final, uri, false);
+      return copy;
+    }
+    /** 本题实际存在的选项键：按 item.source 的 choices / \item 解析，非选择题返回空。 */
+    function choiceKeysOf(item) {
+      var source = String(item && item.source != null ? item.source : "");
+      var host = stemHostOf(source);
+      var choices = host ? envSpan(source, "choices", host.bodyStart) : envSpan(source, "choices");
+      if (!choices) return [];
+      var body = source.slice(choices.bodyStart, choices.bodyEnd);
+      var re = /\\item\b/g;
+      var count = 0;
+      while (re.exec(body) !== null) count += 1;
+      if (!count) return [];
+      var opts = item && item.question && Array.isArray(item.question.options)
+        ? item.question.options : [];
+      var keys = [];
+      for (var i = 0; i < count && i < OPTION_LETTERS.length; i += 1) {
+        var key = "";
+        if (opts[i] && opts[i].key) key = String(opts[i].key).toUpperCase();
+        if (!/^[A-H]$/.test(key)) key = OPTION_LETTERS.charAt(i);
+        if (keys.indexOf(key) < 0) keys.push(key);
+      }
+      return keys;
+    }
+    function moveTargetsOf(item) {
+      var list = [{ kind: "stem", optionKey: "", label: "题干" }];
+      choiceKeysOf(item).forEach(function (key) {
+        list.push({ kind: "option", optionKey: key, label: "选项 " + key });
+      });
+      list.push({ kind: "answer", optionKey: "", label: "答案" }, { kind: "analysis", optionKey: "", label: "解析" });
+      return list;
+    }
+    function sameMoveTarget(info, dest) {
+      if (!dest || info.field !== dest.kind) return false;
+      if (dest.kind === "option") return String(info.optionKey || "") === String(dest.optionKey || "");
+      return true;
+    }
+    function ensureOptionInQuestion(question, key) {
+      var hit = optionAt(question, key);
+      if (hit) return hit;
+      if (!Array.isArray(question.options)) question.options = [];
+      var option = { key: key, content: "" };
+      question.options.push(option);
+      return { option: option, index: question.options.length - 1 };
+    }
+    function syncMovedImages(question, uri, imageId, dest) {
+      if (!Array.isArray(question.images)) return;
+      var images = question.images;
+      var matches = [];
+      images.forEach(function (image, index) {
+        if (questionImageMatches(image, uri, imageId)) matches.push(index);
+      });
+      if (!matches.length) return;
+      var role = dest.kind === "stem" ? "stem"
+        : (dest.kind === "option" ? "option"
+          : (dest.kind === "analysis" ? "solution" : ANSWER_IMAGE_ROLE));
+      var first = matches[0];
+      var next = [];
+      images.forEach(function (image, index) {
+        if (index === first) {
+          var updated = Object.assign({}, image, { role: role });
+          if (dest.kind === "option") updated.option_key = String(dest.optionKey || "");
+          else delete updated.option_key;
+          next.push(updated);
+        } else if (matches.indexOf(index) >= 0) {
+          // 同一张图的重复条目合并，避免两处同时出现。
+        } else {
+          next.push(image);
+        }
+      });
+      question.images = next;
+    }
+    /**
+     * 单张配图【移到】：从当前位置（源码 + item.question + options/image_ids + images 条目）
+     * 彻底摘掉，再以独立行追加到目标字段末尾；题干目标空一行，选项/答案/解析另起一行。
+     */
+    function moveTarget(info, dest) {
+      var item = info && info.item;
+      if (!item || !dest) return false;
+      var uri = String(info.uri || "").trim();
+      if (!uri) return false;
+      var question = item.question || (item.question = {});
+      var imageId = questionImageIdFor(question, uri, String(info.imageId || "").trim());
+      var targets = [uri, imageId ? "asset://" + imageId : ""];
+      var currentField = info.field === "option" ? "option"
+        : (info.field === "analysis" ? "analysis"
+          : (info.field === "answer" ? "answer" : (info.field === "stem" ? "stem" : "")));
+      if (!currentField) return false;
+      var currentOptionIndex = -1;
+      // 1) 从当前位置彻底摘掉（源码 + 文档模型）
+      if (currentField === "option") {
+        var allOptions = Array.isArray(question.options) ? question.options : [];
+        allOptions.forEach(function (option) {
+          if (!option) return;
+          if (typeof option.content === "string") option.content = stripRefs(option.content, targets);
+          if (Array.isArray(option.image_ids) && imageId) {
+            option.image_ids = option.image_ids.filter(function (value) {
+              return String(value) !== imageId;
+            });
+          }
+        });
+        var currentHit = optionAt(question, info.optionKey);
+        if (currentHit) currentOptionIndex = currentHit.index;
+        else currentOptionIndex = OPTION_LETTERS.indexOf(String(info.optionKey || "").toUpperCase());
+      } else if (currentField === "analysis") {
+        if (typeof question.solution === "string") question.solution = stripRefs(question.solution, targets);
+      } else if (currentField === "answer") {
+        question.answer = stripAnswerRefsInDoc(question.answer, targets);
+      } else {
+        if (typeof question.stem === "string") question.stem = stripRefs(question.stem, targets);
+      }
+      // 2) 目标字段若残留同一张图先摘掉，保证只保留目标末尾这一份
+      var destField = dest.kind === "option" ? "option" : dest.kind;
+      if (dest.kind === "option") {
+        var destHit = ensureOptionInQuestion(question, dest.optionKey);
+        if (destHit && destHit.option) {
+          if (typeof destHit.option.content === "string") {
+            destHit.option.content = stripRefs(destHit.option.content, targets);
+          }
+          if (Array.isArray(destHit.option.image_ids) && imageId) {
+            destHit.option.image_ids = destHit.option.image_ids.filter(function (value) {
+              return String(value) !== imageId;
+            });
+          }
+        }
+      } else if (dest.kind === "analysis") {
+        if (typeof question.solution === "string") question.solution = stripRefs(question.solution, targets);
+      } else if (dest.kind === "answer") {
+        question.answer = stripAnswerRefsInDoc(question.answer, targets);
+      } else {
+        if (typeof question.stem === "string") question.stem = stripRefs(question.stem, targets);
+      }
+      // 3) 源码：当前位置摘掉 → 目标位置若已有同图先摘掉 → 目标末尾独立行追加
+      var source = String(item.source == null ? "" : item.source);
+      source = editSource(source, currentField, targets, currentOptionIndex);
+      if (currentField === "option") source = stripAllOptionsSource(source, targets);
+      if (dest.kind === "option") {
+        var destPos = OPTION_LETTERS.indexOf(String(dest.optionKey || "").toUpperCase());
+        if (destPos < 0) destPos = 0;
+        source = editSource(source, "option", targets, destPos);
+        source = appendFieldSource(source, "option", destPos, uri);
+      } else {
+        source = editSource(source, destField, targets, -1);
+        source = appendFieldSource(source, destField, -1, uri);
+      }
+      item.source = source;
+      // 4) 文档模型：目标追加 + images role/option_key 同步
+      if (dest.kind === "option") {
+        var targetHit = ensureOptionInQuestion(question, dest.optionKey);
+        if (targetHit && targetHit.option) {
+          targetHit.option.content = appendImageLine(targetHit.option.content || "", uri, false);
+          if (imageId) {
+            var ids = Array.isArray(targetHit.option.image_ids) ? targetHit.option.image_ids.slice() : [];
+            if (ids.indexOf(imageId) < 0) ids.push(imageId);
+            targetHit.option.image_ids = ids.slice(0, 4);
+          }
+        }
+      } else if (dest.kind === "analysis") {
+        question.solution = appendImageLine(question.solution || "", uri, false);
+      } else if (dest.kind === "answer") {
+        question.answer = appendAnswerRefInDoc(question.answer, uri);
+      } else {
+        question.stem = appendImageLine(question.stem || "", uri, true);
+      }
+      syncMovedImages(question, uri, imageId, dest);
+      item.question = question;
+      item.parsed = null;
+      item.dirty = true;
+      hide();
+      markDirty();
+      refreshSourceCell(info.index);
+      refreshRow(info.index);
+      publishSelectionSoon();
+      queueWorklistSave();
+      toast("已把配图移到" + dest.label + "末尾");
+      return true;
     }
 
     // ---------- 工具条 ----------
@@ -388,16 +825,34 @@
         if (node.tagName === "FIGURE" && hasClass(node, "ed-q-image")) {
           return { field: "" };
         }
-        if (hasClass(node, "ed-q-analysis")) return { field: "analysis" };
-        if (hasClass(node, "ed-q-stem")) return { field: "stem" };
+        if (hasClass(node, "ed-q-analysis") || pos(node, "data-ed-field") === "analysis") {
+          return { field: "analysis" };
+        }
+        if (hasClass(node, "ed-q-answer") || hasClass(node, "ed-q-answer-value")
+            || pos(node, "data-ed-field") === "answer") {
+          return { field: "answer" };
+        }
+        if (hasClass(node, "ed-q-stem") || pos(node, "data-ed-field") === "stem") {
+          return { field: "stem" };
+        }
+        if (pos(node, "data-ed-field") === "choice") {
+          var posIndex = Number(pos(node, "data-ed-pos"));
+          var key = OPTION_LETTERS.charAt(isFinite(posIndex) && posIndex >= 0 ? posIndex : 0) || "A";
+          return { field: "option", optionKey: key };
+        }
         node = node.parentNode;
       }
-      // 认不出归属的图（例如答案行里混进来的图）不摆工具条，宁可不删也不乱删。
       return { field: "" };
+    }
+
+    function closeMoveMenu() {
+      if (moveMenu && moveMenu.parentNode) moveMenu.parentNode.removeChild(moveMenu);
+      moveMenu = null;
     }
 
     function hide() {
       if (!current) return;
+      closeMoveMenu();
       if (current.toolbar.parentNode) current.toolbar.parentNode.removeChild(current.toolbar);
       if (current.img.classList) current.img.classList.remove("ed-img-pick");
       current = null;
@@ -426,6 +881,10 @@
       var zoomOut = button("zoom-out", "缩小", "zoom-out");
       var blacklist = button("blacklist", "加入黑名单", "blacklist");
       var remove = button("delete", "删除", "trash");
+      var move = button("move", "移到", "move");
+      move.className += " is-wide";
+      var moveLabel = el("span", "ed-img-tool-label", "移到");
+      move.appendChild(moveLabel);
       var recrop = button("recrop", "重新切图", "recrop");
       recrop.className += " is-wide";
       var recropLabel = el("span", "ed-img-tool-label", "重新切图");
@@ -434,6 +893,7 @@
       toolbar.appendChild(zoomOut);
       toolbar.appendChild(blacklist);
       toolbar.appendChild(remove);
+      toolbar.appendChild(move);
       toolbar.appendChild(recrop);
 
       var info = {
@@ -490,6 +950,39 @@
         openConfirm("delete", remove, function () {
           removeTarget(info, "已从本题删除这张配图");
         });
+      });
+      move.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (info.busy) return;
+        if (moveMenu) { closeMoveMenu(); return; }
+        var menu = el("div", "ed-img-move-menu");
+        menu.setAttribute("role", "menu");
+        menu.setAttribute("aria-label", "移到");
+        moveTargetsOf(item).forEach(function (dest) {
+          var option = el("button", "ed-img-move-item");
+          option.type = "button";
+          option.setAttribute("role", "menuitem");
+          option.setAttribute("data-action", "move-to");
+          option.setAttribute("data-move-kind", dest.kind);
+          if (dest.optionKey) option.setAttribute("data-move-option", dest.optionKey);
+          option.setAttribute("data-move-target",
+            dest.optionKey ? "option:" + dest.optionKey : dest.kind);
+          option.textContent = dest.label;
+          if (sameMoveTarget(info, dest)) {
+            option.setAttribute("data-current", "true");
+            option.setAttribute("disabled", "disabled");
+          }
+          option.addEventListener("click", function (clickEvent) {
+            clickEvent.preventDefault();
+            clickEvent.stopPropagation();
+            if (info.busy || sameMoveTarget(info, dest)) return;
+            moveTarget(info, dest);
+          });
+          menu.appendChild(option);
+        });
+        toolbar.appendChild(menu);
+        moveMenu = menu;
       });
       recrop.addEventListener("click", function (event) {
         event.preventDefault();
@@ -585,7 +1078,12 @@
       current: function () { return current; },
       applyScale: applyScale,
       stripRefs: stripRefs,
-      scaleOf: scaleOf
+      scaleOf: scaleOf,
+      fieldOf: fieldOf,
+      choiceKeysOf: choiceKeysOf,
+      moveTargetsOf: moveTargetsOf,
+      moveTarget: moveTarget,
+      ANSWER_IMAGE_ROLE: ANSWER_IMAGE_ROLE
     };
   }
 

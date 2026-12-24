@@ -15,6 +15,7 @@ from ..quality import is_placeholder
 from . import answer_quality
 from . import math_wrap
 from . import notation
+from . import solution_fields, solution_split
 from . import solutions
 from .ownership import merged_problem
 
@@ -232,7 +233,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
         elif not old_final:
             document["answer"] = {"kind": "text", "content": incoming,
                                   "final": incoming}
-    elif incoming and (entry.kind == "solution"
+    elif incoming and (entry.kind in ("solution", "proof")
                        and str(document.get("type") or "") in ("solution", "proof")):
         # 详细解析卷的解答题：短答案记为 text 答案，整段过程并入解析；
         # 速查表误判成 fill 的记录不走这里，宁可留空也不改题型。
@@ -251,7 +252,7 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
             # 带「(1)(2)」的短答案按 text 答案落，别整段塞进解析。
             if (len(incoming) >= 150 and not raw_solution and not old_solution
                     and not getattr(entry, "answer_only", False)):
-                document["solution"] = incoming
+                solution_fields.replace_primary(document, incoming)
             else:
                 document["answer"] = {"kind": "text", "content": incoming,
                                       "final": incoming}
@@ -307,12 +308,14 @@ def apply_entry(document: dict[str, Any], entry: solutions.AnswerEntry,
                                 and not existing_solution_gate.ok)
         if old_solution and old_solution != new_solution:
             if replace_solution:
-                document["solution"] = new_solution
+                solution_fields.replace_primary(document, new_solution)
                 warnings.append("%s：旧解析可疑，已用答案卷解析替换" % label)
             else:
                 warnings.append("%s：解析与已有内容不一致，保留已有" % label)
         elif not old_solution:
-            document["solution"] = new_solution
+            solution_fields.replace_primary(document, new_solution)
+    # OCR/AI 原文里明确分了「解法一/解法二」：先拆成多解，再走同一套包装。
+    solution_split.apply_split(document)
     # 解析回填与题干同一套包装口径：裸坐标、区间、集合关系式与 1～2 个大写变量
     # 补 $...$；已有的公式段与 LaTeX 命令原样保留。
     math_wrap.apply_document(document)

@@ -133,6 +133,14 @@ class NewImage:
 
 
 @dataclass(frozen=True)
+class NewSolution:
+    content: str
+    title: str | None = None
+    is_primary: bool = False
+    sort_order: int = 0
+
+
+@dataclass(frozen=True)
 class NewSupplement:
     namespace: str
     field_key: str
@@ -173,6 +181,7 @@ class NewQuestion:
     options: tuple[NewOption, ...] = ()
     answer: str = ""
     solution: str = ""
+    solutions: tuple[NewSolution, ...] = ()
     remark: str = ""
     supplements: tuple[NewSupplement, ...] = ()
     images: tuple[NewImage, ...] = ()
@@ -383,6 +392,7 @@ class QuestionSolution:
     content: str
     is_primary: bool
     sort_order: int
+    title: str | None = None
 
 
 @dataclass(frozen=True)

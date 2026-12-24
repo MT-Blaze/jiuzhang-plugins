@@ -180,10 +180,39 @@ def _document(conn: sqlite3.Connection, question_id: str) -> dict[str, Any]:
 
 
 def _drop_empty_solution(document: dict[str, Any]) -> dict[str, Any]:
-    """解析为空时不带 solution 键：契约只收非空解析（minimum=1），空解析按「没有解析」落库。"""
+    """解析为空时不带 solution / solutions 键：契约只收非空解析，空解析按「没有解析」落库。"""
+    solutions = document.get("solutions")
+    if isinstance(solutions, list) and not solutions:
+        document.pop("solutions", None)
+        document.pop("solution", None)
+    elif "solutions" in document:
+        # solutions 是主源；solution 缺省/空串交给契约从主解派生。
+        if not str(document.get("solution") or "").strip():
+            document.pop("solution", None)
     if not str(document.get("solution") or "").strip():
         document.pop("solution", None)
     return document
+
+
+def _patch_legacy_solution(document: dict[str, Any], patch: dict[str, Any],
+                            current: dict[str, Any]) -> None:
+    """旧客户端只传 solution 时，多解题只改主解正文并保留其余解法。"""
+    existing = current.get("solutions")
+    value = patch.get("solution")
+    if not isinstance(existing, list) or not existing:
+        return
+    if not isinstance(value, str) or not value.strip():
+        document.pop("solutions", None)
+        document.pop("solution", None)
+        return
+    items = [dict(item) for item in existing if isinstance(item, dict)]
+    if not items:
+        return
+    primary = next(
+        (index for index, item in enumerate(items) if item.get("is_primary")), 0)
+    items[primary]["content"] = value
+    document["solutions"] = items
+    document["solution"] = value
 
 
 def create_question(document: Any, *, sources: Any = None) -> dict[str, Any]:
@@ -222,7 +251,7 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
         # 3.0 两层入口字段也随补丁回写：stem_key/prompt/ordinal 缺一不可，
         # 否则编辑“问法文字/序号”会被静默丢掉。
         for key in ("stem", "stem_key", "prompt", "ordinal", "options", "answer",
-                    "solution", "type", "difficulty", "grade",
+                    "solution", "solutions", "type", "difficulty", "grade",
                     "taxonomy", "tags", "source", "images"):
             if key not in patch:
                 continue
@@ -230,6 +259,12 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 document.pop(key, None)
                 continue
             document[key] = patch[key]
+        if "solutions" in patch:
+            if "solution" not in patch:
+                # 以 solutions 为准：旧主解可能已被换掉，删掉让契约从主解派生。
+                document.pop("solution", None)
+        elif "solution" in patch:
+            _patch_legacy_solution(document, patch, current)
         effective_extra: list[dict[str, Any]] | None = None
         if remount_sources:
             stem_row = conn.execute(

@@ -1,4 +1,4 @@
--- 九章题库结构（schema version 26）
+-- 九章题库结构（schema version 27）
 -- 42 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
 -- v20：知识点改挂模块（knowledge_module_map），章节与模块的关系由知识点派生，不建第三张映射表。
 -- v21：模块字典按高考题型板块重做成 10 条；教材抓来的知识点种子整体作废（表保留、口径空表）。
@@ -485,6 +485,8 @@ CREATE TABLE question_remarks (
 CREATE TABLE question_solutions (
     id          INTEGER PRIMARY KEY,
     question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE CASCADE,
+    -- [字段注释] 解法标题（如「解法一」），可空
+    title       TEXT,
     -- [字段注释] 解析原文，允许 Markdown/LaTeX
     content     TEXT NOT NULL,
     -- [字段注释] 是否主解析，1 表示主解析，同一题最多一条
@@ -776,6 +778,6 @@ CREATE TABLE bank_meta (
     value TEXT NOT NULL
 );
 
-PRAGMA user_version = 26;
+PRAGMA user_version = 27;
 
 COMMIT;

@@ -42,4 +42,4 @@ https://gh-proxy.com/https://raw.githubusercontent.com/MT-Blaze/jiuzhang-plugins
 
 ## 许可
 
-插件包与索引以 Apache License 2.0 发布，详见 [LICENSE](LICENSE)。
+插件包与索引以 GNU Affero General Public License v3.0（AGPL-3.0-only）发布，详见 [LICENSE](LICENSE)。

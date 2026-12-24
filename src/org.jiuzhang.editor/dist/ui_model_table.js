@@ -47,11 +47,8 @@
       var action = String(entry.action || "");
       var rule = String(entry.rule || "");
       var state = String(entry.state || "");
-      var local = rule === "mineru_local" || rule === "vlm_local" ||
-        (rule === "weight_present" && String(entry.store || "") === "ocr_medium");
-      if (action === "install" || action === "install_vlm" || action === "install_ocr" ||
-          action === "install_vlm_intern" ||
-          action === "install_vlm_minicpm") {
+      var local = rule === "mineru_local";
+      if (action === "install" || action === "install_vlm") {
         var installBtn = el("button", "ep-btn ep-mini-btn ep-mt-act",
           state === "blocked" ? "重试安装" : "安装");
         installBtn.type = "button";
@@ -61,14 +58,9 @@
       } else if (local && state === "ready") {
         var uninstallBtn = el("button", "ep-btn ep-mini-btn ep-mt-act ep-mt-danger", "卸载");
         uninstallBtn.type = "button";
-        uninstallBtn.title = "弹确认后才动手：VLM 按件删本座权重，MinerU/OCR 删整个隔离目录";
+        uninstallBtn.title = "弹确认后才动手：先停本地 MinerU 服务再删 engines/mineru/ 整个隔离目录";
         uninstallBtn.addEventListener("click", function () { actions.uninstall(entry, uninstallBtn); });
         cell.appendChild(uninstallBtn);
-      } else if (action === "download") {
-        var downloadBtn = el("button", "ep-btn ep-mini-btn ep-mt-act", "下载");
-        downloadBtn.type = "button";
-        downloadBtn.addEventListener("click", function () { actions.download(entry, downloadBtn); });
-        cell.appendChild(downloadBtn);
       } else if (action === "assign") {
         var assignBtn = el("button", "ep-btn ep-mini-btn ep-mt-act", "去 API 配置");
         assignBtn.type = "button";

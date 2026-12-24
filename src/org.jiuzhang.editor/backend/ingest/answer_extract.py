@@ -151,9 +151,18 @@ def _text_of(value: Any) -> str:
 
 
 def solution_text(document: dict[str, Any]) -> str:
-    """题目的解析正文；没有就回空串。"""
+    """题目的主解析正文（多解取主解）；没有就回空串。"""
     if not isinstance(document, dict):
         return ""
+    solutions = document.get("solutions")
+    if isinstance(solutions, list):
+        items = [item for item in solutions if isinstance(item, dict)]
+        if items:
+            primary = next(
+                (item for item in items if item.get("is_primary") is True), items[0])
+            text = _text_of(primary.get("content")).strip()
+            if text:
+                return text
     return _text_of(document.get("solution")).strip()
 
 

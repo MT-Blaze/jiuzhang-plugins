@@ -1,6 +1,6 @@
 # 县级行政区划原材料快照（GB/T 2260 六位区划代码），dim_regions 的 level=3 由它派生。
 # 只读数据文件，不是配置：改这里等于改历史快照，派生口径见 region_county_seed.py。
-# 许可证：MIT（Copyright (c) 2019 xiangyuecn），与 Apache-2.0 兼容；
+# 许可证：MIT（Copyright (c) 2019 xiangyuecn），与 AGPL-3.0 兼容；
 # 原始出处为国家统计局 / 民政部公布的统计用区划代码，本项目只保留区划代码与名称这两项事实。
 #
 # 每行 = [id, pid, deep, name, code, full_name]；

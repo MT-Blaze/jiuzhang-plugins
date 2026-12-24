@@ -26,6 +26,34 @@
     var ENV_TAG_RE = /\\(?:begin|end)\s*\{(?:question|problem|choices|answer|analysis|solution)\}/;
     var ITEM_RE = /\\item\b/;
 
+    var solutionsUI = (global.JzoEditorSrcSolutions && deps.examSource)
+      ? global.JzoEditorSrcSolutions.create({
+          document: doc, el: createEl, examSource: deps.examSource, toast: toast
+        })
+      : null;
+
+    function solutionsHooks() {
+      return {
+        commit: function (item, index, nextSource) {
+          if (typeof deps.commitField === "function") {
+            deps.commitField(index, nextSource,
+              { structure: true, field: "analysis", pos: 0, node: null });
+          } else {
+            item.source = nextSource;
+            item.parsed = null;
+            item.dirty = true;
+          }
+        },
+        bind: bindField,
+        makeArea: makeArea,
+        growAll: function (content) {
+          if (typeof deps.growTextarea !== "function" || !content.querySelectorAll) return;
+          Array.prototype.forEach.call(content.querySelectorAll(".ed-src-area"),
+            function (node) { deps.growTextarea(node); });
+        }
+      };
+    }
+
     function createEl(tag, className) {
       if (typeof deps.el === "function") return deps.el(tag, className);
       var node = doc.createElement(tag);
@@ -395,7 +423,24 @@
         return editChoice(text, Number(pos) || 0, value);
       }
       if (key === "answer") return editAnswer(text, value);
-      if (key === "analysis" || key === "solution") return editAnalysis(text, value);
+      if (key === "solution_title") {
+        if (!deps.examSource || typeof deps.examSource.replaceSolutionTitle !== "function") {
+          return { ok: true, text: text };
+        }
+        return { ok: true, text: deps.examSource.replaceSolutionTitle(
+          text, Number(pos) || 0, value) };
+      }
+      if (key === "analysis" || key === "solution") {
+        var posNum = Number(pos) || 0;
+        if (deps.examSource && typeof deps.examSource.analysisSpans === "function"
+            && typeof deps.examSource.replaceAnalysis === "function") {
+          var spans = deps.examSource.analysisSpans(text);
+          if (posNum > 0 || spans.length > 1 || (spans[0] && spans[0].title)) {
+            return { ok: true, text: deps.examSource.replaceAnalysis(text, posNum, value) };
+          }
+        }
+        return editAnalysis(text, value);
+      }
       return { ok: true, text: editStem(text, value) };
     }
 
@@ -407,6 +452,8 @@
         hasChoices: Boolean(parsed.hasChoices),
         answer: parsed.answer || "",
         analysis: parsed.analysis || "",
+        analysisTitle: parsed.solution_title || "",
+        solutions: Array.isArray(parsed.solutions) ? parsed.solutions : [],
       };
     }
 
@@ -473,8 +520,12 @@
             item.dirty = true;
           }
         }
-        if (typeof deps.growTextarea === "function") deps.growTextarea(node);
-        else if (typeof deps.refreshHighlight === "function") deps.refreshHighlight(node);
+        var tag = String((node && node.tagName) || "").toUpperCase();
+        if (tag === "TEXTAREA" && typeof deps.growTextarea === "function") {
+          deps.growTextarea(node);
+        } else if (typeof deps.refreshHighlight === "function") {
+          deps.refreshHighlight(node);
+        }
         markEmpty(node);
       });
     }
@@ -603,6 +654,9 @@
       attr(analysisArea, "aria-label", "第 " + (index + 1) + " 题解析");
       bindField(analysisArea, item, index, "analysis", null);
       analysis.content.appendChild(analysisArea);
+      if (solutionsUI) {
+        solutionsUI.attach(analysis.content, item, index, blocks, solutionsHooks());
+      }
       holder.appendChild(analysis.block);
 
       cell.appendChild(holder);
@@ -647,6 +701,9 @@
         }
       }
       [stemArea, answerArea, analysisArea].forEach(markEmpty);
+      if (solutionsUI && analysisArea.parentNode) {
+        solutionsUI.sync(analysisArea.parentNode, item, index, blocks, solutionsHooks());
+      }
       applyChoicesVisibility(holder, item, index);
       if (typeof deps.growTextarea === "function") {
         var areas = holder.querySelectorAll ? holder.querySelectorAll(".ed-src-area") : [];

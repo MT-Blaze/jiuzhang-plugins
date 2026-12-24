@@ -9,8 +9,8 @@
  * 代笔进插件目录 model_prefs.toml（插件财产，carried 语义，不落宿主 data/）；
  * 「自动设置」两下拉分别存 auto_image_seat（PDF 原卷扫描）与 auto_formula_seat
  * （Word 公式图，语义独立）；新批次默认＝记上次
- * （画布选座由 ui_intake 回写上次选择，本页无手动默认行）；YOLO【下载】
- * 复用 ui_model.js 通道；云端【去 API 配置】。停用＝下拉不显示＋自动跳过，不卸载；
+ * （画布选座由 ui_intake 回写上次选择，本页无手动默认行）；本地只剩 MinerU·本地
+ * 一个本地模型接口；云端【去 API 配置】。停用＝下拉不显示＋自动跳过，不卸载；
  * 只有就绪且启用的条目进下拉（applyEngines）。画布内联视图：开合走 openView/closeView。
  * 整块下架：删本文件、ui_model_table.js、ui_model_install.js、panel_model_config.css、
  * panel_model_table.css、index.html 的 #epModelConfigList 按钮、#edModelConfigModal
@@ -29,7 +29,6 @@
     var openView = deps.openView;
     var closeView = deps.closeView;
     var openAiConfig = deps.openAiConfig;
-    var downloadModel = deps.downloadModel;
     var applyEngines = deps.applyEngines;
     var dom = deps.dom;
     var viewEl = dom.modelConfigModalEl;
@@ -60,7 +59,7 @@
       var entry = entryOf(id);
       var plan = (entry && entry.plan_recognize) || [];
       var head = String(plan[0] || "");
-      return head === "ai" || head === "vlm_local";
+      return head === "ai";
     }
 
     function readyIds(kind, noCombo, wordFormula) {
@@ -127,7 +126,7 @@
         var table = el("table", "ep-model-config-tiers");
         var headRow = el("tr");
         headRow.appendChild(el("th", "", "显存档位"));
-        headRow.appendChild(el("th", "", "可跑本地 VLM"));
+        headRow.appendChild(el("th", "", "适用档位"));
         table.appendChild(headRow);
         tiers.forEach(function (tier) {
           var row = el("tr");
@@ -211,7 +210,6 @@
         uninstall: function (entry, button) {
           if (installer) installer.uninstall(entry, button);
         },
-        download: function (entry, button) { startDownload(button); },
         assign: function () {
           if (typeof openAiConfig === "function") openAiConfig();
         },
@@ -281,34 +279,6 @@
     function stopPolling() {
       if (pollTimer) window.clearInterval(pollTimer);
       pollTimer = null;
-    }
-
-    // 下载进度由 ui_model.js 播进底栏；这里只等它落地，再把本页与下拉刷成就绪。
-    function watchDownload() {
-      if (pollTimer) return;
-      var polls = 0;
-      pollTimer = window.setInterval(function () {
-        polls += 1;
-        hostCall("layout.model_status", {}, 15000).then(function (status) {
-          var download = (status && status.download) || {};
-          if (download.state === "downloading" && polls < 150) return;
-          stopPolling();
-          refresh(false);
-        }, function () { stopPolling(); });
-      }, 4000);
-    }
-
-    function startDownload(button) {
-      if (typeof downloadModel !== "function") {
-        dockWarn("模型配置：下载通道不在（ui_model.js 已下架），请走【API 配置】或联系管理员。");
-        return;
-      }
-      button.disabled = true;
-      button.setAttribute("aria-busy", "true");
-      button.textContent = "下载中…";
-      say("下载进度在底栏【运行日志】；就绪后本页与下拉自动更新。");
-      downloadModel();
-      watchDownload();
     }
 
     function open() {

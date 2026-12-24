@@ -56,6 +56,19 @@ def list_items() -> list[dict[str, Any]]:
         return _read()["items"]
 
 
+def add(question_id: str, plugin_id: str) -> list[dict[str, Any]]:
+    """加入题篮：同题已在篮里时幂等返回，不改动原有顺序。"""
+    with _lock:
+        items = _read()["items"]
+        if any(item.get("question_id") == question_id for item in items):
+            return items
+        if len(items) >= MAX_BASKET:
+            raise BasketError(f"题篮最多 {MAX_BASKET} 题，请先移除部分题目")
+        items.append({"question_id": question_id, "plugin_id": plugin_id})
+        _write(items)
+        return items
+
+
 def remove(question_id: str) -> list[dict[str, Any]]:
     with _lock:
         items = _read()["items"]
@@ -97,6 +110,7 @@ __all__ = [
     "LOCAL_TZ",
     "MAX_BASKET",
     "active_textbook_id",
+    "add",
     "clear",
     "list_items",
     "now_iso",

@@ -589,23 +589,37 @@ def add_solution(pool_id: str) -> dict[str, Any]:
     row = _pool_row(pool_id)
     main = _require_main(row)
     _answer_gate(row, main, "add_solution")
+    from ...ingest.intake import solution_fields
+    from ...ingest.answer_extract import solution_text as _solution_text
+
     incoming = _json_object(row["doc_json"])
-    body = str(incoming.get("solution") or "").strip()
+    body = _solution_text(incoming)
     if not body:
         raise PendingError("这一条没有解析，没有能并成新解法的内容")
 
     base = str(main.get("solution") or "")
-    ordinal = base.count("**解法") + 1
     # 解析正文里引用的图是池内那一份（``pool_assets/``）：给主库**复制**成 uploads
     # 里的长期件再改 URI，池里那份等这条裁决退场时由 ``_finish`` 收掉。
     mapping = assets.copy_pool_assets_to_uploads(_json_list(row["assets_json"]))
-    merged = bank_dedupe.append_solution(
-        base, assets.rewrite_uri_text(body, mapping), ordinal)
+    rewritten = dict(incoming)
+    rewritten["solution"] = assets.rewrite_uri_text(body, mapping)
+    if isinstance(rewritten.get("solutions"), list):
+        rewritten["solutions"] = [
+            {**item, "content": assets.rewrite_uri_text(str(item.get("content") or ""), mapping)}
+            if isinstance(item, dict) else item
+            for item in rewritten["solutions"]
+        ]
+    structured = solution_fields.add_solutions(main, rewritten)
+    if structured is not None:
+        patch, ordinal = structured
+    else:
+        ordinal = base.count("**解法") + 1
+        patch = {"solution": bank_dedupe.append_solution(base, rewritten["solution"], ordinal)}
     extra = _source_entry(incoming)
     sources = _extra_sources(row["provider_id"], main, extra)
     try:
         question = backend_client.call("bank.provider", "update_question", str(row["main_id"]),
-                                        {"solution": merged}, sources=sources)
+                                        patch, sources=sources)
     except BaseException:
         assets.remove_uploaded_copies(mapping)
         raise

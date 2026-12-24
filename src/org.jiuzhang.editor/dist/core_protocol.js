@@ -54,6 +54,7 @@
     // 画布题块上的单题两钮只发令，真动作在辅助栏那一帧（弹窗、话术与写库都在那边）。
     var onCanvasApproveOne = deps.onCanvasApproveOne;
     var onCanvasDeleteOne = deps.onCanvasDeleteOne;
+    var onCanvasRemoveLocal = deps.onCanvasRemoveLocal;
     var onOriginState = deps.onOriginState || null;
     var applyOrigin = deps.applyOrigin || null;
     var pending = coreState.pending;
@@ -245,6 +246,11 @@
               Array.isArray(reviewPayload.reasons) ? reviewPayload.reasons : []);
           } else if (reviewPayload.action === "approve_all") runApproveAll();
           else if (reviewPayload.action === "refresh_batches") refreshBatches();
+          // 未入池的新草稿（空题位 / AI 新建未落池）：辅助栏二次确认后让画布本地撤题。
+          else if (reviewPayload.action === "delete_local"
+            && typeof onCanvasRemoveLocal === "function") {
+            onCanvasRemoveLocal(reviewPayload);
+          }
           // 终极军令 任务一/三：双栏配置窗与批量识别都由辅助栏发令、画布执行。
           else if (reviewPayload.action === "ai_config") openAiConfig();
           else if (reviewPayload.action === "ai_batch") runAiBatch();

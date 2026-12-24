@@ -45,7 +45,9 @@ TASK_LABELS: dict[str, str] = {
     "meta": "元数据",
     "tikz": "TikZ",
     "mineru": "MinerU",
+    "backfill": "整卷回填",
     "refine": "改写",
+    "evidence_review": "原页复核",
 }
 
 # 服务端各家写法不一，能表示「撞上限被截断」的都归一成 truncated。

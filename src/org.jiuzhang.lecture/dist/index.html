@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>讲题台</title>
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="lecture.css">
+  <link rel="stylesheet" href="annotate.css">
+</head>
+<body>
+  <div id="root" class="lc-root" hidden>
+    <div id="lcHome" class="lc-home"></div>
+    <main id="lcLecture" class="lc-lecture" hidden></main>
+    <div id="lcToast" class="lc-toast" role="status" aria-live="polite" data-show="false"></div>
+  </div>
+
+  <script src="/static/vendor/mathjax/jzo_mathjax.js"></script>
+  <script src="/static/vendor/mathjax/tex-svg-full.js"></script>
+  <!-- 加载次序 = 依赖次序：纯逻辑 → 渲染工具 → 批注层 → 首页/讲台界面 → 装配层 -->
+  <script src="core_session.js"></script>
+  <script src="core_annotate.js"></script>
+  <script src="ui_rich.js"></script>
+  <script src="ui_annotate.js"></script>
+  <script src="ui_home.js"></script>
+  <script src="ui_lecture.js"></script>
+  <script src="plugin.js"></script>
+</body>
+</html>

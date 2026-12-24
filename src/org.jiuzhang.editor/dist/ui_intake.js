@@ -15,8 +15,6 @@
     var el = deps.el;
     var errorDetail = deps.errorDetail;
     var hostCall = deps.hostCall;
-    // 本地 YOLO 模型闸门：返回 false 表示已弹下载窗、本次解析先别开工。
-    var modelGate = deps.modelGate;
     var panelSay = deps.panelSay;
     var publish = deps.publish;
     var refreshBatches = deps.refreshBatches;
@@ -81,7 +79,7 @@
   var WORKERS_DEFAULT = 1;
   var WORKERS_DRAFT_KEY = "editor:v2:parse_workers";
   // 与后端 ingest/parallel.py 同一口径：计划里任一步骤不在云端名单，就算本地引擎；
-  // 空计划与「自动」一律保守按本地（自动先走本机 OCR / YOLO）。
+  // 云端步骤名：不在名单的步骤保守按本地算（本地只剩 MinerU·本地）。
   var CLOUD_LAYOUT_STEPS = ["cloud"];
   var CLOUD_RECOGNIZE_STEPS = ["ai", "mineru"];
   var localLayoutIds = [];
@@ -89,7 +87,7 @@
   var engineNames = { auto: "自动" };
   var engineTitles = {}; var comboIds = [];
   var AUTO_TITLES = {
-    edLayoutEngine: "自动：图片卷先本地 OCR 切题，不达标退回文本层 → 本机 YOLO → 云端。",
+    edLayoutEngine: "自动：PDF 有文本层走本地文本层，否则交云端 AI OCR 整页识图。",
     edRecognizeEngine: "自动：PDF 一律按原卷扫描，整页交默认整题座转写；未就绪显性报错不偷换。"
   };
 
@@ -199,7 +197,7 @@
     option.value = id;
     option.textContent = engineNames[id] || id;
     option.title = id === "auto" ? AUTO_TITLES[selectId] : (engineTitles[id] || "");
-    if (selectId === "edRecognizeEngine" && comboIds.indexOf(id) >= 0 && state.basket.length > 0 && state.basket.every(function (e) { return e.type.indexOf("image/") === 0 || (e.file && e.file.jzoPureImage === true); })) { option.disabled = true; option.title = "只支持文字卷：筐里这份是纯图卷，文字直取无从谈起，请选整题直转座（MinerU/本地VLM/云端 AI OCR）。"; } // §2 纯图卷置灰＋人话（筐里全纯图才灰）
+    if (selectId === "edRecognizeEngine" && comboIds.indexOf(id) >= 0 && state.basket.length > 0 && state.basket.every(function (e) { return e.type.indexOf("image/") === 0 || (e.file && e.file.jzoPureImage === true); })) { option.disabled = true; option.title = "只支持文字卷：筐里这份是纯图卷，文字直取无从谈起，请选整题直转座（MinerU/本地 MinerU/云端 AI OCR）。"; } // §2 纯图卷置灰＋人话（筐里全纯图才灰）
     return option;
   }
 
@@ -400,10 +398,6 @@
           + engineLabel(kind, current()) + "（只对下一次【开始解析】生效）");
         if (enginesUseLocal()) {
           dock("本地引擎已开放并发：本机持续过载时后端会自动降档，不会锁死。");
-        }
-        // 切到 YOLO 且本机没模型：当场弹窗，可下载满血版或交云端，不让老师带着空库去解析。
-        if (kind === "layout" && key === "yolo" && typeof modelGate === "function") {
-          modelGate("yolo");
         }
       });
     }
@@ -681,8 +675,7 @@
     if (!state.basket.length || basketBusy) return Promise.resolve(null);
     var pickedLayout = currentLayoutEngine();
     var pickedRecognize = currentRecognizeEngine();
-    // 选 YOLO 但本机没模型：先弹下载窗，老师选完再自己点一次开始。
-    return Promise.resolve(typeof modelGate === "function" ? modelGate(pickedLayout) : true)
+    return Promise.resolve(true)
       .then(function (ready) {
         if (!ready) return null;
         basketBusy = true;

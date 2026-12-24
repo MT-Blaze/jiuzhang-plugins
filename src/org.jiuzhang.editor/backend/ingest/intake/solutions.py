@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..answer_lines import split_answer_line
 from . import question_head
 from . import tables as intake_tables
 from .ownership import merged_problem
@@ -39,7 +40,7 @@ _KINDS = {"单项选择题": "choice", "多项选择题": "choice",
           "选择题": "choice", "填空题": "fill", "解答题": "solution",
           "证明题": "solution"}
 _RANGE_RE = re.compile(
-    r"(\d{1,2})\s*[-—–－~～]\s*(\d{1,2})\s*[.．、:：]?\s*([A-H]{1,12})")
+    r"(\d{1,2})\s*[—–\-－~～]+\s*(\d{1,2})\s*[.．、:：]?\s*([A-H]{1,12})")
 _SINGLE_RE = re.compile(
     r"(?<!\d)(\d{1,2})\s*(?:[、.．:：]\s*|\s+)([A-H]{1,8})(?![A-Za-z0-9])")
 _FILL_HEAD_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[、.．:：]")
@@ -426,6 +427,18 @@ def _quick_table(lines: list[str], conflicts: list[str] | None) -> dict[int, Ans
             index = cursor
             continue
         if len(raw) > _QUICK_LINE_MAX:
+            # 长行可能是 MinerU 压扁的一行多题答案（13. ... 14.3 15. ...）：
+            # 先按顺序题头拆开，逐段都像答案值才扫；拆不开/像题面就按旧口径收尾。
+            pieces = split_answer_line(raw)
+            values = [re.sub(r"^\s*\d{1,3}\s*[.．、:：]\s*", "", piece)
+                      for piece in pieces]
+            if (len(pieces) > 1
+                    and all(len(piece) <= _QUICK_LINE_MAX for piece in pieces)
+                    and all(_quick_value_ok(value) for value in values[:-1])):
+                for piece in pieces:
+                    _scan_line(piece, entries, current_kind, current_sectioned)
+                index += 1
+                continue
             break
         starts_math = _BLOCK_PREFIX.sub("", raw, count=1).lstrip().startswith("$")
         if (_BLOCK_HEAD.match(raw) and _QUESTION_HINT_RE.search(raw)

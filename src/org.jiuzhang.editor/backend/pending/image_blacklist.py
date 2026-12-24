@@ -476,9 +476,10 @@ def drop_blocked(document: dict[str, Any], blocked_ids: Iterable[str],
         if isinstance(option.get("content"), str):
             option["content"] = strip_refs(option["content"], targets)
 
-    for field in ("stem", "solution"):
-        if isinstance(document.get(field), str):
-            document[field] = strip_refs(document[field], targets)
+    if isinstance(document.get("stem"), str):
+        document["stem"] = strip_refs(document["stem"], targets)
+    from ..ingest.intake import solution_fields
+    solution_fields.map_texts(document, lambda value: strip_refs(value, targets))
     return document
 
 

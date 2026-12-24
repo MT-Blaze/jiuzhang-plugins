@@ -157,10 +157,15 @@ def _answers(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionAnswer
 
 def _solutions(conn: sqlite3.Connection, question_id: str) -> tuple[QuestionSolution, ...]:
     rows = _children(conn, "question_solutions", question_id, "sort_order, id")
-    return tuple(
-        QuestionSolution(str(row["content"]), bool(row["is_primary"]), int(row["sort_order"]))
-        for row in rows
-    )
+    out: list[QuestionSolution] = []
+    for row in rows:
+        try:
+            title = None if row["title"] is None else str(row["title"])
+        except (IndexError, KeyError):
+            title = None
+        out.append(QuestionSolution(
+            str(row["content"]), bool(row["is_primary"]), int(row["sort_order"]), title))
+    return tuple(out)
 
 
 def _remarks(conn: sqlite3.Connection, question_id: str) -> tuple[str, ...]:

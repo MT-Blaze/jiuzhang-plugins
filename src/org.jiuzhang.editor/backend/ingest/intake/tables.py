@@ -10,6 +10,8 @@ MinerU 的整卷 Markdown 会把表格直接吐成 ``<table><tr><td>…``；题�
 - 单元格里只去掉标签本身（``<br>`` 当空格），文字、公式、标点一个不改；
 - MinerU 常留 ``$ $`` 空数学对，原样渲染只会多两个美元符号，按空白清掉；
 - 单元格首尾若剩一个落单的 ``$``（旧链路包裹留下的），把落单的那一个摘掉；
+- ``rowspan`` / ``colspan`` 用标准 LaTeX ``\\multirow`` / ``\\multicolumn``
+  保留合并关系（不展开成重复行），渲染层据此还原 ``td[rowspan]/td[colspan]``；
 - 转换失败（没有行列、标签残缺）时**原样保留整段 HTML**，不丢原文；
   渲染层仍按普通文本显示，包裹层把 ``<table>…</table>`` 整段保护起来。
 
@@ -27,7 +29,14 @@ import re
 
 _TABLE_RE = re.compile(r"<table\b[^>]*>([\s\S]*?)</table\s*>", re.I)
 _ROW_RE = re.compile(r"<tr\b[^>]*>([\s\S]*?)</tr\s*>", re.I)
-_CELL_RE = re.compile(r"<t[hd]\b[^>]*>([\s\S]*?)</t[hd]\s*>", re.I)
+_CELL_RE = re.compile(r"<t[hd]\b([^>]*)>([\s\S]*?)</t[hd]\s*>", re.I)
+# 合并单元格属性：大小写、单双引号、无引号、等号两侧空格都要认；值解析失败按 1。
+_SPAN_ATTR_RE = re.compile(
+    r"(?<![\w-])(rowspan|colspan)\s*=\s*"
+    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s\"'>/]+))",
+    re.I)
+# 防御 OCR 坏值（如 colspan=999999）：限制展开规模，避免一次转换吃爆内存。
+_MAX_SPAN = 1000
 _BR_RE = re.compile(r"<br\s*/?>", re.I)
 _TAG_RE = re.compile(r"<[^>]+>")
 _SPACE_RE = re.compile(r"[ \t\u3000\u00a0]+")
@@ -80,24 +89,167 @@ def _clean_cell(raw: str) -> str:
     return text
 
 
+def _spans_of(attrs: str) -> tuple[int, int]:
+    """单元格属性 → ``(rowspan, colspan)``；非法、0、负值按 1，超大值夹到上限。"""
+    spans = {"rowspan": 1, "colspan": 1}
+    seen: set[str] = set()
+    for match in _SPAN_ATTR_RE.finditer(attrs or ""):
+        name = match.group(1).lower()
+        if name in seen:
+            continue
+        seen.add(name)
+        raw = next((value for value in match.groups()[1:] if value is not None), "")
+        try:
+            span = int(raw.strip())
+        except (TypeError, ValueError):
+            span = 1
+        spans[name] = max(1, min(span, _MAX_SPAN))
+    return spans["rowspan"], spans["colspan"]
+
+
 def _rows_of(body: str) -> list[list[str]]:
-    """表内 HTML → 行×单元格；一行都没认出来就交空清单（调用方保留原文）。"""
-    rows: list[list[str]] = []
+    """表内 HTML → 直角行×单元格网格；一行都没认出来就交空清单（调用方保留原文）。
+
+    ``rowspan`` 在后续被跨行的同列重复同一文本（纯 LaTeX tabular 与现有渲染器都能
+    直观显示合并关系）；``colspan`` 首列放文本、其余占位补空串。所有行补空到最宽列，
+    越界/重叠的合并按先到先得夹紧，不抛异常。
+    """
+    raw_rows: list[list[tuple[str, int, int]]] = []
     for row_match in _ROW_RE.finditer(body):
-        cells = [_clean_cell(cell.group(1))
-                 for cell in _CELL_RE.finditer(row_match.group(1))]
+        cells: list[tuple[str, int, int]] = []
+        for cell in _CELL_RE.finditer(row_match.group(1)):
+            rowspan, colspan = _spans_of(cell.group(1))
+            cells.append((_clean_cell(cell.group(2)), rowspan, colspan))
         if cells:
-            rows.append(cells)
-    return rows
+            raw_rows.append(cells)
+    if not raw_rows:
+        return []
+
+    total_rows = len(raw_rows)
+    occupied: set[tuple[int, int]] = set()
+    grid: dict[tuple[int, int], str] = {}
+    for row_index, cells in enumerate(raw_rows):
+        column = 0
+        for text, rowspan, colspan in cells:
+            while (row_index, column) in occupied:
+                column += 1
+            span_rows = min(rowspan, total_rows - row_index)
+            # 当前行后续列若已被上面的 rowspan 占了，colspan 截断到第一个冲突前。
+            span_cols = 0
+            while (span_cols < colspan
+                   and (row_index, column + span_cols) not in occupied):
+                span_cols += 1
+            span_cols = max(1, span_cols)
+            for row_offset in range(span_rows):
+                for col_offset in range(span_cols):
+                    target = (row_index + row_offset, column + col_offset)
+                    if target in occupied:
+                        continue
+                    occupied.add(target)
+                    grid[target] = text if col_offset == 0 else ""
+            column += span_cols
+
+    width = max((col for _row, col in occupied), default=-1) + 1
+    width = max(1, width)
+    return [[grid.get((row_index, col), "") for col in range(width)]
+            for row_index in range(total_rows)]
 
 
-def _tabular(rows: list[list[str]]) -> str:
-    """行×单元格 → LaTeX tabular；列数按最宽的一行定，短行不补空单元格。"""
-    columns = max(len(row) for row in rows)
+def _span_rows_of(body: str) -> list[list[tuple[str, int, int]]]:
+    """表内 HTML → 带 rowspan/colspan 的原始行（保留合并语义，不展开）。"""
+    raw_rows: list[list[tuple[str, int, int]]] = []
+    for row_match in _ROW_RE.finditer(body):
+        cells: list[tuple[str, int, int]] = []
+        for cell in _CELL_RE.finditer(row_match.group(1)):
+            rowspan, colspan = _spans_of(cell.group(1))
+            cells.append((_clean_cell(cell.group(2)), rowspan, colspan))
+        if cells:
+            raw_rows.append(cells)
+    return raw_rows
+
+
+def _layout_span_rows(
+        raw_rows: list[list[tuple[str, int, int]]]
+) -> tuple[list[list[tuple[str, int, int]]], int]:
+    """原始单元格 → (每行锚点单元格, 总列数)；保留 rowspan/colspan 合并关系。
+
+    - 被前序行的 ``rowspan`` 占住的列不在后续行重复出格（浏览器按 td[rowspan]
+      自动占位）；空位补 ``("", 1, 1)``，保证每行锚点 + 占位覆盖满总列数。
+    - 越界/重叠的合并按先到先得夹紧：``rowspan`` 不超出表尾，``colspan`` 不跨进
+      已被占住的列，不抛异常。
+    """
+    if not raw_rows:
+        return [], 0
+    total_rows = len(raw_rows)
+    occupied: set[tuple[int, int]] = set()
+    anchors: dict[tuple[int, int], tuple[str, int, int]] = {}
+    for row_index, cells in enumerate(raw_rows):
+        column = 0
+        for text, rowspan, colspan in cells:
+            while (row_index, column) in occupied:
+                column += 1
+            span_rows = max(1, min(rowspan, total_rows - row_index))
+            span_cols = 0
+            while (span_cols < colspan
+                   and (row_index, column + span_cols) not in occupied):
+                span_cols += 1
+            span_cols = max(1, span_cols)
+            anchors[(row_index, column)] = (text, span_rows, span_cols)
+            for row_offset in range(span_rows):
+                for col_offset in range(span_cols):
+                    occupied.add((row_index + row_offset, column + col_offset))
+            column += span_cols
+
+    width = max((col for _row, col in occupied), default=-1) + 1
+    width = max(1, width)
+    rows: list[list[tuple[str, int, int]]] = []
+    for row_index in range(total_rows):
+        row: list[tuple[str, int, int]] = []
+        column = 0
+        while column < width:
+            anchor = anchors.get((row_index, column))
+            if anchor is not None:
+                row.append(anchor)
+                column += anchor[2]
+            elif (row_index, column) in occupied:
+                column += 1
+            else:
+                row.append(("", 1, 1))
+                column += 1
+        rows.append(row)
+    return rows, width
+
+
+def _cell_latex(text: str, rowspan: int, colspan: int) -> str:
+    """单元格 → LaTeX：合并格用标准 ``\\multirow`` / ``\\multicolumn`` 承载。"""
+    body = text
+    if rowspan > 1:
+        body = r"\multirow{%d}{*}{%s}" % (rowspan, body)
+    if colspan > 1:
+        body = r"\multicolumn{%d}{c}{%s}" % (colspan, body)
+    return body
+
+
+def _tabular(rows: list[list], columns: int | None = None) -> str:
+    """行×单元格 → LaTeX tabular；单元格可为 str 或 ``(text, rowspan, colspan)``。
+
+    列数缺省按各行 colspan 之和的最大值定；合并关系原样保留，不展开成重复行。
+    """
+    if columns is None:
+        columns = max(
+            sum(cell[2] if isinstance(cell, tuple) else 1 for cell in row)
+            for row in rows)
     spec = "|" + "|".join("c" for _ in range(columns)) + "|"
     lines = [r"\begin{tabular}{" + spec + "}", r"\hline"]
     for row in rows:
-        lines.append(" & ".join(row) + r" \\ \hline")
+        cells: list[str] = []
+        for cell in row:
+            if isinstance(cell, tuple):
+                text, rowspan, colspan = cell
+            else:
+                text, rowspan, colspan = cell, 1, 1
+            cells.append(_cell_latex(text, rowspan, colspan))
+        lines.append(" & ".join(cells) + r" \\ \hline")
     lines.append(r"\end{tabular}")
     return "\n".join(lines)
 
@@ -241,13 +393,14 @@ def convert_html_tables(text: str) -> str:
 
     def replace(match: re.Match[str]) -> str:
         try:
-            rows = _rows_of(_clean_tag_pollution(match.group(1)))
+            raw_rows = _span_rows_of(_clean_tag_pollution(match.group(1)))
+            rows, columns = _layout_span_rows(raw_rows)
         except Exception:  # noqa: BLE001 - 转换失败只保原文，绝不吞内容
             return match.group(0)
         if not rows:
             return match.group(0)
         try:
-            return _tabular(rows)
+            return _tabular(rows, columns)
         except Exception:  # noqa: BLE001
             return match.group(0)
 
@@ -270,9 +423,8 @@ def convert_fields(document: dict) -> None:
         for option in options:
             if isinstance(option, dict) and isinstance(option.get("content"), str):
                 option["content"] = convert_tables(option["content"])
-    solution = document.get("solution")
-    if isinstance(solution, str) and solution:
-        document["solution"] = convert_tables(solution)
+    from . import solution_fields
+    solution_fields.map_texts(document, convert_tables)
     answer = document.get("answer")
     if isinstance(answer, dict):
         for key in ("content", "final"):

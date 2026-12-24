@@ -16,6 +16,17 @@ FRAME_LINE_COVERAGE = 0.85
 FRAME_GAP_INK_MAX = 0.03
 # 扩到框线外后额外留的白边像素。
 FRAME_MARGIN = 4
+# 最终裁片四边统一再多留的像素：模型/MinerU 的 bbox 常把下边缘或框线贴死，
+# 裁完外扩后再在上下左右各多裁出一点，保证图形边缘不被吃掉。
+OUTER_PAD = 10
+
+
+def pad_outer(width: int, height: int, left: int, top: int, right: int, bottom: int,
+              pad: int = OUTER_PAD) -> tuple[int, int, int, int]:
+    """最终裁片四边各再外扩 pad 像素，钳在原图范围内。"""
+    amount = max(0, int(pad))
+    return (max(0, left - amount), max(0, top - amount),
+            min(width, right + amount), min(height, bottom + amount))
 # 框线厚度上限：占所跨边长的比例（最少 8px），排除实心色块和隔壁图。
 FRAME_LINE_MAX_THICKNESS_RATIO = 0.03
 

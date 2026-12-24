@@ -60,6 +60,12 @@ def main(argv: list[str]) -> int:
     elif operation == "crop":
         payload = jobs.crop_regions_raw(data, list(job.get("page_images") or []),
                                         out_dir, int(job.get("dpi") or 300), progress)
+    elif operation == "crop_boxes":
+        payload = jobs.crop_boxes_raw(data, list(job.get("boxes") or []),
+                                      out_dir, int(job.get("dpi") or 150), progress)
+    elif operation == "page_fingerprints":
+        payload = jobs.page_fingerprints_raw(data, list(job.get("pages") or []) or None,
+                                             int(job.get("max_pages") or 80), progress)
     elif operation == "page_pngs":
         payload = jobs.page_pngs_raw(data, list(job.get("pages") or []), out_dir,
                                      int(job.get("dpi") or 200), progress)

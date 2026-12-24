@@ -233,6 +233,101 @@ function toolButtons(block) {
     blacklist: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "blacklist"),
     remove: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "delete"),
     recrop: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "recrop"),
+    move: find(tools, (node) => node.getAttribute && node.getAttribute("data-action") === "move"),
+  };
+}
+
+function moveMenuItems(block) {
+  const menu = find(block, (node) => hasClass(node, "ed-img-move-menu"));
+  if (!menu) return null;
+  const items = [];
+  walk(menu, (node) => {
+    if (node.nodeType === 1 && hasClass(node, "ed-img-move-item")) {
+      items.push({
+        node,
+        label: textOf(node),
+        kind: node.getAttribute("data-move-kind"),
+        option: node.getAttribute("data-move-option") || "",
+        target: node.getAttribute("data-move-target"),
+        current: node.getAttribute("data-current") === "true",
+        disabled: node.getAttribute("disabled") != null,
+      });
+    }
+  });
+  return items;
+}
+
+function countOccurrences(text, needle) {
+  let count = 0;
+  let at = 0;
+  while (needle && (at = String(text).indexOf(needle, at)) >= 0) {
+    count += 1;
+    at += needle.length;
+  }
+  return count;
+}
+
+function makeAnswerFixture(options) {
+  const opts = options || {};
+  const ANSWER_URI = "/static/pending/pimg_ans.png";
+  const ANALYSIS_URI = "/static/pending/pimg_sol.png";
+  const source = opts.source || ("\\begin{question}\n题干文字\n\\begin{choices}\n"
+    + "  \\item A\n  \\item B\n\\end{choices}\n\\end{question}\n\n"
+    + "\\begin{answer}\nB ![](" + ANSWER_URI + ")\n\\end{answer}\n\n"
+    + "\\begin{analysis}\n解析正文 ![](" + ANALYSIS_URI + ")\n\\end{analysis}\n");
+  const item = {
+    source,
+    parsed: { type: "single_choice" },
+    dirty: false,
+    question: opts.question || {
+      stem: "题干文字",
+      options: [{ key: "A", content: "A" }, { key: "B", content: "B" }],
+      solution: "解析正文 ![](" + ANALYSIS_URI + ")",
+      answer: { kind: "choice", choice_keys: ["B"], final: "B" },
+      images: [
+        { id: "img_ans", role: "solution", uri: ANSWER_URI },
+        { id: "img_sol", role: "solution", uri: ANALYSIS_URI },
+      ],
+      extensions: {},
+    },
+  };
+  const block = makeEl("div", "ed-q-block");
+  const stem = makeEl("div", "ed-q-stem");
+  const stemLine = makeEl("p", "ed-line");
+  const stemImg = rich.appendImageRef(stemLine, "/static/pending/pimg_stem2.png", "题干图", "");
+  stem.appendChild(stemLine);
+  block.appendChild(stem);
+
+  const choices = makeEl("ul", "ed-choices");
+  const li = makeEl("li");
+  const choiceText = makeEl("span", "ed-choice-text");
+  choiceText.setAttribute("data-ed-field", "choice");
+  choiceText.setAttribute("data-ed-pos", "0");
+  choices.appendChild(li);
+  li.appendChild(choiceText);
+  block.appendChild(choices);
+
+  const answer = makeEl("div", "ed-q-answer");
+  answer.setAttribute("data-ed-block", "answer");
+  const answerLine = makeEl("span", "ed-q-answer-line");
+  const answerValue = makeEl("span", "ed-q-answer-value");
+  answerValue.setAttribute("data-ed-field", "answer");
+  answerValue.setAttribute("contenteditable", "true");
+  const answerImg = rich.appendImageRef(answerValue, ANSWER_URI, "答案图", "");
+  answerLine.appendChild(answerValue);
+  answer.appendChild(answerLine);
+  block.appendChild(answer);
+
+  const analysis = makeEl("div", "ed-q-analysis");
+  analysis.setAttribute("data-ed-field", "analysis");
+  const analysisLine = makeEl("p", "ed-line");
+  const analysisImg = rich.appendImageRef(analysisLine, ANALYSIS_URI, "解析图", "");
+  analysis.appendChild(analysisLine);
+  block.appendChild(analysis);
+
+  return {
+    item, block, stemImg, answerImg, analysisImg,
+    ANSWER_URI, ANALYSIS_URI,
   };
 }
 
@@ -261,6 +356,8 @@ function makeTools(overrides) {
     refreshRow(index) { events.push({ refresh: index }); },
     refreshSourceCell(index) { events.push({ refreshSource: index }); },
     markDirty() { events.push({ dirty: true }); },
+    queueWorklistSave() { events.push({ queue: true }); },
+    publishSelectionSoon() { events.push({ publish: true }); },
     renderBodyEl: makeEl("div", "render-body"),
     document: global.document,
     window: global,
@@ -629,6 +726,252 @@ async function main() {
     const leaked = find(line, (node) =>
       node.nodeType === 3 && node.nodeValue.indexOf("![](") >= 0);
     assert.strictEqual(leaked, null, "图片 markdown 不许原样漏成文字");
+  }
+
+  // 11a. 【移到】菜单：选项图移到题干——源位置彻底摘掉，目标末尾独行追加，不残留两处。
+  {
+    const item = makeItem();
+    // 识别残留：另一选项的模型里也挂着同一张图（源码只有 A 里有），移到题干后要一并清掉。
+    item.question.options.push({
+      key: "C", content: "C ![](" + OPTION_URI + ")", image_ids: ["img_opt"],
+    });
+    const dom = makeBlock(item);
+    const { tools, events } = makeTools();
+    tools.decorate(dom.block, item, 0);
+    fire(dom.optionImg, "click");
+    const buttons = toolButtons(dom.block);
+    assert(buttons.move, "配图工具条新增【移到】按钮");
+    assert.strictEqual(buttons.move.getAttribute("title"), "移到");
+    assert(textOf(buttons.move).indexOf("移到") >= 0, "【移到】带可见文字");
+    assert(find(buttons.move, (node) => node.tagName === "SVG"), "【移到】同样带内联 SVG 图标");
+    fire(buttons.move, "click");
+    let items = moveMenuItems(dom.block);
+    assert(items, "点【移到】展开目标菜单");
+    assert.deepStrictEqual(items.map((each) => each.label),
+      ["题干", "选项 A", "选项 B", "答案", "解析"], "按本题实际列出题干/A/B/答案/解析");
+    const current = items.find((each) => each.current);
+    assert(current && current.kind === "option" && current.option === "A" && current.disabled,
+      "当前所在的选项 A 置灰不可选");
+    const toStem = items.find((each) => each.target === "stem");
+    assert(toStem && !toStem.disabled);
+    fire(toStem.node, "click");
+
+    // 源码里只保留题干末尾这一份。
+    assert.strictEqual(countOccurrences(item.source, OPTION_URI), 1,
+      "源码只出现一处 OPTION_URI（不残留两处）");
+    const choicesPart = item.source.slice(item.source.indexOf("\\begin{choices}"),
+      item.source.indexOf("\\end{choices}"));
+    assert.strictEqual(choicesPart.indexOf(OPTION_URI), -1, "选项源码里的引用已摘掉");
+    const stemPart = item.source.slice(0, item.source.indexOf("\\begin{choices}"));
+    assert(stemPart.indexOf(OPTION_URI) >= 0, "题干源码末尾已追加");
+    assert(item.source.indexOf("![](" + OPTION_URI + ")\n\\begin{choices}") >= 0,
+      "追加部分是独立行（末尾换行接 choices）");
+    assert(item.source.indexOf(STEM_URI) >= 0, "原题干图原样保留");
+
+    // item.question 同步：options.image_ids / content 摘掉，stem 末尾追加，images.role 改回 stem。
+    assert.deepStrictEqual(item.question.options[0].image_ids, [], "选项 A 的 image_ids 摘掉这张图");
+    assert.strictEqual(item.question.options[0].content.indexOf(OPTION_URI), -1,
+      "选项 A 的 content 摘掉图片引用");
+    assert.strictEqual(item.question.options[0].content.trim(), "A", "选项 A 文字保留");
+    assert.strictEqual(item.question.options[1].content, "B", "选项 B 不动");
+    assert.deepStrictEqual(item.question.options[2].image_ids, [],
+      "options[*].image_ids 全部摘掉同一张图");
+    assert.strictEqual(item.question.options[2].content.indexOf(OPTION_URI), -1,
+      "options[*].content 里的残留引用也清掉");
+    assert.strictEqual(countOccurrences(item.question.stem, OPTION_URI), 1,
+      "question.stem 只在末尾有一份");
+    assert(item.question.stem.endsWith("\n\n![](" + OPTION_URI + ")"),
+      "题干末尾空行另起一行追加");
+    const optEntries = item.question.images.filter((image) => image.uri === OPTION_URI);
+    assert.strictEqual(optEntries.length, 1, "images 里同一张图只保留一条");
+    assert.strictEqual(optEntries[0].role, "stem", "images.role 改回 stem");
+    assert.strictEqual(optEntries[0].option_key, undefined, "移到题干后去掉 option_key");
+    assert.strictEqual(item.question.images.find((image) => image.id === "img_sol").role, "solution",
+      "其它图片条目不动");
+    assert.strictEqual(item.parsed, null);
+    assert.strictEqual(item.dirty, true);
+    assert(events.some((each) => each.refreshSource === 0));
+    assert(events.some((each) => each.refresh === 0));
+    assert(events.some((each) => each.dirty));
+    assert(events.some((each) => each.queue) && events.some((each) => each.publish),
+      "移动后排队保存并同步选区");
+    assert.strictEqual(toolButtons(dom.block), null, "移动完成后工具条收起");
+    assert(events.some((each) => String(each.toast || "").indexOf("已把配图移到题干末尾") >= 0));
+  }
+
+  // 11b. 【移到】到选项 B：源位置摘掉 → 选项 B 内容/image_ids 追加 → images role=option+option_key。
+  {
+    const item = makeItem();
+    const dom = makeBlock(item);
+    const { tools } = makeTools();
+    tools.decorate(dom.block, item, 0);
+    fire(dom.stemImg, "click");
+    fire(toolButtons(dom.block).move, "click");
+    const items = moveMenuItems(dom.block);
+    const toOptionB = items.find((each) => each.target === "option:B");
+    assert(toOptionB && !toOptionB.disabled, "菜单列出选项 B");
+    fire(toOptionB.node, "click");
+    assert.strictEqual(countOccurrences(item.source, STEM_URI), 1, "源码只保留选项 B 末尾的一份");
+    const stemPart = item.source.slice(0, item.source.indexOf("\\begin{choices}"));
+    assert.strictEqual(stemPart.indexOf(STEM_URI), -1, "题干源码引用已摘掉");
+    assert(item.source.indexOf("\\item B\n![](" + STEM_URI + ")\n") >= 0,
+      "选项 B 末尾换行追加独立行图片");
+    assert.strictEqual(item.question.stem.indexOf(STEM_URI), -1, "question.stem 已摘掉");
+    assert.strictEqual(item.question.options[1].content,
+      "B\n![](" + STEM_URI + ")", "选项 B 内容末尾追加图片");
+    assert.deepStrictEqual(item.question.options[1].image_ids, ["img_stem"],
+      "选项 B 的 image_ids 记上这张图");
+    const entry = item.question.images.find((image) => image.uri === STEM_URI);
+    assert.strictEqual(entry.role, "option");
+    assert.strictEqual(entry.option_key, "B", "选项图带 option_key");
+    assert.strictEqual(item.question.options[0].content, "A ![](" + OPTION_URI + ")",
+      "选项 A 不受影响");
+  }
+
+  // 11c. 选项目标按 item.source 解析为准：多余 question.options 不列，非选择题不列选项。
+  {
+    const item = makeItem();
+    item.question.options.push({ key: "C", content: "C" }, { key: "D", content: "D" });
+    const dom = makeBlock(item);
+    const { tools } = makeTools();
+    tools.decorate(dom.block, item, 0);
+    fire(dom.stemImg, "click");
+    fire(toolButtons(dom.block).move, "click");
+    let items = moveMenuItems(dom.block);
+    assert.deepStrictEqual(items.map((each) => each.label),
+      ["题干", "选项 A", "选项 B", "答案", "解析"],
+      "选项数量以 item.source 的 choices/\item 为准，不列多余的 C/D");
+
+    const plain = makeItem();
+    plain.source = "\\begin{problem}\n题干 ![](" + STEM_URI + ")\n\\end{problem}\n\n"
+      + "\\begin{answer}\nA\n\\end{answer}\n\n\\begin{analysis}\n解析\n\\end{analysis}\n";
+    plain.question.options = [{ key: "A", content: "A" }, { key: "B", content: "B" }];
+    const plainDom = makeBlock(plain);
+    const second = makeTools();
+    second.tools.decorate(plainDom.block, plain, 0);
+    fire(plainDom.stemImg, "click");
+    fire(toolButtons(plainDom.block).move, "click");
+    items = moveMenuItems(plainDom.block);
+    assert.deepStrictEqual(items.map((each) => each.label), ["题干", "答案", "解析"],
+      "非选择题（源码无 choices）不列选项目标");
+  }
+
+  // 11d. 答案块里的图也能单击识别出工具条；删除/重新切图/移到都支持答案区。
+  {
+    // 单击答案图 → 工具条；【重新切图】带 answer 字段。
+    const f = makeAnswerFixture();
+    const calls = [];
+    const { tools } = makeTools({
+      recropImage(targetItem, index, target) {
+        calls.push({ same: targetItem === f.item, index, target });
+        return true;
+      },
+    });
+    tools.decorate(f.block, f.item, 0);
+    fire(f.answerImg, "click");
+    const buttons = toolButtons(f.block);
+    assert(buttons, "答案块 .ed-q-answer 里的图单击也浮出工具条");
+    assert(buttons.move, "答案图工具条也有【移到】");
+    fire(buttons.recrop, "click");
+    assert.strictEqual(calls.length, 1);
+    assert(calls[0].same && calls[0].index === 0);
+    assert.deepStrictEqual(calls[0].target, {
+      field: "answer", optionKey: "", uri: f.ANSWER_URI, imageId: "",
+    }, "答案图重新切图带上 answer 归属（inline 图无 data-img-id，按 uri 定位）");
+
+    // 答案图移到解析：答案源位置摘掉，解析末尾独立行追加。
+    fire(f.answerImg, "click");
+    fire(toolButtons(f.block).move, "click");
+    const toAnalysis = moveMenuItems(f.block).find((each) => each.target === "analysis");
+    assert(toAnalysis && !toAnalysis.disabled);
+    fire(toAnalysis.node, "click");
+    assert.strictEqual(countOccurrences(f.item.source, f.ANSWER_URI), 1,
+      "源码只保留解析末尾的一份");
+    const answerPart = f.item.source.slice(f.item.source.indexOf("\\begin{answer}"),
+      f.item.source.indexOf("\\end{answer}"));
+    assert.strictEqual(answerPart.indexOf(f.ANSWER_URI), -1, "答案源码引用已摘掉");
+    assert(f.item.source.indexOf("![](" + f.ANSWER_URI + ")\n\\end{analysis}") >= 0,
+      "解析末尾换行追加独立行");
+    assert.strictEqual(f.item.question.solution,
+      "解析正文 ![](" + f.ANALYSIS_URI + ")\n![](" + f.ANSWER_URI + ")",
+      "question.solution 末尾追加图片");
+    const moved = f.item.question.images.find((image) => image.uri === f.ANSWER_URI);
+    assert.strictEqual(moved.role, "solution", "移到解析后 role=solution");
+    assert.strictEqual(moved.option_key, undefined);
+    assert.deepStrictEqual(f.item.question.answer.choice_keys, ["B"], "选择题答案不受影响");
+
+    // 答案图移到题干：答案源引用摘掉，题干只留末尾一份，images.role 改回 stem。
+    const f2 = makeAnswerFixture();
+    const second = makeTools();
+    second.tools.decorate(f2.block, f2.item, 0);
+    fire(f2.answerImg, "click");
+    fire(toolButtons(f2.block).move, "click");
+    fire(moveMenuItems(f2.block).find((each) => each.target === "stem").node, "click");
+    assert.strictEqual(countOccurrences(f2.item.source, f2.ANSWER_URI), 1,
+      "答案图移到题干后源码不残留两处");
+    const ansPart2 = f2.item.source.slice(f2.item.source.indexOf("\\begin{answer}"),
+      f2.item.source.indexOf("\\end{answer}"));
+    assert.strictEqual(ansPart2.indexOf(f2.ANSWER_URI), -1, "答案环境里的引用已摘掉");
+    assert(f2.item.source.indexOf("![](" + f2.ANSWER_URI + ")\n\\begin{choices}") >= 0,
+      "题干末尾追加独立行");
+    assert(f2.item.question.stem.endsWith("\n\n![](" + f2.ANSWER_URI + ")"),
+      "question.stem 末尾空行追加");
+    const movedStem = f2.item.question.images.find((image) => image.uri === f2.ANSWER_URI);
+    assert.strictEqual(movedStem.role, "stem");
+    assert.strictEqual(movedStem.option_key, undefined);
+
+    // 删除答案图：只摘答案环境与答案字段，不误删解析图。
+    const f3 = makeAnswerFixture({
+      source: "\\begin{problem}\n题干文字\n\\end{problem}\n\n"
+        + "\\begin{answer}\nB ![](" + "/static/pending/pimg_ans.png" + ")\n\\end{answer}\n\n"
+        + "\\begin{analysis}\n解析正文\n\\end{analysis}\n",
+    });
+    f3.item.question.stem = "题干文字";
+    f3.item.question.solution = "解析正文";
+    f3.item.question.answer = {
+      kind: "text",
+      content: "B ![](" + f3.ANSWER_URI + ")",
+      final: "B ![](" + f3.ANSWER_URI + ")",
+    };
+    const third = makeTools();
+    third.tools.decorate(f3.block, f3.item, 0);
+    fire(f3.answerImg, "click");
+    fire(toolButtons(f3.block).remove, "click");
+    fire(confirmParts().ok, "click");
+    assert.strictEqual(f3.item.source.indexOf(f3.ANSWER_URI), -1, "答案源码里的图删掉");
+    assert.strictEqual(f3.item.question.answer.content.indexOf(f3.ANSWER_URI), -1,
+      "question.answer.content 同步摘掉");
+    assert.strictEqual(f3.item.question.answer.final.indexOf(f3.ANSWER_URI), -1,
+      "question.answer.final 同步摘掉");
+    assert.strictEqual(f3.item.source.indexOf("\\begin{analysis}") >= 0, true,
+      "解析环境保持骨架");
+    assert(f3.item.source.indexOf("解析正文") >= 0, "解析正文不被答案删除误伤");
+    assert.strictEqual(f3.item.source.indexOf(f3.ANSWER_URI), -1);
+    assert.strictEqual(third.events.some((each) => each.refreshSource === 0), true);
+
+    // 解析图移到答案：答案末尾追加；answer 没有合法 role，写不破坏契约的 solution。
+    const f4 = makeAnswerFixture();
+    const fourth = makeTools();
+    fourth.tools.decorate(f4.block, f4.item, 0);
+    fire(f4.analysisImg, "click");
+    fire(toolButtons(f4.block).move, "click");
+    fire(moveMenuItems(f4.block).find((each) => each.target === "answer").node, "click");
+    assert.strictEqual(countOccurrences(f4.item.source, f4.ANALYSIS_URI), 1,
+      "解析图移到答案后源码只留答案末尾一份");
+    const analysisPart = f4.item.source.slice(f4.item.source.indexOf("\\begin{analysis}"),
+      f4.item.source.indexOf("\\end{analysis}"));
+    assert.strictEqual(analysisPart.indexOf(f4.ANALYSIS_URI), -1, "解析源码引用已摘掉");
+    assert(f4.item.source.indexOf("![](" + f4.ANALYSIS_URI + ")\n\\end{answer}") >= 0
+      || f4.item.source.indexOf("![](" + f4.ANALYSIS_URI + ")\n\n\\end{answer}") >= 0,
+    "答案环境末尾追加独立行图片");
+    assert.strictEqual(f4.item.question.solution.indexOf(f4.ANALYSIS_URI), -1,
+      "question.solution 已摘掉");
+    const movedAns = f4.item.question.images.find((image) => image.uri === f4.ANALYSIS_URI);
+    assert.strictEqual(movedAns.role, "solution",
+      "契约 IMAGE_ROLES=('stem','option','solution') 没有 answer：答案目标写合法的 solution");
+    assert(["stem", "option", "solution"].indexOf(movedAns.role) >= 0);
+    assert.strictEqual(movedAns.option_key, undefined);
+    assert.strictEqual(f4.item.source.indexOf("\\begin{analysis}") >= 0, true, "解析环境骨架保留");
   }
 
   // 11. 三栏确实把工具条交给了渲染：index.html 先装模块、ui_columns 调 decorate。

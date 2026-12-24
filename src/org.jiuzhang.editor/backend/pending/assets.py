@@ -251,10 +251,12 @@ def rewrite_asset_uris(document: dict[str, Any], mapping: dict[str, str]) -> Non
                 new_uri = mapping.get(str(image.get("uri") or ""))
                 if new_uri:
                     image["uri"] = new_uri
-    for key in ("stem", "solution"):
-        value = document.get(key)
-        if isinstance(value, str) and value:
-            document[key] = rewrite_uri_text(value, mapping)
+    stem = document.get("stem")
+    if isinstance(stem, str) and stem:
+        document["stem"] = rewrite_uri_text(stem, mapping)
+    from ..ingest.intake import solution_fields
+    solution_fields.map_texts(
+        document, lambda value: rewrite_uri_text(value, mapping))
     options = document.get("options")
     if isinstance(options, list):
         for option in options:

@@ -1,51 +1,24 @@
 schema_version = "1.0"
 id = "org.jiuzhang.paper-gen"
 name = "组卷排版"
-version = "1.0.2"
+version = "2.0.0"
 api_version = "1.0"
 kind = "tool"
-description = "把题篮里的真题排成 A4 练习卷：自动分页、公式渲染、答案可选、可直接打印为 PDF。"
+description = "智能组卷排版工作台：筛选/入篮/拖拽卷面，四套内置组件模板与全参数（边距/字体/字号行距/留白/页眉页脚），LaTeX（exam-zh）+ XeLaTeX 编译成品与页面预览，学生/解析/答案原位/集中答案/答题卡/TeX/Word/一键打包，试卷记录、分组配题、AI 选题与整卷讲题调起。"
 author = "九章算子"
-license = "Apache-2.0"
-min_host_version = "1.0.0"
-slots = ["question.card", "stage.center"]
+license = "AGPL-3.0-only"
+min_host_version = "1.3.0"
+slots = ["stage.center", "sidebar.right"]
 capabilities = ["paper.generate"]
-permissions = ["questions:read"]
+permissions = ["questions:read", "questions:write", "ai:invoke"]
 
 [entry]
 frontend = "dist/index.html"
 
-[ui]
-title = "组卷设置"
-hint = "切换答案或排版密度，右侧 A4 预览会立刻重排；题篮加减题也会自动跟随。"
-
-[[ui.controls]]
-type = "select"
-key = "answers"
-label = "答案"
-default = "隐藏"
-
-[[ui.controls.options]]
-value = "隐藏"
-label = "隐藏"
-
-[[ui.controls.options]]
-value = "显示"
-label = "显示"
-
-[[ui.controls]]
-type = "select"
-key = "density"
-label = "排版"
-default = "标准"
-
-[[ui.controls.options]]
-value = "标准"
-label = "标准"
-
-[[ui.controls.options]]
-value = "紧凑"
-label = "紧凑"
+[backend]
+module = "backend"
+factory = "create"
+api_version = "1.0"
 
 [stage]
 region = "center"
@@ -55,16 +28,16 @@ priority = 70
 singleton = true
 
 [bus]
-subscribe = ["ui.params.changed", "basket.changed", "system.question_updated", "question.updated"]
-publish = ["region.dock", "system.open_editor"]
+subscribe = ["ui.params.changed", "basket.changed", "system.question_updated", "question.updated", "paper.config_changed"]
+publish = ["region.dock", "paper.config_changed"]
 
 [contributes]
 
 [[contributes.commands]]
 id = "org.jiuzhang.action.process.generate_paper"
 title = "重排练习卷"
-description = "按当前题篮重排 A4 卷面，可临时切换答案显示与排版密度；只改本插件的排版状态。"
-returns = "{questions, pages, answers, density, title}"
+description = "按当前题篮与选中的组件模板重排卷面并返回题数、页数与答案状态；只改本插件的排版状态，不写题库。"
+returns = "{questions, pages, answers, density, title, template_id}"
 
 [contributes.commands.params_schema]
 type = "object"
@@ -80,7 +53,7 @@ description = "是否在卷面带答案"
 [contributes.commands.params_schema.properties.density]
 type = "string"
 enum = ["标准", "紧凑"]
-description = "排版密度"
+description = "排版密度（兼容旧调用，映射到卷面输出模式）"
 
 [contributes.commands.params_schema.properties.title]
 type = "string"
@@ -89,10 +62,10 @@ maxLength = 48
 
 [[contributes.commands]]
 id = "org.jiuzhang.action.output.export_paper"
-title = "打印或导出 PDF"
-description = "把当前题篮补齐成完整卷面后调起打印（可另存为 PDF）；会产生打印任务，必须在执行前由老师确认。"
+title = "导出卷面 PDF"
+description = "把当前题篮补齐成完整卷面并调用后端 XeLaTeX 导出学生版 PDF；会产生文件下载，必须在执行前由老师确认。"
 requires_user = true
-returns = "{questions, pages, printed}"
+returns = "{questions, pages, printed, filename, notice}"
 
 [contributes.commands.params_schema]
 type = "object"

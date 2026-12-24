@@ -46,7 +46,8 @@
     var modulePending = {};
 
     // 行内显示字段（2026-12-17 用户定稿）：左侧固定「题号 / 题型 / 难度」，
-    // 中间优先显示「模块」再排「知识点」；右侧是 AI识题 / AI解析 / 保存 / 删除。
+    // 中间优先显示「模块」再排「知识点」；右侧只留 保存 / 删除
+    // （AI识题 / 截图解析 / AI解析 已搬到源码卡片工具栏 src_card_tools.js，全页只留一处入口）。
     // 中间放不下时换到第二行浮在题图上，不把这一行撑高（高度在 CSS 里写死）。
     // kind 决定点开时造哪种控件（text 文本框 / pick 下拉 / knowledge 胶囊串）。
     var FIELDS = [
@@ -461,6 +462,14 @@
       // 先把这一题切成当前题并立刻同步选区：辅助栏的写库动作认的是「当前题」，
       // 否则在别的题上点【保存】会被当成串行而拒办。
       if (typeof deps.activate === "function") deps.activate(index);
+      // 还没入池的新草稿（空题位 / AI 新建未落池）：点【保存】先在画布这一帧
+      // 存进待审池，不能冒充主库题走 bank 写库；拿到池子编号后再点才入库。
+      if (action === "approve_one" && !item.pendingId && !item.savedId
+          && !(item.question && item.question.id)
+          && typeof deps.onSaveDraft === "function") {
+        deps.onSaveDraft(index, extra && extra.meta);
+        return;
+      }
       var payload = {
         pluginId: pluginId,
         from: "canvas",
@@ -478,24 +487,6 @@
 
     function buildActions(index, item) {
       var box = el("div", "ed-q-meta-acts");
-      if (typeof deps.onAiIdentify === "function") {
-        var ai = el("span", "ed-q-meta-ais");
-        var aiSpecs = [
-          ["ocr", "AI识题", "在原卷浮窗框选整道题，AI 识别后覆盖题干与选项，答案与解析原样保留"],
-          ["solution_ocr", "截图解析", "在原卷浮窗框选解析区域，回填答案与解析并标脏"],
-          ["solve", "AI解析", "只补答案与解析，题干与选项原样保留；完成后静默存入待审池"]
-        ];
-        aiSpecs.forEach(function (spec) {
-          var button = el("button", "ed-q-meta-ai", spec[1]);
-          button.type = "button";
-          button.setAttribute("data-index", String(index));
-          button.setAttribute("data-mode", spec[0]);
-          button.setAttribute("aria-label", spec[1] + " · 第 " + (index + 1) + " 题");
-          button.setAttribute("title", spec[2]);
-          ai.appendChild(button);
-        });
-        box.appendChild(ai);
-      }
       var save = el("button", "ed-q-meta-act", "保存");
       save.type = "button";
       save.setAttribute("data-act", "approve");
@@ -515,6 +506,16 @@
       });
       box.appendChild(remove);
       return box;
+    }
+
+    /**
+     * 题号文本：与题头「第 N 题」胶囊同源（meta.question_no）；
+     * 胶囊还空着时退回当前顺序号，保证源码卡片与渲染栏都看得到题号。
+     */
+    function questionLabel(item, index, meta) {
+      var data = meta || (metaFor ? metaFor(item, {}) : {});
+      var value = text(data && data.question_no).trim();
+      return "第 " + (value || String(Number(index) + 1)) + " 题";
     }
 
     /**
@@ -567,6 +568,8 @@
 
     return {
       render: render,
+      // 源码卡片题号与题头胶囊共用同一份口径。
+      questionLabel: questionLabel,
       // 探针与别的模块共用同一份字段名单，不另抄一遍。
       fields: FIELDS.map(function (field) { return field.key; })
     };

@@ -184,6 +184,79 @@ def crop_pdf_regions(data: bytes, page_images: list[dict[str, Any]],
         job.close()
 
 
+def crop_pdf_boxes(data: bytes, boxes: list[dict[str, Any]], *,
+                   dpi: int = 150, on_crash: Any = None
+                   ) -> tuple[dict[str, bytes], list[str]]:
+    """按归一化版面 bbox 从原 PDF 页面裁图；返回 ``{key: PNG 字节}`` 与警告。
+
+    整卷 MinerU 配图优先走这里：只认我们上传的原 PDF 与版面清单的 bbox，
+    不直接采用结果包里的图片文件。任何一块失败只跳过并记警告，由调用方回退。
+    """
+    if _pdfium is None:
+        return {}, ["内置 PDF 渲染器（pypdfium2）没有装上，配图裁剪未执行"]
+    clean = [dict(item) for item in boxes if isinstance(item, dict)]
+    if not clean:
+        return {}, []
+    try:
+        job = run_pdf_job("crop_boxes", data, extra={"boxes": clean, "dpi": int(dpi)})
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return {}, [crash.note()]
+    out: dict[str, bytes] = {}
+    try:
+        for item in job.payload.get("crops") or []:
+            try:
+                key = str(item.get("key") or "")
+                if key:
+                    out[key] = job.blob(item)
+            except Exception:  # noqa: BLE001 - 单块读不回来只跳过这一块
+                continue
+        return out, [str(text) for text in (job.payload.get("warnings") or [])]
+    finally:
+        job.close()
+
+
+def pdf_page_fingerprints(data: bytes, page_numbers: list[Any] | None = None, *,
+                          max_pages: int = 80, on_crash: Any = None
+                          ) -> tuple[dict[str, Any], list[str]]:
+    """原 PDF → 逐页 72dpi 灰度网格指纹；供原件绑定比对。
+
+    返回 ``({"pages": [{page,width,height,grid_w,grid_h,values}], "total_pages": n}, 警告)``；
+    ``values`` 已解码为 bytes。渲染失败/子进程崩溃交空表与警告，由调用方降级跳过。
+    """
+    if _pdfium is None:
+        return {"pages": [], "total_pages": 0}, [
+            "内置 PDF 渲染器（pypdfium2）没有装上，原件绑定比对未执行"]
+    extra: dict[str, Any] = {"max_pages": int(max_pages)}
+    if page_numbers:
+        extra["pages"] = [int(value) for value in page_numbers
+                          if isinstance(value, (int, float)) and int(value) > 0]
+    try:
+        job = run_pdf_job("page_fingerprints", data, extra=extra)
+    except PdfCrash as crash:
+        _report_crash(crash, on_crash)
+        return {"pages": [], "total_pages": 0}, [crash.note()]
+    try:
+        rows: list[dict[str, Any]] = []
+        for item in job.payload.get("pages") or []:
+            try:
+                values = bytes.fromhex(str(item.get("values") or ""))
+                rows.append({
+                    "page": int(item.get("page") or 0),
+                    "width": int(item.get("width") or 0),
+                    "height": int(item.get("height") or 0),
+                    "grid_w": int(item.get("grid_w") or 0),
+                    "grid_h": int(item.get("grid_h") or 0),
+                    "values": values,
+                })
+            except (TypeError, ValueError):
+                continue
+        return ({"pages": rows, "total_pages": int(job.payload.get("total_pages") or 0)},
+                [str(text) for text in (job.payload.get("warnings") or [])])
+    finally:
+        job.close()
+
+
 def pdf_page_pngs(data: bytes, page_numbers: list[Any], *,
                   dpi: int = PDF_RENDER_DPI, on_crash: Any = None
                   ) -> tuple[int, dict[int, dict[str, Any]], list[str]]:

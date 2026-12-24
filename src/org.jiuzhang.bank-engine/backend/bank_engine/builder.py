@@ -33,6 +33,7 @@ from . import (
     migrate_v24,
     migrate_v25,
     migrate_v26,
+    migrate_v27,
     migrate_v7,
     migrate_v8,
     migrate_v9,
@@ -133,8 +134,10 @@ def validate_connection(conn: sqlite3.Connection, *, require_seeds: bool) -> dic
         for column in columns
         if column not in _column_names(conn, table)
     )
+    if migrate_v27.COLUMN not in _column_names(conn, migrate_v27.TABLE):
+        missing_columns.append(f"{migrate_v27.TABLE}.{migrate_v27.COLUMN}")
     if missing_columns:
-        raise EngineBuildError("缺拼音列：" + "、".join(missing_columns))
+        raise EngineBuildError("缺结构列：" + "、".join(missing_columns))
     integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
     if integrity != ["ok"]:
         raise EngineBuildError(f"integrity_check 异常：{integrity}")
@@ -167,7 +170,7 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         return False
     if version not in (
         2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-        24, 25,
+        24, 25, 26,
     ):
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
     if version < 6:
@@ -214,6 +217,8 @@ def migrate(conn: sqlite3.Connection, version: int) -> bool:
         migrate_v25.upgrade(conn)
     if version < 26:
         migrate_v26.upgrade(conn)
+    if version < 27:
+        migrate_v27.upgrade(conn)
     return True
 
 

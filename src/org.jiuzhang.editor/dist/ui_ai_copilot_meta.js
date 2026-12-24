@@ -230,6 +230,24 @@
       taxonomy.knowledge_names = Object.assign({}, patch.knowledge_names || {});
       next.taxonomy = taxonomy;
     }
+    // 契约 3.1 根上只收白名单字段：旧 AI 形状留在根上的题号 / 知识点字段一律摘掉，
+    // 否则 pending.save_draft 整单 422。题号若 source 里还没有，先搬回 source.question_no。
+    if (Object.prototype.hasOwnProperty.call(next, "question_no")) {
+      var legacyNo = trim(next.question_no, 20);
+      delete next.question_no;
+      if (legacyNo) {
+        var source = next.source && typeof next.source === "object" && !Array.isArray(next.source)
+          ? Object.assign({}, next.source) : {};
+        if (!source.question_no) source.question_no = legacyNo;
+        next.source = source;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(next, "knowledge_point_ids")) {
+      delete next.knowledge_point_ids;
+    }
+    if (Object.prototype.hasOwnProperty.call(next, "knowledge_names")) {
+      delete next.knowledge_names;
+    }
     item.question = next;
   }
 

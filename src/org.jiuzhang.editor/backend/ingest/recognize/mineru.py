@@ -18,6 +18,7 @@ from typing import Any, Callable
 from . import mineru_batching
 from ...ai.platform import center as ai_center
 from ...ai.platform import usage as ai_usage
+from . import mineru_badpages
 from . import shared as recognize_shared
 
 logger = logging.getLogger(__name__)
@@ -140,6 +141,13 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                 failed_api += 1
                 reason = (str(outcome.get("detail") or "").strip()
                           or "接口没返回成功")
+            elif mineru_badpages.bad_page_numbers(outcome.get("page_checks")):
+                failed_parse += 1
+                rejected = [row for row in ((outcome.get("page_checks") or {}).get("rejected") or [])
+                            if isinstance(row, dict)]
+                route.setdefault("mineru_pages_rejected", []).extend(rejected)
+                pages = "、".join(str(row.get("page")) for row in rejected if isinstance(row, dict))
+                reason = "MinerU 结果包第 %s 页版面校验未过，不采信" % (pages or "?")
             else:
                 documents, _notes = build_documents(str(outcome.get("markdown") or ""))
                 if not documents:

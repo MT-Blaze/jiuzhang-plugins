@@ -2,7 +2,8 @@
    整块可下架：删掉本文件与 index.html 里的 <link>，再撤掉 ui_ai_copilot.js 即可。
    颜色一律取 layout.css 的变量，不新造色板。 */
 
-/* 单题入口：只读条最右侧那组钮（数据驱动，只读条本身仍可整块下架）。 */
+/* 单题 AI 入口现住每题源码卡片工具栏（src_card_tools.js），基础样式见 src_card_tools.css；
+   这里只保留忙态与报错红点（.ed-q-meta-ais 为旧结构兼容选择器，当前不再渲染）。 */
 .ed-q-meta-ais {
   display: inline-flex;
   flex-wrap: nowrap;
@@ -12,28 +13,6 @@
 
 .ed-q-meta-ai {
   position: relative;
-  flex: 0 0 auto;
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: #fff;
-  color: var(--accent);
-  font: inherit;
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 19px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-q-meta-ai:hover,
-.ed-q-meta-ai:focus-visible {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
 }
 
 .ed-q-meta-ai[aria-busy="true"] {

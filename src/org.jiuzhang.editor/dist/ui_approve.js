@@ -408,21 +408,31 @@
   }
 
   /** 【单题删除】：这一道题连同它的配图从待审核池消失，主库一个字节都不碰。
+   *  还没入池的新草稿（空题位 / AI 新建未落池）允许从画布移除；题库里的题请回题库删。
    *  点下去只开确认框，把题号现填进标题——「删除第 N 题？」，确认了才真删。 */
   function onDelete(indexOverride) {
     var item = panelItem();
-    if (!item || !item.pendingId) {
+    if (!item) {
+      panelSay("辅助栏还没收到当前题的源码，等画布发一次选区。", "warn", "idle");
+      return;
+    }
+    var fromBank = Boolean(item.savedId || (item.question && item.question.id));
+    if (!item.pendingId && fromBank) {
       panelSay("这一题不在待审核池里，池子删不了它——题库里的题请回题库删。", "warn", "idle");
       return;
     }
-    panel.pending = item;
     var wanted = Number(indexOverride);
-    var number = (isFinite(wanted) ? wanted : Number(panel.selection && panel.selection.index || 0)) + 1;
+    var index = isFinite(wanted) ? wanted : Number(panel.selection && panel.selection.index || 0);
+    item.index = index;
+    panel.pending = item;
+    var number = index + 1;
     var titleEl = document.getElementById("epDelTitle");
     var textEl = document.getElementById("epDelText");
     if (titleEl) titleEl.textContent = "删除第 " + number + " 题？";
     if (textEl) {
-      textEl.textContent = "删除后不可恢复。这一题连同它的配图会从待审核池消失，主库一个字节都不碰。";
+      textEl.textContent = item.pendingId
+        ? "删除后不可恢复。这一题连同它的配图会从待审核池消失，主库一个字节都不碰。"
+        : "删除后不可恢复。这一题还没存进待审池，只会从当前画布移除。";
     }
     openModal(delModalEl);
   }
@@ -431,6 +441,24 @@
     var item = panel.pending;
     closeModal(delModalEl);
     if (!item) return;
+    if (!item.pendingId) {
+      // 未入池的新草稿：让画布把这一题撤下来即可，池子与主库一个字节都不碰。
+      if (publish) {
+        publish("editor.batch_review", {
+          pluginId: PLUGIN_ID,
+          from: "panel",
+          action: "delete_local",
+          index: Number(item.index) || 0,
+          key: String(item.key || ""),
+          pending_id: ""
+        });
+      }
+      clearDupWarning();
+      panelSay("这一题已从画布移除。", "ok", "deleted");
+      batchNote("这一题已从画布移除。", "done");
+      dock("一道未入池的新题已从画布移除。");
+      return;
+    }
     hostCall("pending.delete", { pending_id: item.pendingId }).then(function () {
       clearDupWarning();
       panelSay("这一题已从待审核池删除。", "ok", "deleted");
@@ -464,7 +492,9 @@
     var body = payload || {};
     var item = panelItem();
     var wanted = String(body.pending_id || "");
-    if (!item || (wanted && String(item.pendingId || "") !== wanted)) {
+    var wantedKey = String(body.key || "");
+    if (!item || (wanted && String(item.pendingId || "") !== wanted)
+        || (wantedKey && String(item.key || "") !== wantedKey)) {
       panelSay("画布与辅助栏不同步（当前题对不上），这次删除先不办。请点一下画布上那一题再来。",
         "warn", "idle");
       return;

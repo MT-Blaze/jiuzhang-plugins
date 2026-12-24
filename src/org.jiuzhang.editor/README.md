@@ -156,6 +156,26 @@ POST /api/ingest/files
 
 全量回归：`tools/run_all_tests.py`。
 
+## 第三方来源与许可登记（参考项目复用）
+
+2026-12-24 用户放开干净房间限制后，以下**新增文件**在文件头保留了版权与来源说明
+（改编自 `JudgePeach/math-question-bank`，AGPL-3.0-only，已修改；与本插件同许可，
+改动已按九章算子口径重写并标注）：
+
+| 文件 | 参考来源（思路/少量结构） |
+| --- | --- |
+| `backend/ingest/recognize/mineru_blocks.py` | `mathbank/pdf_mineru_source.py` 的块白名单与 `_ASSET_LIKE` 思路 |
+| `backend/ingest/recognize/mineru_verify.py` | `mathbank/pdf_mineru_source.py` 的 `_origin.pdf` 成员绑定与像素比对思路 |
+| `backend/ingest/recognize/mineru_figures.py` | `mathbank/pdf_mineru_source.py` 的 `_page_candidate` / 原页裁图思路 |
+| `backend/ingest/recognize/mineru_badpages.py` | `mathbank/pdf_import_figures.py` 的疑点页回原页复核思路 |
+| `backend/ingest/evidence/findings.py` | `mathbank/import_formula_review.py` 的 `_GAP`/`_BAD_MATH`/空分母思路、`pdf_review_plan.py` 的优先级思路 |
+| `backend/ingest/evidence/formula_rules.py` | 同上：空分母/残缺分式/定界符成对检查的纯函数拆分 |
+| `backend/ingest/evidence/crops.py` | `mathbank/pdf_review_plan.py` / `pdf_import_figures.py` 的只裁疑点区域思路 |
+| `backend/ingest/evidence/prompt.py` | `mathbank/import_review.py` 的「证据是诊断，不是入库门禁」原则 |
+
+未引入 PyMuPDF(fitz) 或任何新第三方依赖；PDF 渲染/裁剪仍走既有 `pypdfium2` 子进程能力，
+几何精确校验（分式横线/表格线/评分虚线）不在本批范围。
+
 ## 许可证
 
-Apache-2.0，见同目录 `LICENSE`。
+AGPL-3.0-only（GNU Affero General Public License v3.0），见同目录 `LICENSE`。

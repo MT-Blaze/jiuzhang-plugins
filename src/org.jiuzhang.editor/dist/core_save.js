@@ -301,7 +301,28 @@
       var value = String(parsed.answer == null ? "" : parsed.answer);
       doc.answer = { kind: type === "fill_blank" ? "expression" : "text", content: value, final: value };
     }
-    if (parsed.analysis) doc.solution = parsed.analysis;
+    var parsedSolutions = (Array.isArray(parsed.solutions) ? parsed.solutions : [])
+      .filter(function (entry) {
+        return entry && typeof entry === "object"
+          && String(entry.content == null ? "" : entry.content).trim();
+      })
+      .map(function (entry, position) {
+        var title = String(entry.title == null ? "" : entry.title).trim().slice(0, 80);
+        var item = {
+          content: String(entry.content).trim(),
+          is_primary: position === 0
+        };
+        if (title) item.title = title;
+        return item;
+      });
+    if (parsedSolutions.length) {
+      doc.solution = parsedSolutions[0].content;
+      if (parsedSolutions.length > 1 || parsedSolutions[0].title) {
+        doc.solutions = parsedSolutions;
+      }
+    } else if (parsed.analysis) {
+      doc.solution = parsed.analysis;
+    }
     doc.difficulty = difficultyCode(meta.difficulty);
     if (meta.grade) doc.grade = String(meta.grade).trim().slice(0, 20);
     var taxonomy = {};
@@ -392,6 +413,9 @@
       solution: doc.solution || "",
       options: doc.options || []
     };
+    if (Array.isArray(doc.solutions) && doc.solutions.length) {
+      engine.solutions = doc.solutions;
+    }
     // 3.0 必填：题干引用 / 问法文字 / 小问序号（引擎 v18 写入端直接吃这三列）。
     engine.stem_key = doc.stem_key || stemKeyFor(item, meta);
     engine.prompt = promptOf(doc.prompt != null ? doc.prompt : meta.prompt);
@@ -488,6 +512,19 @@
     }
     if (!ordinalInputOk(meta.ordinal)) problems.push("小问序号只能填 1–99 的数字");
     if (!ordinalInputOk(meta.sub_count)) problems.push("共几问只能填 1–99 的数字");
+    var solutionList = Array.isArray(doc.solutions) ? doc.solutions : [];
+    if (solutionList.length > 8) problems.push("解析最多 8 条");
+    solutionList.forEach(function (entry, position) {
+      if (!entry || typeof entry !== "object") return;
+      var content = String(entry.content == null ? "" : entry.content);
+      if (!content.trim()) problems.push("第 " + (position + 1) + " 条解析不能为空");
+      else if (content.length > STEM_MAX) {
+        problems.push("第 " + (position + 1) + " 条解析过长（上限 " + STEM_MAX + " 字）");
+      }
+      if (String(entry.title == null ? "" : entry.title).length > 80) {
+        problems.push("第 " + (position + 1) + " 条解析标题过长（上限 80 字）");
+      }
+    });
     return problems;
   }
 

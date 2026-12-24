@@ -32,8 +32,11 @@
     var metaFor = deps.metaFor;
     // 配图浮动工具条（可整块下架）：没交就不装饰，读图与渲染一切照旧。
     var imageTools = deps.imageTools || null;
-    // 每题源码卡片首行的【添加配图】【新增切题】（可整块下架）：没加载就不画按钮。
-    var cardTools = global.JzoCardTools ? global.JzoCardTools.create({ el: el }) : null;
+    // 每题源码卡片首行的题号与操作按钮（可整块下架）：没加载就不画按钮。
+    // 有 AI 入口时才画 AI识题 / 截图解析 / AI解析 三钮（沿用旧的 onAiIdentify 接线判定）。
+    var cardTools = global.JzoCardTools ? global.JzoCardTools.create({
+      el: el, showAi: typeof deps.onAiIdentify === "function"
+    }) : null;
     var state = coreState.state;
     var toast = deps.toast;
     var colsEl = deps.dom.colsEl;
@@ -70,8 +73,8 @@
       onEdited: function (index) { return markMetaDirty(index); },
       // 行内两钮先切当前题，再发令。
       activate: function (index) { return activateRow(index); },
-      onAiIdentify: deps.onAiIdentify,
-      onScreenshot: deps.onScreenshot,
+      // 未入池的新草稿点【保存】：在画布这一帧先存进待审池。
+      onSaveDraft: deps.onSaveDraft,
     }) : null;
     // 答案与解析各自成块：标题文案与「空块不画」的判据都收在 ui_answer_blocks.js 一处。
     var answerBlocks = global.JzoAnswerBlocks.create({
@@ -85,11 +88,14 @@
     var srcFields = global.JzoEditorSrcFields ? global.JzoEditorSrcFields.create({
       el: el, document: deps.document || global.document, parseExamSource: parseExamSource,
       optionKeys: OPTION_KEYS, toast: toast,
+      examSource: deps.examSource,
       typeFor: function (item) { return typeForItem(item); },
-      commitField: function (index, nextSource) {
+      commitField: function (index, nextSource, options) {
         var item = state.items[index];
         if (!item || item.source === nextSource) return;
-        item.source = nextSource; item.parsed = null; item.dirty = true; refreshRow(index);
+        item.source = nextSource; item.parsed = null; item.dirty = true;
+        if (options && options.structure) refreshSourceCell(index);
+        refreshRow(index);
       },
       growTextarea: function (node) { growTextarea(node); },
       refreshHighlight: function (node) { if (global.JzoSrcHighlight) global.JzoSrcHighlight.refresh(node); }
@@ -144,12 +150,33 @@
     });
   }
 
+  /** 题号文本：与渲染栏题头胶囊同源（qMeta.questionLabel）；qMeta 没加载时按同一口径兜底。 */
+  function questionLabel(item, index) {
+    if (qMeta && typeof qMeta.questionLabel === "function") return qMeta.questionLabel(item, index);
+    var meta = metaFor ? (metaFor(item, {}) || {}) : {};
+    var no = String(meta.question_no == null ? "" : meta.question_no).trim();
+    return "第 " + (no || String(Number(index) + 1)) + " 题";
+  }
+
+  /** 元数据改了题号 / 重排后，源码卡片左上的题号与按钮索引跟着刷新。 */
+  function syncSourceCardNumber(index) {
+    var item = state.items[index];
+    var cell = sourceBodyEl && sourceBodyEl.children ? sourceBodyEl.children[index] : null;
+    if (!item || !cell || !cell.querySelector) return;
+    var no = cell.querySelector(".ed-src-card-no");
+    if (no) no.textContent = questionLabel(item, index);
+    var buttons = cell.querySelectorAll ? cell.querySelectorAll(".ed-src-card-btn") : [];
+    Array.prototype.forEach.call(buttons, function (button) {
+      button.setAttribute("data-index", String(index));
+    });
+  }
+
   /** 源码：四块可编辑字段（题干/选项/答案/解析），底层仍持有完整 exam-zh 源码。 */
   function renderSourceCell(item, index) {
     var cell = el("div", "ed-src-cell");
     cell.setAttribute("data-index", String(index));
-    // 源码卡片首行右端的两枚小按钮：按钮自带题目索引，滚动时不脱离本卡。
-    if (cardTools) cell.appendChild(cardTools.render(index));
+    // 源码卡片首行：题号 + 操作按钮；索引写在按钮上，滚动/重排都不脱离本卡。
+    if (cardTools) cell.appendChild(cardTools.render(index, questionLabel(item, index)));
     if (srcFields) { srcFields.render(cell, item, index); return cell; }
     var area = document.createElement("textarea");
     area.className = "ed-src-area";
@@ -515,6 +542,7 @@
     var old = holder.querySelector(".ed-q-meta");
     if (old) holder.replaceChild(next, old);
     else holder.insertBefore(next, holder.firstChild);
+    syncSourceCardNumber(index);
   }
 
   /** 把某一题切成「当前题」，并立刻把选区推给辅助栏。 */
@@ -525,12 +553,41 @@
     publishSelection();
   }
 
+  /**
+   * 删除还没入池的新草稿（空题位 / AI 新建未落池）：只从画布移除，不调池子接口。
+   * 辅助栏二次确认后经 editor.batch_review(delete_local) 发令回来；按 index+key 双认，
+   * 已在待审池里的题一律不接（必须走 pending.delete，服务端才是事实来源）。
+   */
+  function removeLocalItem(payload) {
+    var body = payload || {};
+    var items = state.items || [];
+    var index = Number(body.index);
+    var key = String(body.key || "");
+    if (!isFinite(index) || index < 0 || index >= items.length) index = -1;
+    if (index >= 0 && key && String((items[index] && items[index].key) || "") !== key) index = -1;
+    if (index < 0 && key) {
+      for (var pos = 0; pos < items.length; pos += 1) {
+        if (String((items[pos] && items[pos].key) || "") === key) { index = pos; break; }
+      }
+    }
+    if (index < 0 || !items[index]) return false;
+    if (items[index].pendingId) return false;
+    items.splice(index, 1);
+    if (state.active > index) state.active -= 1;
+    if (state.active >= items.length) state.active = Math.max(0, items.length - 1);
+    renderAll();
+    publishSelection();
+    queueWorklistSave();
+    return true;
+  }
+
   /** 元数据就地改过一格：这一题算「有未保存改动」，把话术与草稿一起推给辅助栏。 */
   function markMetaDirty(index) {
     var item = state.items[index];
     if (!item) return;
     item.dirty = true;
     markDirty();
+    syncSourceCardNumber(index);
     queueWorklistSave();
     publishSelectionSoon();
     // 题型改了就同步左栏「选项」块显隐；块数变了行高也要重排。
@@ -735,8 +792,9 @@
       var scrolls = holdScroll();
       var block = renderQuestionBlock(item, index);
       renderBodyEl.replaceChild(block, holder);
-      // 元数据（题型）或源码变了：先同步源码栏「选项」块显隐，再量行高。
+      // 元数据（题型/题号）或源码变了：同步源码栏「选项」块显隐与题号，再量行高。
       refreshSourceType(index);
+      syncSourceCardNumber(index);
       // 只重建了这道题，也要重判它的选项：内容一改自然宽度就变，列数跟着改。
       // 同样先定列数再量行高，否则这道题的渲染栏会比另一栏高一截。
       calibrateChoices();
@@ -776,6 +834,7 @@
     var item = state.items[index];
     var holder = sourceBodyEl && sourceBodyEl.children[index];
     if (!item || !holder) return;
+    syncSourceCardNumber(index);
     // 渲染栏每敲一个字/加删一行都会走到这里：新格没有对齐行高（minHeight），
     // 整格换掉还会让总高瞬时塌缩把两栏 scrollTop 钳走。先原地改值，排完统一放回。
     var scrolls = holdScroll();
@@ -1041,6 +1100,7 @@
       refreshQMeta: refreshQMeta,
       refreshRow: refreshRow,
       refreshSourceCell: refreshSourceCell,
+      removeLocalItem: removeLocalItem,
       renderAll: renderAll,
       renderQuestionBlock: renderQuestionBlock,
       renderSourceCell: renderSourceCell,

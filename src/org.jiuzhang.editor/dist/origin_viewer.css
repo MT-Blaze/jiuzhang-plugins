@@ -41,12 +41,17 @@ html.ed-sb-portal .ed-root {
   display: none;
 }
 
-/* 原卷蒙版（上下有边界的可视窗口）四外周的青黛呼吸灯：
-   只画在窗口大小的框上，动画面积小不拖卡；不吃指针、不影响拖动/框选。 */
+/* 原卷蒙版可视窗口的青黛呼吸灯：
+   上下贴窗口的上下边界，左右贴纸张实际左右边缘（--lamp-left / --lamp-width
+   由 ui_origin_viewer.js 随纸带平移/缩放实时写入）；纸比窗口宽时超出部分由窗口裁掉。
+   只画在可见框上，动画面积小不拖卡；不吃指针、不影响拖动/框选。 */
 .ed-origin-viewport::after {
   content: "";
   position: absolute;
-  inset: 0;
+  top: 0;
+  bottom: 0;
+  left: var(--lamp-left, 0px);
+  width: var(--lamp-width, 100%);
   z-index: 5;
   pointer-events: none;
   box-shadow: inset 0 0 0 2px var(--lamp, #6b8ca6),
@@ -85,8 +90,8 @@ html.ed-sb-portal .ed-root {
   color: var(--ink);
 }
 
-/* 工具条浮在整卷纸带外接框顶部（在 pagesEl 内随纸带平移/缩放）：
-   三颗入口贴左上角、最小化贴右上角；没有黑色整条底栏，按钮各自半透明背景。 */
+/* 工具条钉在蒙版可视窗口（viewport）顶部：三颗入口贴窗口左上角、最小化贴右上角，
+   不随纸带平移/缩放/滚走而丢；没有黑色整条底栏，按钮各自半透明背景。 */
 .ed-origin-head {
   position: absolute;
   left: 0;
@@ -303,25 +308,57 @@ html.ed-sb-portal .ed-root {
   display: block;
 }
 
-.ed-origin-selection {
+/* 选区层：整页压暗一层，多块选区的每一段在页内高亮并带序号；不吃指针。 */
+.ed-origin-sel-layer {
   position: absolute;
+  inset: 0;
   z-index: 2;
   pointer-events: none;
-  background: rgba(47, 158, 90, 0.12);
+  background: rgba(6, 8, 12, 0.32);
+}
+
+.ed-origin-sel-layer[hidden] {
+  display: none;
+}
+
+.ed-origin-selection {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: rgba(255, 255, 255, 0.16);
   outline: 2px solid #2f9e5a;
   outline-offset: -1px;
-  box-shadow: 0 0 0 9999px rgba(6, 8, 12, 0.38);
 }
 
 .ed-origin-selection[hidden] {
   display: none;
 }
 
+.ed-origin-sel-label {
+  position: absolute;
+  left: -2px;
+  top: -2px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border-radius: 3px 0 5px 0;
+  background: #2f9e5a;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* 确认条钉在蒙版可视窗口（viewport）底部居中；随窗口移动/缩放/调高一直可见。 */
 .ed-origin-boxbar {
   position: absolute;
   left: 50%;
   bottom: 12px;
-  z-index: 25;
+  z-index: 30;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
@@ -334,7 +371,8 @@ html.ed-sb-portal .ed-root {
   border: 0;
   border-radius: 8px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.32);
-  pointer-events: auto;
+  /* 底栏本体不吃指针：拖框经过底部也能落到页上；只有确认/取消按钮可点。 */
+  pointer-events: none;
 }
 
 .ed-origin-boxbar[hidden] {
@@ -352,6 +390,7 @@ html.ed-sb-portal .ed-root {
 }
 
 .ed-origin-box-ok,
+.ed-origin-box-manual,
 .ed-origin-box-cancel {
   flex: none;
   height: 28px;
@@ -360,12 +399,23 @@ html.ed-sb-portal .ed-root {
   font-size: 12px;
   border-radius: 5px;
   cursor: pointer;
+  pointer-events: auto;
 }
 
 .ed-origin-box-ok {
   color: #fff;
   background: var(--accent, #2f6b4f);
   border: 1px solid #24543e;
+}
+
+.ed-origin-box-manual {
+  color: #fff;
+  background: rgba(107, 140, 166, 0.9);
+  border: 1px solid rgba(80, 110, 136, 0.95);
+}
+
+.ed-origin-box-manual[hidden] {
+  display: none;
 }
 
 .ed-origin-box-cancel {

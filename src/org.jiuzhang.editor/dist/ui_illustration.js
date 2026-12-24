@@ -1,8 +1,9 @@
 /**
  * ui_illustration.js —— 源码卡片【添加配图】与正文配图【重新切图】的落点：
  *
- *   · 添加配图：必须先在渲染栏题干/选项/解析里点过光标；点卡片按钮后由原卷浮窗
- *     进入框选模式，确认裁图后上传资产并把 Markdown 图片引用插入到源码对应位置。
+ *   · 添加配图：源码栏四块（题干/选项/答案/解析）最近点过光标就按该源码绝对偏移
+ *     插入/替换；渲染栏操作或没点过光标则默认追加到题干末尾独立行。点卡片或顶部
+ *     工具条后由原卷浮窗进入框选模式，确认裁图后上传资产并插入源码。
  *   · 重新切图：沿用同一原卷浮窗框选模式，确认后把旧图片引用原地替换成新图，
  *     保持位置/同题，不新增图片也不新增题目。
  *
@@ -13,7 +14,7 @@
   "use strict";
 
   var MIN_SIDE = 6;
-  var FIELD_KINDS = { stem: "stem", choice: "choice", analysis: "analysis" };
+  var FIELD_KINDS = { stem: "stem", choice: "choice", answer: "answer", analysis: "analysis" };
 
   function create(deps) {
     var coreState = deps.coreState;
@@ -35,6 +36,11 @@
     var sourceBodyEl = deps.sourceBodyEl;
     var originViewer = deps.originViewer || function () { return null; };
     var renderCaret = null;
+    var sourceCaret = null;
+    var caretOrigin = "";
+    var caretContext = "";
+    var caretActive = null;
+    var caretBatchId = null;
 
     function clampValue(value, min, max) {
       if (max < min) return min;
@@ -61,6 +67,159 @@
 
     function attr(node, name) {
       return node && node.getAttribute ? node.getAttribute(name) : null;
+    }
+
+    // ---------- 源码块区间（与 ui_src_fields 的 valueRange 同口径） ----------
+
+    function envSpan(text, name, from) {
+      var begin = "\\begin{" + name + "}";
+      var end = "\\end{" + name + "}";
+      var start = text.indexOf(begin, Number(from) || 0);
+      if (start < 0) return null;
+      var bodyStart = start + begin.length;
+      var stop = text.indexOf(end, bodyStart);
+      if (stop < 0) return null;
+      return { start: start, bodyStart: bodyStart, bodyEnd: stop, end: stop + end.length };
+    }
+
+    function stemHost(text) {
+      var question = envSpan(text, "question");
+      var problem = envSpan(text, "problem");
+      if (!question) return problem;
+      if (!problem) return question;
+      return question.start <= problem.start ? question : problem;
+    }
+
+    function trimRange(text, start, end) {
+      var from = start;
+      var to = end;
+      while (from < to && /\s/.test(text.charAt(from))) from += 1;
+      while (to > from && /\s/.test(text.charAt(to - 1))) to -= 1;
+      return { start: from, end: to };
+    }
+
+    function envBodyRange(text, env) {
+      var start = env.bodyStart;
+      var end = env.bodyEnd;
+      if (text.slice(start, start + 2) === "\r\n") start += 2;
+      else if (text.charAt(start) === "\n") start += 1;
+      if (end - start >= 2 && text.slice(end - 2, end) === "\r\n") end -= 2;
+      else if (end > start && text.charAt(end - 1) === "\n") end -= 1;
+      return trimRange(text, start, end);
+    }
+
+    function stemRange(text, host) {
+      var start = host.bodyStart;
+      var end = host.bodyEnd;
+      var choices = envSpan(text, "choices", host.bodyStart);
+      if (choices && choices.start < host.bodyEnd) end = choices.start;
+      if (text.slice(start, start + 2) === "\r\n") start += 2;
+      else if (text.charAt(start) === "\n") start += 1;
+      return trimRange(text, start, end);
+    }
+
+    function answerEnvRange(text, env) {
+      var range = envBodyRange(text, env);
+      var body = text.slice(range.start, range.end);
+      var head = /^答案[ \t]*[:：][ \t]*/.exec(body);
+      if (head) range = { start: range.start + head[0].length, end: range.end };
+      return range;
+    }
+
+    /** choices 里每个 \item 正文的绝对区间（与 splitChoices 同口径，含开头游离文本）。 */
+    function sourceItemRanges(text, env) {
+      var body = text.slice(env.bodyStart, env.bodyEnd);
+      var marks = [];
+      var re = /\\item\b/g;
+      var match;
+      while ((match = re.exec(body)) !== null) {
+        marks.push({ start: match.index, end: match.index + match[0].length });
+      }
+      var ranges = [];
+      if (!marks.length) {
+        var only = trimRange(text, env.bodyStart, env.bodyEnd);
+        return only.start < only.end ? [only] : [];
+      }
+      var lead = trimRange(text, env.bodyStart, env.bodyStart + marks[0].start);
+      if (lead.start < lead.end) ranges.push(lead);
+      for (var index = 0; index < marks.length; index += 1) {
+        var segStart = env.bodyStart + marks[index].end;
+        var segEnd = env.bodyStart + (index + 1 < marks.length ? marks[index + 1].start : body.length);
+        var segment = text.slice(segStart, segEnd);
+        if (!segment.trim()) ranges.push({ start: segStart, end: segStart });
+        else {
+          var leadLen = /^\s*/.exec(segment)[0].length;
+          var trailLen = /\s*$/.exec(segment)[0].length;
+          ranges.push({ start: segStart + leadLen, end: segEnd - trailLen });
+        }
+      }
+      return ranges;
+    }
+
+    /** 旧 solution 环境：答案行与解析在源码里的精确区间（不依赖 parseExamSource）。 */
+    function legacySolutionRanges(text, sol) {
+      var s = sol.bodyStart;
+      var e = sol.bodyEnd;
+      if (text.slice(s, s + 2) === "\r\n") s += 2;
+      else if (text.charAt(s) === "\n") s += 1;
+      if (e - s >= 2 && text.slice(e - 2, e) === "\r\n") e -= 2;
+      else if (e > s && text.charAt(e - 1) === "\n") e -= 1;
+      var coreStart = s;
+      var coreEnd = e;
+      while (coreStart < coreEnd && /\s/.test(text.charAt(coreStart))) coreStart += 1;
+      while (coreEnd > coreStart && /\s/.test(text.charAt(coreEnd - 1))) coreEnd -= 1;
+      var core = text.slice(coreStart, coreEnd);
+      var head = /^答案[ \t]*[:：][ \t]*/.exec(core);
+      var info = {
+        hasHead: Boolean(head),
+        coreStart: coreStart,
+        coreEnd: coreEnd,
+        answerRange: { start: coreStart, end: coreStart },
+        analysisRange: { start: coreStart, end: coreEnd }
+      };
+      if (!head) return info;
+      var prefixEnd = coreStart + head[0].length;
+      var nl = text.indexOf("\n", prefixEnd);
+      var lineEnd = nl >= 0 && nl < coreEnd ? nl : coreEnd;
+      var answerRange = trimRange(text, prefixEnd, lineEnd);
+      info.answerRange = answerRange;
+      if (lineEnd < coreEnd) {
+        info.analysisRange = trimRange(text, lineEnd + 1, coreEnd);
+      } else {
+        info.analysisRange = { start: coreEnd, end: coreEnd };
+      }
+      return info;
+    }
+
+    /** 某个源码字段正文在整段 item.source 里的绝对区间。 */
+    function fieldValueRange(source, field, pos) {
+      var text = String(source == null ? "" : source);
+      if (field === "choice") {
+        var host = stemHost(text);
+        if (!host) return null;
+        var choices = envSpan(text, "choices", host.bodyStart);
+        if (!choices) return null;
+        return sourceItemRanges(text, choices)[Number(pos) || 0] || null;
+      }
+      if (field === "stem") {
+        var stem = stemHost(text);
+        return stem ? stemRange(text, stem) : null;
+      }
+      if (field === "answer") {
+        var answerEnv = envSpan(text, "answer");
+        if (answerEnv) return answerEnvRange(text, answerEnv);
+        var solution = envSpan(text, "solution");
+        if (!solution) return null;
+        return legacySolutionRanges(text, solution).answerRange;
+      }
+      if (field === "analysis" || field === "solution") {
+        var analysisEnv = envSpan(text, "analysis");
+        if (analysisEnv) return envBodyRange(text, analysisEnv);
+        var sol = envSpan(text, "solution");
+        if (!sol) return null;
+        return legacySolutionRanges(text, sol).analysisRange;
+      }
+      return null;
     }
 
     // ---------- 渲染栏光标 → 源码偏移 ----------
@@ -214,9 +373,12 @@
 
     function sourceRangeForField(item, field, pos) {
       if (!item) return null;
+      var exact = fieldValueRange(item.source, field, pos);
+      if (exact) return exact;
       var ranges = fieldRanges ? fieldRanges(item.source) : null;
       if (field === "stem") return ranges && ranges.stem ? ranges.stem : null;
       if (field === "analysis") return ranges && ranges.solution ? ranges.solution : null;
+      if (field === "answer") return ranges && ranges.answer ? ranges.answer : null;
       if (field === "choice") {
         var list = choiceItemRanges(item.source);
         return list[Number(pos)] || null;
@@ -319,6 +481,149 @@
       var start = clampValue(num(info.start, 0), 0, source.length);
       var end = clampValue(num(info.end, start), start, source.length);
       return Object.assign({}, info, { start: start, end: end });
+    }
+
+    // ---------- 源码栏光标（四个代码块）与插入点解析 ----------
+
+    function contextKeyOf() {
+      var batch = state && state.batchId != null ? String(state.batchId) : "";
+      var active = state && state.active != null ? String(state.active) : "";
+      return batch + "|" + active;
+    }
+
+    function clearCaretsNow() {
+      renderCaret = null;
+      sourceCaret = null;
+      caretOrigin = "";
+      caretActive = null;
+      caretBatchId = null;
+    }
+
+    function syncCaretContext() {
+      var key = contextKeyOf();
+      var batchNow = state && state.batchId != null ? String(state.batchId) : "";
+      var activeNow = state && state.active != null ? Number(state.active) : null;
+      if (caretContext && key !== caretContext) {
+        var caretIndex = sourceCaret && sourceCaret.index != null ? Number(sourceCaret.index)
+          : (renderCaret && renderCaret.index != null ? Number(renderCaret.index) : null);
+        var batchChanged = caretBatchId != null && String(caretBatchId) !== batchNow;
+        var activeChanged = caretActive != null && activeNow != null
+          && Number(caretActive) !== activeNow;
+        // 切批次一律清；切题时只有当新当前题不是光标所属题才清（点非当前题源码再激活不误清）。
+        if (batchChanged || (activeChanged && (caretIndex == null || caretIndex !== activeNow))) {
+          clearCaretsNow();
+        }
+      }
+      caretContext = key;
+    }
+
+    function sourceIndexOf(area) {
+      if (!area) return -1;
+      var direct = attr(area, "data-index");
+      if (direct != null && direct !== "") return num(direct, -1);
+      var node = area.parentNode;
+      while (node && node !== sourceBodyEl) {
+        var value = attr(node, "data-index");
+        if (value != null && value !== "") return num(value, -1);
+        node = node.parentNode;
+      }
+      return -1;
+    }
+
+    function closestSourceArea(target) {
+      var node = target;
+      while (node && node !== sourceBodyEl) {
+        if (node.nodeType === 1 && String(node.tagName || "").toUpperCase() === "TEXTAREA"
+            && attr(node, "data-field") != null) return node;
+        node = node.parentNode;
+      }
+      return null;
+    }
+
+    /** 源码栏最近点过的光标：textarea 的 selectionStart/End → item.source 绝对偏移。 */
+    function rememberSourceCaret(event) {
+      syncCaretContext();
+      var area = closestSourceArea(event && event.target ? event.target : null);
+      if (!area) return sourceCaret;
+      var rawField = String(attr(area, "data-field") || "");
+      if (!rawField) return sourceCaret;
+      var index = sourceIndexOf(area);
+      var item = state && state.items ? state.items[index] : null;
+      if (!item) return sourceCaret;
+      var source = String(item.source == null ? "" : item.source);
+      var fieldKey = rawField === "source" ? "stem" : rawField;
+      if (!FIELD_KINDS[fieldKey]) return sourceCaret;
+      var pos = rawField === "choice" ? num(attr(area, "data-pos"), 0) : null;
+      var rangeInfo = rawField === "source"
+        ? { start: 0, end: source.length }
+        : fieldValueRange(source, fieldKey, pos);
+      if (!rangeInfo) return sourceCaret;
+      var localMax = Math.max(0, rangeInfo.end - rangeInfo.start);
+      var localStart = clampValue(num(area.selectionStart, 0), 0, localMax);
+      var localEnd = clampValue(num(area.selectionEnd, localStart), localStart, localMax);
+      sourceCaret = {
+        index: index,
+        field: fieldKey,
+        pos: pos,
+        start: rangeInfo.start + localStart,
+        end: rangeInfo.start + localEnd,
+        kind: rawField === "source" ? "source_raw" : "source",
+        batchId: state.batchId == null ? "" : state.batchId,
+        active: state.active == null ? null : state.active,
+        snapshot: source
+      };
+      caretOrigin = "source";
+      caretContext = contextKeyOf();
+      caretActive = sourceCaret.active;
+      caretBatchId = sourceCaret.batchId;
+      return sourceCaret;
+    }
+
+    function defaultStemCaret(index, item) {
+      var source = String(item && item.source != null ? item.source : "");
+      var range = fieldValueRange(source, "stem", null);
+      var at = range ? range.end : source.length;
+      return {
+        index: Number(index),
+        field: "stem",
+        pos: null,
+        start: at,
+        end: at,
+        kind: "stem_end",
+        batchId: state && state.batchId != null ? state.batchId : "",
+        active: state && state.active != null ? state.active : null,
+        snapshot: source
+      };
+    }
+
+    function usableSourceCaret(index) {
+      syncCaretContext();
+      var info = sourceCaret;
+      if (!info || !state.items || !state.items[info.index]) return null;
+      if (index != null && Number(index) !== Number(info.index)) return null;
+      if (info.batchId != null && String(info.batchId) !== (state.batchId == null ? "" : String(state.batchId))) return null;
+      var activeNow = state.active != null ? Number(state.active) : null;
+      if (info.active != null && activeNow != null && Number(info.active) !== activeNow
+          && activeNow !== Number(info.index)) return null;
+      var item = state.items[info.index];
+      var source = String(item.source == null ? "" : item.source);
+      if (info.snapshot != null && String(info.snapshot) !== source) return null;
+      var start = clampValue(num(info.start, 0), 0, source.length);
+      var end = clampValue(num(info.end, start), start, source.length);
+      return Object.assign({}, info, { start: start, end: end });
+    }
+
+    /** 解析这道题的插入点：源码光标优先；渲染栏操作/没点过光标一律题干末尾。 */
+    function resolveCaretFor(index) {
+      syncCaretContext();
+      var at = Number(index);
+      var item = state && state.items && isFinite(at) ? state.items[at] : null;
+      if (!item) return null;
+      if (caretOrigin === "source") {
+        var fromSource = usableSourceCaret(at);
+        if (fromSource) return fromSource;
+      }
+      return defaultStemCaret(at, item);
     }
 
     // ---------- 源码插入 / 图片引用替换 ----------
@@ -430,6 +735,15 @@
           option.content = replaceRefText(option.content, oldUri, newUri);
         }
       });
+      if (typeof question.answer === "string") {
+        question.answer = replaceRefText(question.answer, oldUri, newUri);
+      } else if (question.answer && typeof question.answer === "object") {
+        ["content", "final"].forEach(function (key) {
+          if (typeof question.answer[key] === "string") {
+            question.answer[key] = replaceRefText(question.answer[key], oldUri, newUri);
+          }
+        });
+      }
       var nextSource = replaceRefText(item.source, oldUri, newUri);
       if (nextSource !== item.source) item.source = nextSource;
       item.parsed = null;
@@ -471,7 +785,11 @@
       return openBoardFor(at, null);
     }
 
-    /** 每题卡片右端的【添加配图】：只认渲染栏里已经点过的光标。 */
+    /**
+     * 每题卡片/顶部工具条的【添加配图】：
+     * 源码栏最近点过光标 → 按源码绝对偏移插入；渲染栏操作或没点过光标 → 题干末尾独行。
+     * 不再要求先在渲染栏点光标。
+     */
     function openBoardFor(index, anchor) {
       var at = Number(index);
       if (isNaN(at) || at < 0 || !state.items || !state.items[at]) return false;
@@ -479,11 +797,8 @@
         dockWarn("AI 正在处理，稍后再添加配图。");
         return false;
       }
-      var info = usableRenderCaret(at);
-      if (!info) {
-        dockWarn("先在要插入配图的位置点一下（渲染栏的题干、选项或解析），再点【添加配图】。");
-        return false;
-      }
+      var info = resolveCaretFor(at);
+      if (!info) return false;
       return enterBox("illustration", { index: at, caret: info, anchor: anchor || null });
     }
 
@@ -505,21 +820,52 @@
       return enterBox("recrop", { index: at, replace: replace, anchor: anchor || null });
     }
 
-    /** 原卷浮窗确认框选：上传资产并插入到之前的渲染栏光标处。 */
+    /** 原卷浮窗确认框选：上传资产并插入到源码光标处；没有光标默认题干末尾。 */
     function insertFromCrop(crop, meta) {
+      syncCaretContext();
       var info = meta && meta.caret ? meta.caret : null;
-      if (!info || !state.items || !state.items[info.index]) {
-        dockWarn("配图插入位置已失效，请重新在渲染栏点一下要插入的位置。");
+      var rawIndex = info && info.index != null ? Number(info.index)
+        : (meta && meta.index != null ? Number(meta.index)
+          : (state && state.active != null ? Number(state.active) : NaN));
+      if (!isFinite(rawIndex) || !state.items || !state.items[rawIndex]) {
+        dockWarn("配图插入位置已失效，请重新点选要插入的题目。");
         return Promise.resolve(false);
       }
-      var item = state.items[info.index];
+      var item = state.items[rawIndex];
       var source = String(item.source == null ? "" : item.source);
-      var safe = Object.assign({}, info, {
-        start: clampValue(num(info.start, 0), 0, source.length),
-        end: clampValue(num(info.end, info.start), 0, source.length)
-      });
+      var target = null;
+      if (info && info.index != null && Number(info.index) === rawIndex) {
+        if (info.batchId != null
+            && String(info.batchId) !== (state.batchId == null ? "" : String(state.batchId))) {
+          dockWarn("批次已切换，原配图光标已失效，请重新点击【添加配图】。");
+          return Promise.resolve(false);
+        }
+        var stale = false;
+        if (info.kind === "source") {
+          var activeNow = state.active != null ? Number(state.active) : null;
+          if (info.active != null && activeNow != null && Number(info.active) !== activeNow
+              && activeNow !== Number(info.index)) stale = true;
+          if (info.snapshot != null && String(info.snapshot) !== source) stale = true;
+        } else if (info.kind === "stem_end") {
+          if (info.snapshot != null && String(info.snapshot) !== source) {
+            target = defaultStemCaret(rawIndex, item);
+          }
+        }
+        if (!target && !stale) {
+          target = Object.assign({}, info, {
+            index: rawIndex,
+            start: clampValue(num(info.start, 0), 0, source.length),
+            end: clampValue(num(info.end, info.start), 0, source.length)
+          });
+        }
+      }
+      if (!target) target = resolveCaretFor(rawIndex);
+      if (!target) {
+        dockWarn("配图插入位置已失效，请重新点选要插入的题目。");
+        return Promise.resolve(false);
+      }
       return uploadAsset(crop).then(function (uri) {
-        return insertAtCaret(safe, uri);
+        return insertAtCaret(target, uri);
       }).catch(function (error) {
         dockWarn("配图没插入：" + ((error && error.message) || "未知原因"), errorDetail(error));
         return false;
@@ -554,11 +900,21 @@
     if (renderBodyEl && renderBodyEl.addEventListener) {
       ["click", "mouseup", "keyup", "focusin", "input"].forEach(function (type) {
         renderBodyEl.addEventListener(type, function (event) {
+          syncCaretContext();
           rememberRenderCaret(event);
+          caretOrigin = "render";
+          caretContext = contextKeyOf();
+          caretActive = state && state.active != null ? state.active : null;
+          caretBatchId = state && state.batchId != null ? state.batchId : "";
         });
       });
     }
     if (sourceBodyEl && sourceBodyEl.addEventListener) {
+      ["click", "keyup", "mouseup", "focusin", "select", "input"].forEach(function (type) {
+        sourceBodyEl.addEventListener(type, function (event) {
+          rememberSourceCaret(event);
+        });
+      });
       sourceBodyEl.addEventListener("click", function (event) {
         var button = event.target && event.target.closest
           ? event.target.closest('[data-card-action="illustration"]') : null;
@@ -586,12 +942,30 @@
       replaceAsset: replaceAsset,
       insertAtCaret: insertAtCaret,
       rememberRenderCaret: rememberRenderCaret,
+      rememberSourceCaret: rememberSourceCaret,
       renderCaret: function () { return renderCaret ? Object.assign({}, renderCaret) : null; },
-      clearRenderCaret: function () { renderCaret = null; },
+      sourceCaret: function () { return sourceCaret ? Object.assign({}, sourceCaret) : null; },
+      caretOrigin: function () { return caretOrigin; },
+      resolveCaretFor: resolveCaretFor,
+      defaultStemCaret: defaultStemCaret,
+      fieldValueRange: fieldValueRange,
+      clearRenderCaret: function () {
+        renderCaret = null;
+        if (caretOrigin === "render") caretOrigin = "";
+      },
+      clearCaret: function () {
+        clearCaretsNow();
+        caretContext = "";
+      },
+      clearSourceCaret: function () {
+        sourceCaret = null;
+        if (caretOrigin === "source") caretOrigin = "";
+      },
       sourceContext: function () { return "body"; },
       insertionTarget: function (info, item) {
         if (!info) return "stem";
         if (info.field === "choice") return "choice";
+        if (info.field === "answer") return "answer";
         if (info.field === "analysis") return "solution";
         return "stem";
       },

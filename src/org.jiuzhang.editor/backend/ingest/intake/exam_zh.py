@@ -12,6 +12,17 @@ _ANSWER_RE = re.compile(r"\\begin\{answer\}([\s\S]*?)\\end\{answer\}")
 _ANALYSIS_RE = re.compile(r"\\begin\{analysis\}([\s\S]*?)\\end\{analysis\}")
 _CHOICES_RE = re.compile(r"\\begin\{choices\}([\s\S]*?)\\end\{choices\}")
 _ITEM_SPLIT_RE = re.compile(r"\\item\b")
+_TITLE_RE = re.compile(
+    r"^[ \t]*(?:\r?\n)?[ \t]*%[ \t]*jzo-solution-title[ \t]*:[ \t]*([^\r\n]*)(?:\r?\n)?")
+
+
+def _analysis_entry(body: str) -> dict[str, str]:
+    """analysis 正文 → {title, content}；单解无标题时与旧行为一致。"""
+    head = _TITLE_RE.match(body)
+    if head is None:
+        return {"title": "", "content": body.strip()}
+    return {"title": head.group(1).strip(),
+            "content": body[head.end():].strip()}
 
 
 def split_exam_zh(text: str) -> list[dict[str, Any]]:
@@ -23,13 +34,15 @@ def split_exam_zh(text: str) -> list[dict[str, Any]]:
         tail = text[match.end():stop]
         solution = _SOLUTION_RE.search(tail)
         answer_env = _ANSWER_RE.search(tail)
-        analysis_env = _ANALYSIS_RE.search(tail)
+        analysis_matches = list(_ANALYSIS_RE.finditer(tail))
+        analyses = [_analysis_entry(item.group(1)) for item in analysis_matches]
         blocks.append({
             "env": match.group(1),
             "body": match.group(2),
             "solution": solution.group(1) if solution else "",
             "answer": answer_env.group(1) if answer_env else "",
-            "analysis": analysis_env.group(1) if analysis_env else "",
+            "analysis": analyses[0]["content"] if analyses else "",
+            "solutions": analyses,
         })
     return blocks
 

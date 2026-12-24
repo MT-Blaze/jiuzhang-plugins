@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import re
 import sqlite3
 from typing import Any, Callable
 
@@ -25,12 +26,13 @@ from jzo_plugin_sdk.errors import (
 )
 from jzo_plugin_sdk.questions import QuestionValidationError
 
-from .bank_engine import compat_api, compat_query, compat_state
+from .bank_engine import compat_api, compat_catalog, compat_query, compat_state
 
 router = APIRouter(tags=["bank"])
 
 PROVIDER_CAPABILITY = "bank.provider"
 PLUGIN_ID = "org.jiuzhang.bank-engine"
+_QUESTION_ID_RE = re.compile(r"^q_[A-Za-z0-9_-]{1,78}$")
 MAX_PAGE_SIZE = compat_query.MAX_PAGE_SIZE
 SHARED_METHODS = ("bank.get", "bank.update")
 PER_TAB_METHODS = ("bank.list", "bank.stats")
@@ -104,6 +106,11 @@ def bank_textbooks() -> dict[str, Any]:
     }
 
 
+@router.get("/api/bank/paper/catalog", summary="组卷筛选级联目录：教材册次/章节/知识点/题型/难度/年级/模块")
+def bank_paper_catalog() -> dict[str, Any]:
+    return compat_catalog.paper_catalog()
+
+
 @router.get("/api/bank/provider", summary="当前活跃的题库 provider（宿主与控制台都读它）")
 def bank_provider_current() -> dict[str, Any]:
     return _provider_info()
@@ -165,12 +172,17 @@ def bank_questions(
     module_id: int | None = Query(default=None, ge=1),
     chapter: str = Query("", max_length=64),
     textbook: str = Query("", max_length=64),
-    topic: str = Query("", max_length=20),
+    topic: str = Query("", max_length=64),
+    rules: str = Query("", max_length=4000),
     q: str = Query("", max_length=100),
     page: int = Query(1, ge=1, le=10000),
     page_size: int = Query(20, ge=1, le=MAX_PAGE_SIZE),
 ) -> dict[str, Any]:
     _require_active(plugin_id)
+    try:
+        compat_query.parse_rules(rules)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     items, total = _guard(lambda: compat_api.list_questions(
         grade=grade,
         difficulty=difficulty,
@@ -181,6 +193,7 @@ def bank_questions(
         textbook=textbook,
         topic=topic,
         search=q,
+        rules=rules,
         page=page,
         page_size=page_size,
     ))
@@ -288,6 +301,31 @@ def read_basket(expand: bool = Query(False)) -> dict[str, Any]:
         "total": len(enriched),
         "missing": len(items) - len(enriched),
     }
+
+
+@router.post(
+    "/api/basket",
+    summary="加入题篮（重复加入幂等）；题目必须真实存在于当前活跃题库",
+    dependencies=[Depends(require_write_token)],
+)
+def add_basket_item(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON 对象")
+    question_id = str(payload.get("question_id") or "").strip()
+    if not _QUESTION_ID_RE.fullmatch(question_id):
+        raise HTTPException(status_code=400, detail="题目 id 不合法")
+    plugin_id = str(payload.get("plugin_id") or "unknown").strip()[:80] or "unknown"
+    try:
+        _guard(lambda: compat_api.get_question(question_id))
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(status_code=404, detail="题目不存在，不能加入题篮") from exc
+        raise
+    try:
+        items = compat_state.add(question_id, plugin_id)
+    except compat_state.BasketError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"items": items, "total": len(items)}
 
 
 @router.delete(

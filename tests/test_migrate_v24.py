@@ -254,7 +254,7 @@ class FreshBuildV24Test(unittest.TestCase):
     def test_02_build_report_matches_paths_version(self) -> None:
         self.assertTrue(self.report.created)
         self.assertEqual(Path(self.report.db_path), self.db_file)
-        self.assertEqual(paths.SCHEMA_VERSION, 25)
+        self.assertEqual(paths.SCHEMA_VERSION, 27)
 
 
 if __name__ == "__main__":

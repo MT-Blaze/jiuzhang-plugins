@@ -1,8 +1,9 @@
 /**
- * ui_ai_box.js —— 原卷浮窗框选后的三类 AI 动作：
+ * ui_ai_box.js —— 原卷浮窗框选后的动作：
  *   ai_ocr        框选整题 → ai.recognize(task=ocr) → 覆盖当前题题干/选项并同步元数据；
  *   solution_ocr  框选解析 → ai.recognize(task=solution_ocr) → 覆盖答案/解析；
- *   split         框选一块卷面 → ai.recognize(task=ocr, context={}) → 新建一道题插在当前题后。
+ *   split         框选一块卷面 → ai.recognize(task=ocr, context={}) → 新建一道题插在当前题后；
+ *   split_manual  框选一块卷面 → 不送 AI，只插一个空题位，老师自己在源码栏手输代码。
  *
  * 识别结果的缝合/元数据写回复用 ui_ai_copilot.js 暴露的 callRecognize / applyResult /
  * applyAiMeta / stashQuietly；本文件只负责框选入口的调度、覆盖语义与新建题落位。
@@ -25,6 +26,7 @@
     var buildExamSource = deps.buildExamSource;
     var makeItem = deps.makeItem;
     var replaceField = deps.replaceField;
+    var examSource = deps.examSource || null;
     var metaFor = deps.metaFor;
     var markDirty = deps.markDirty || function () {};
     var refreshRow = deps.refreshRow || function () {};
@@ -220,7 +222,15 @@
       else if (result && typeof result.source === "string" && parseExamSource) {
         answer = String(parseExamSource(result.source).answer || "").trim();
       }
-      return { solution: solution, answer: answer, solutionProvided: solutionProvided };
+      var solutions = [];
+      if (result && Array.isArray(result.solutions)) solutions = result.solutions.slice();
+      else if (result && result.question && Array.isArray(result.question.solutions)) {
+        solutions = result.question.solutions.slice();
+      }
+      return {
+        solution: solution, answer: answer, solutionProvided: solutionProvided,
+        solutions: solutions
+      };
     }
 
     function applyBoxSolution(index, result, button) {
@@ -238,7 +248,10 @@
         }
         text = answerOutcome.text;
       }
-      if (extracted.solutionProvided) {
+      if (extracted.solutions && extracted.solutions.length > 1 && examSource
+          && typeof examSource.setSolutionEntries === "function") {
+        text = examSource.setSolutionEntries(text, extracted.solutions);
+      } else if (extracted.solutionProvided) {
         var solutionOutcome = replaceField(text, "solution", extracted.solution);
         if (!solutionOutcome || !solutionOutcome.ok) {
           throw new Error((solutionOutcome && solutionOutcome.message) || "解析回填失败");
@@ -326,6 +339,22 @@
           return { key: "ABCDEFGH".charAt(position) || "A", content: String(content || "") };
         });
       }
+      // 选项图在识别结果里只挂在 image_ids（占位符已从正文抹掉）；把 asset:// 引用
+      // 补回选项正文，落池时后端才能连同文本一起换成 /static/pending/ 真地址。
+      if (isChoice && options.length) {
+        options = options.map(function (option) {
+          var ids = Array.isArray(option.image_ids) ? option.image_ids : [];
+          if (!ids.length) return option;
+          var content = String(option.content == null ? "" : option.content);
+          ids.forEach(function (id) {
+            var one = String(id || "").trim();
+            if (!one || content.indexOf("asset://" + one) >= 0) return;
+            content = content ? content + "\n![](" + "asset://" + one + ")"
+              : "![](asset://" + one + ")";
+          });
+          return Object.assign({}, option, { content: content });
+        });
+      }
       var doc = Object.assign({}, raw, {
         schema_version: raw.schema_version || "2.0",
         type: type,
@@ -334,6 +363,18 @@
         solution: "",
         answer: emptyAnswerFor(type, isChoice)
       });
+      // AI 结构化结果是旧形状：契约 3.1 根上不允许 question_no / module_code /
+      // knowledge_point_ids / knowledge_names；整包发给 pending.save_draft 会被 422
+      // 整单拒收。题号属于 source.question_no，模块与知识点由 applyAiMeta 写进
+      // extensions / taxonomy，这里先把非法根字段摘干净。
+      var legacyNo = String(raw.question_no == null ? "" : raw.question_no).trim().slice(0, 20);
+      ["question_no", "module_code", "knowledge_point_ids", "knowledge_names"]
+        .forEach(function (key) { delete doc[key]; });
+      if (legacyNo) {
+        doc.source = Object.assign({},
+          doc.source && typeof doc.source === "object" ? doc.source : {});
+        if (!doc.source.question_no) doc.source.question_no = legacyNo;
+      }
       if (raw.extensions && typeof raw.extensions === "object") {
         doc.extensions = stripAnswerSource(raw.extensions);
       }
@@ -415,10 +456,55 @@
       });
     }
 
+    // ---------- 新增切题·手动新建（不送 AI，只插一个空题位） ----------
+
+    function blankQuestionDoc() {
+      return {
+        schema_version: "2.0",
+        type: "solution",
+        stem: "",
+        options: [],
+        solution: "",
+        answer: emptyAnswerFor("solution", false)
+      };
+    }
+
+    function boxSplitManual(crop, meta, button) {
+      if (!crop) {
+        dockWarn("手动新增失败：框选区域没有有效信息。");
+        return Promise.resolve(false);
+      }
+      var doc = blankQuestionDoc();
+      var source = buildExamSource(doc);
+      var items = state.items || (state.items = []);
+      var at = insertionIndex(meta || {});
+      var created = makeItem(doc, source, at);
+      created.pendingId = "";
+      created.batchId = String((state && state.batchId) || "");
+      created.status = "pending";
+      created.dirty = true;
+      created.pageImage = crop.pageUri ? { uri: crop.pageUri, page: crop.pageNo } : null;
+      created.figureAssets = [];
+      items.splice(at, 0, created);
+      state.active = at;
+      renderAll();
+      jumpTo(at);
+      publishSelection();
+      publishSelectionSoon();
+      queueWorklistSave();
+      markDirty();
+      focusStem(at);
+      finishButton(button);
+      toast("已在第 " + (at + 1) + " 题位置新增一个空题位（未送 AI），请手输代码", "ok");
+      dock("已新增一个空题位（插入第 " + (at + 1) + " 位，未送 AI），请在中间栏手输题干/答案/解析后保存。");
+      return Promise.resolve(true);
+    }
+
     function run(action, crop, meta, button) {
       if (action === "ai_ocr") return boxOcr(meta && meta.index, crop, button);
       if (action === "solution_ocr") return boxSolution(meta && meta.index, crop, button);
       if (action === "split") return boxSplit(crop, meta, button);
+      if (action === "split_manual") return boxSplitManual(crop, meta, button);
       return Promise.resolve(false);
     }
 
@@ -427,7 +513,9 @@
       boxOcr: boxOcr,
       boxSolution: boxSolution,
       boxSplit: boxSplit,
+      boxSplitManual: boxSplitManual,
       // 测试/排障：纯函数直接暴露
+      blankQuestionDoc: blankQuestionDoc,
       newQuestionDoc: newQuestionDoc,
       emptyAnswerFor: emptyAnswerFor,
       extractSolutionPayload: extractSolutionPayload,

@@ -13,7 +13,7 @@ from jzo_plugin_sdk import wire
 from ...questions import store as questions
 from ..db import PendingError, PendingNotFound, connect
 
-_EDITABLE_FIELDS = ("type", "stem", "options", "answer", "solution")
+_EDITABLE_FIELDS = ("type", "stem", "options", "answer", "solution", "solutions")
 _QUESTION_TYPES = ("single_choice", "multiple_choice", "fill_blank", "solution",
                    "proof")
 _OPTION_KEYS = "ABCDEFGH"
@@ -21,6 +21,8 @@ _MAX_STEM = 50000
 _MAX_OPTION_CONTENT = 5000
 _MAX_ANSWER_CONTENT = 20000
 _MAX_FINAL = 2000
+_MAX_SOLUTIONS = 8
+_MAX_SOLUTION_TITLE = 80
 
 
 def _checked_text(value: Any, field: str, limit: int, *, empty: bool = True) -> str:
@@ -102,6 +104,39 @@ def _checked_answer(raw: Any) -> dict[str, Any] | None:
     return out
 
 
+def _checked_solutions(raw: Any) -> list[dict[str, Any]]:
+    """多解数组的字段级校验：1–8 条、正文 1–50000、标题 ≤80、最多一条主解。"""
+    if not isinstance(raw, list):
+        raise PendingError("solutions 必须是数组")
+    if len(raw) > _MAX_SOLUTIONS:
+        raise PendingError("解析最多 %d 条" % _MAX_SOLUTIONS)
+    out: list[dict[str, Any]] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise PendingError("每条解析必须是对象")
+        content = _checked_text(
+            item.get("content"), "解析 %d" % (index + 1), _MAX_STEM, empty=False)
+        entry: dict[str, Any] = {"content": content}
+        title = item.get("title")
+        if title is not None:
+            checked = _checked_text(title, "解析 %d 标题" % (index + 1),
+                                    _MAX_SOLUTION_TITLE)
+            if checked.strip():
+                entry["title"] = checked.strip()
+        flag = item.get("is_primary", False)
+        if not isinstance(flag, bool):
+            raise PendingError("解析 %d 的 is_primary 必须是布尔值" % (index + 1))
+        entry["is_primary"] = flag
+        out.append(entry)
+    if out:
+        primaries = [item for item in out if item["is_primary"]]
+        if len(primaries) > 1:
+            raise PendingError("最多只能有一条主解析")
+        if not primaries:
+            out[0]["is_primary"] = True
+    return out
+
+
 def update_document(pool_id: str, patch: Any) -> dict[str, Any]:
     """把老师在新题源码区的修改静默写回池内文档。
 
@@ -145,6 +180,15 @@ def update_document(pool_id: str, patch: Any) -> dict[str, Any]:
         if solution.strip():
             document["solution"] = solution
         else:
+            document.pop("solution", None)
+    if "solutions" in patch:
+        solutions = _checked_solutions(patch["solutions"])
+        if solutions:
+            document["solutions"] = solutions
+            primary = next(item for item in solutions if item["is_primary"])
+            document["solution"] = primary["content"]
+        else:
+            document.pop("solutions", None)
             document.pop("solution", None)
     # 手工改源码也是答案写入口：单选恰好 1 个、多选 2–8 个、字母在选项里；
     # 不合规就整次拒绝，绝不静默改题型或把残答案写回池子。

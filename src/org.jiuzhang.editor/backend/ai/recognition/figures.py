@@ -167,6 +167,9 @@ def _crop_png(image, bbox: tuple[int, int, int, int]) -> tuple[bytes, int, int]:
     # 扩到边框线外后再收一次口，保证新边缘不压墨。
     left, top, right, bottom = _expand_touching_ink(
         gray, threshold, width, height, left, top, right, bottom)
+    # 四条边最后统一再外扩 OUTER_PAD 像素：避免图形下沿/框线贴着裁片边被吃掉。
+    left, top, right, bottom = figure_frame.pad_outer(
+        width, height, left, top, right, bottom)
     crop = image.crop((left, top, right, bottom))
     if crop.mode not in ("RGB", "RGBA", "L", "LA", "P"):
         crop = crop.convert("RGB")

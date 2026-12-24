@@ -859,18 +859,19 @@
     }
 
     // ---------------------------------------------------------------- 装配
-    /** 只读条不许自己挂事件（契约），单题识别的点击统一由渲染容器委托。 */
-    function wireMetaAi() {
-      var body = dom.renderBodyEl;
-      if (!body || body.getAttribute("data-ai-wired") === "1") return;
+    /** 单题 AI 三钮现住源码卡片工具栏，点击统一在源码/渲染两栏上做事件委托。 */
+    function wireMetaAiBody(body) {
+      if (!body || !body.addEventListener || body.getAttribute("data-ai-wired") === "1") return;
       body.setAttribute("data-ai-wired", "1");
       body.addEventListener("click", function (event) {
         var node = event.target;
         while (node && node !== body) {
           if (node.classList && node.classList.contains("ed-q-meta-ai")) {
-            var mode = node.getAttribute("data-mode") || "ocr";
+            // 旧按钮写 data-mode="ocr"：原卷浮窗只认 ai_ocr，这里统一收口成 ai_ocr。
+            var raw = node.getAttribute("data-mode") || "ai_ocr";
+            var mode = raw === "ocr" ? "ai_ocr" : raw;
             var index = Number(node.getAttribute("data-index")) || 0;
-            if ((mode === "ocr" || mode === "solution_ocr")
+            if ((mode === "ai_ocr" || mode === "solution_ocr")
                 && typeof deps.onBoxAction === "function") {
               deps.onBoxAction(index, mode, node);
               return;
@@ -881,6 +882,10 @@
           node = node.parentNode;
         }
       });
+    }
+    function wireMetaAi() {
+      wireMetaAiBody(dom.renderBodyEl);
+      wireMetaAiBody(dom.sourceBodyEl);
     }
     function wireCanvas() {
       wireMetaAi();

@@ -25,14 +25,12 @@ from typing import Any, Callable
 
 from ..ai.platform import center as ai_center
 from jzo_plugin_sdk.config import plugins_dir
-from . import hardware, mineru_setup, model_prefs, vlm_setup
-from .layout import model_store
+from . import hardware, mineru_setup, model_prefs
 
 CATALOG_CAPABILITY = "models.catalog"
 CATALOG_FILENAME = "catalog.toml"
 # 规则集＝契约（同 capabilities 校验口径）：catalog 声明规则名，底座解释。
-RULES = ("import_probe", "weight_present", "task_assign",
-         "mineru_local", "vlm_local", "vram_gate", "blocked")
+RULES = ("task_assign", "mineru_local", "blocked")
 _AUTO_PREFS = {"disabled": [], "default_layout": "auto", "default_recognize": "auto",
                "auto_image_seat": "auto", "auto_formula_seat": "auto"}
 
@@ -100,39 +98,6 @@ def _verdict(state: str, detail: str, action: str = "", assigned: str = "") -> d
     return {"state": state, "detail": detail, "action": action, "assigned": assigned}
 
 
-def _rule_import_probe(item: dict[str, Any], ctx: dict[str, Any],
-                       hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
-    if _import_ok(str(item.get("probe") or "")):
-        return _verdict("ready", _say(item.get("ready_detail"), ctx))
-    return _verdict("degraded", _say(item.get("degraded_detail"), ctx),
-                    str(item.get("degraded_action") or ""))
-
-
-def _rule_weight_present(item: dict[str, Any], ctx: dict[str, Any],
-                         hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
-    store = str(item.get("store") or "full")
-    if store == "ocr_medium":
-        return _ocr_medium_verdict(item, ctx)
-    if model_store.present(store):
-        return _verdict("ready", _say(item.get("ready_detail"), ctx))
-    return _verdict("degraded", _say(item.get("degraded_detail"), ctx),
-                    str(item.get("degraded_action") or ""))
-
-
-def _ocr_medium_verdict(item: dict[str, Any], ctx: dict[str, Any]) -> dict[str, str]:
-    """RapidOCR·准权重档（2.20.0 卡§6）：安装态×权重在不在，动作 install_ocr。"""
-    from . import ocr_setup
-
-    install = ocr_setup.status()
-    if install.get("state") == "error":
-        filled = {**ctx, "message": install.get("message", "")}
-        return _verdict("blocked", _say(item.get("install_error_detail"), filled),
-                        "install_ocr")
-    if ocr_setup.weights_ready():
-        return _verdict("ready", _say(item.get("ready_detail"), ctx))
-    return _verdict("degraded", _say(item.get("degraded_detail"), ctx), "install_ocr")
-
-
 def _rule_task_assign(item: dict[str, Any], ctx: dict[str, Any],
                       hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
     task = str(item.get("task") or "")
@@ -164,71 +129,6 @@ def _rule_mineru_local(item: dict[str, Any], ctx: dict[str, Any],
     return _verdict("degraded", _say(item.get("missing_detail"), ctx), "install")
 
 
-def _rule_vlm_local(item: dict[str, Any], ctx: dict[str, Any],
-                    hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
-    """本地 VLM 座（2.20.0 卡§4/§5＋安装接线卡座5/6 多座）：装没装×本座权重×显存门；
-    显存不够不灰死安装，装好了就 CPU 慢兜底照跑（就绪＋披露），没装就引导安装。
-    badge/brief 是§5 活字：徽章按事实、简要一行带本机显存现算。"""
-    entry_id = str(item.get("combo_seat") or item.get("id") or "")
-    seat = entry_id.removeprefix("vlm_")
-    action = "install_vlm" if seat == "qwen" else "install_vlm_" + seat
-    need = int(item.get("min_vram") or 6)
-    vram = float(hw.get("vram_gb") or 0)
-    label = str(hw.get("vram_label") or "读不到")
-    install = vlm_setup.status(seat)
-    check = vlm_setup.health()
-    engine = str(check.get("engine") or "")
-    engine_label = {"cuda": "CUDA", "vulkan": "Vulkan", "cpu": "CPU"}.get(engine, engine)
-    filled = {**ctx, "vram_label": label, "min_vram": need,
-              "version": check.get("version") or "", "engine": engine,
-              "engine_label": engine_label}
-    if install.get("state") == "error":
-        filled["message"] = install.get("message", "")
-        verdict, badge = _verdict("blocked", _say(item.get("install_error_detail"), filled),
-                                  action), "安装失败"
-    elif check["state"] == "error":
-        filled["message"] = check["message"]
-        verdict, badge = _verdict("blocked", _say(item.get("broken_detail"), filled),
-                                  action), "安装残缺"
-    elif not check["ok"] or not vlm_setup.weights_ready(seat):
-        verdict, badge = _verdict("degraded", _say(item.get("missing_detail"), filled),
-                                  action), "未安装"
-    elif vram < need:
-        detail = _say(item.get("low_ready_detail")
-                      or "已安装·本机显存 {vram_label} 不足 {min_vram}G 门槛·CPU 慢兜底"
-                         "（比显卡慢一个数量级），也可改云端 AI OCR（花小钱、快）。", filled)
-        verdict = _verdict("ready", detail)
-        badge = "已安装·本机显存不足·CPU 慢兜底"
-    else:
-        verdict = _verdict("ready", _say(item.get("ready_detail"), filled))
-        badge = "已安装·就绪（%s）" % (engine_label or "CPU")
-    if vram < need:
-        filled["vram_verdict"] = "装了也只能 CPU 慢兜底"
-    elif engine in ("cuda", "vulkan"):
-        filled["vram_verdict"] = "显存够格，走 %s 显卡加速" % engine_label
-    else:
-        filled["vram_verdict"] = "显存够格，装完按真发动机包加速"
-    verdict["badge"] = badge
-    verdict["brief"] = _say(item.get("brief"), filled)
-    return verdict
-
-
-def _rule_vram_gate(item: dict[str, Any], ctx: dict[str, Any],
-                    hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
-    need = int(item.get("min_vram") or 6)
-    vram = float(hw.get("vram_gb") or 0)
-    label = str(hw.get("vram_label") or "读不到")
-    if vram < need:
-        filled = {**ctx, "vram_label": label, "min_vram": need}
-        return _verdict("blocked", _say(item.get("low_detail"), filled),
-                        str(item.get("low_action") or "assign"))
-    tier = hardware.tier_for(vram, tiers)
-    fits = str(tier.get("fits")) if tier else "入门档"
-    filled = {**ctx, "vram_label": label, "fits": fits}
-    return _verdict("blocked", _say(item.get("ok_detail"), filled),
-                    str(item.get("ok_action") or ""))
-
-
 def _rule_blocked(item: dict[str, Any], ctx: dict[str, Any],
                   hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
     return _verdict("blocked", _say(item.get("detail"), ctx),
@@ -236,12 +136,8 @@ def _rule_blocked(item: dict[str, Any], ctx: dict[str, Any],
 
 
 _HANDLERS: dict[str, Callable[..., dict[str, str]]] = {
-    "import_probe": _rule_import_probe,
-    "weight_present": _rule_weight_present,
     "task_assign": _rule_task_assign,
     "mineru_local": _rule_mineru_local,
-    "vlm_local": _rule_vlm_local,
-    "vram_gate": _rule_vram_gate,
     "blocked": _rule_blocked,
 }
 
@@ -353,13 +249,13 @@ def word_formula_seat() -> tuple[dict[str, Any] | None, str]:
         return None, "catalog [auto] 段没有给 formula_seat"
     if seat in ("mineru", "mineru_local"):
         # 在 entry_state/体检之前拦下：旧 prefs 若还指着 MinerU 也不碰它。
-        return None, "该座不适合 Word 单图公式，请改选云 AI OCR/本地 VLM"
+        return None, "该座不适合 Word 单图公式，请改选云端 AI OCR"
     entry = entry_state(seat, probe_hardware=False)
     if entry is None:
         return None, "公式图识别座「%s」不在模型目录" % seat
     steps = [str(step) for step in entry.get("plan_recognize") or []]
-    if not steps or steps[0] not in ("ai", "vlm_local"):
-        return None, "该座不适合 Word 单图公式，请改选云 AI OCR/本地 VLM"
+    if not steps or steps[0] not in ("ai",):
+        return None, "该座不适合 Word 单图公式，请改选云端 AI OCR"
     if not entry.get("enabled", True):
         return None, "公式图识别座「%s」已停用" % (entry.get("name") or seat)
     if entry.get("state") != "ready":

@@ -80,6 +80,8 @@ def stats() -> dict[str, Any]:
 
 
 def dashboard_stats() -> dict[str, Any]:
+    # 待审核池是中转站 pending.db（录题插件）的数据，不在本题库；看板经宿主
+    # pending.batch_list 通道实时汇总，这里只回报题库自己拥有的三个数。
     today = _today()
     with _session() as conn:
         total = int(conn.execute(
@@ -89,17 +91,11 @@ def dashboard_stats() -> dict[str, Any]:
             "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL"
             " AND substr(created_at, 1, 10) = ?", (today,)
         ).fetchone()[0])
-        pending = int(conn.execute(
-            "SELECT COUNT(DISTINCT question_id) FROM question_extensions"
-            " WHERE namespace = ? AND ext_key LIKE 'flags.%'",
-            (compat_ext.EXT_MIGRATION_KEY,),
-        ).fetchone()[0])
     return {
         "date": today,
         "total_questions": total,
         "today_added": today_added,
-        "pending_review": pending,
-        "stored_total": total - pending,
+        "stored_total": total,
     }
 
 

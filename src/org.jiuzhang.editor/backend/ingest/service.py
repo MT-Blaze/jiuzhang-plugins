@@ -768,7 +768,49 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
                             elapsed_seconds=elapsed_seconds(job_started),
                             ai_usage=ai_usage.tally_snapshot(job_tokens))
                     else:
-                        progress(f"{name} 没有可用的云端整卷识别模型，题目未自动生成，可在原卷视图手动新增切题", "warn")
+                        from .recognize import vision_whole
+
+                        if vision_whole.available(picked_recognize):
+                            progress(f"{name} 按云端 AI OCR 整页识图建题")
+                            outcome = await vision_whole.run(
+                                batch_id, name, data, page_images, route,
+                                on_progress=lambda text: progress(text))
+                            if outcome.get("ok"):
+                                scan_filled = True
+                                built = int(route.get("persisted_questions") or 0)
+                                missing = route.get("missing_question_nos") or []
+                                route["note"] = (
+                                    "已按云端 AI OCR 整页识图建 %d 题，可在原卷视图对照核对。"
+                                    % built)
+                                if missing:
+                                    route["note"] += "缺题：第 %s 题。" % "、".join(
+                                        str(number) for number in missing)
+                                route["phase"] = "done"
+                                route["done"] = True
+                                try:
+                                    from . import quality as ingest_quality
+                                    from .route import _stats_payload
+
+                                    latest = service.list_batch_questions(batch_id).get("items") or []
+                                    fresh = ingest_quality.triage_documents(
+                                        [item.get("question") for item in latest])
+                                    if int(fresh.get("total") or 0) > 0:
+                                        route["stats"] = _stats_payload(fresh, latest, route)
+                                except Exception:  # noqa: BLE001 - 统计读不通不打断返回
+                                    pass
+                                ledger_stats(
+                                    ledger, name, route,
+                                    elapsed_seconds=elapsed_seconds(job_started),
+                                    ai_usage=ai_usage.tally_snapshot(job_tokens))
+                            else:
+                                detail = str(outcome.get("detail") or "").strip()
+                                route["note"] = (
+                                    "云端 AI OCR 整页识图没建出题目"
+                                    + (("：" + detail) if detail else "")
+                                    + "。可在原卷视图手动新增切题。")
+                                progress(f"{name} {route['note']}", "warn")
+                        else:
+                            progress(f"{name} 没有可用的云端整卷识别模型，题目未自动生成，可在原卷视图手动新增切题", "warn")
                 finally:
                     whole_prefetch.discard(batch_id)
             if not scan_filled:
@@ -878,5 +920,6 @@ async def run_ingest_jobs(batch_id: str, jobs: list[dict[str, Any]],
     if guard():
         service.queue_meta_classify(batch_id)
         service.queue_exam_check(batch_id)
+        service.queue_evidence_review(batch_id)
     ai_usage.clear_sink()
     ai_usage.clear_tally()

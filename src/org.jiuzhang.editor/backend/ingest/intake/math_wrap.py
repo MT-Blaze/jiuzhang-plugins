@@ -28,12 +28,15 @@ _IMAGE_BLOCK_RE = re.compile(_IMAGE_BLOCK, re.I)
 # 表格整段保护：HTML 表格先由 ``tables.convert_html_tables`` 换成 tabular；
 # 转换失败留下的 HTML 表格也整段原样，绝不把 ``<td>`` 包进 ``$...$``。
 _TABLE_BLOCK = r"\\begin\{tabular\}[\s\S]*?\\end\{tabular\}|<table\b[\s\S]*?</table\s*>"
+# 已归一的小问标号（全角括号 + Unicode 罗马数字）：纯正文，绝不再包进 $...$。
+_ROMAN_LABEL = r"（[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ]）"
 # 原样保留的受保护片段：表格、作答位命令（可选 * 与可选 [...]/{..} 参数）、
-# 图片块、URL、Markdown 链接目标。
+# 图片块、URL、Markdown 链接目标、小问标号。
 _PROTECTED = re.compile(
     _TABLE_BLOCK +
     r"|\\(?:fillin|paren)(?![A-Za-z])\*?(?:\[[^\[\]]*\]|\{[^{}]*\})?"
     r"|" + _IMAGE_BLOCK +
+    r"|" + _ROMAN_LABEL +
     r"|https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+"
     r"|\]\([^()]*\)",
     re.I,
@@ -124,6 +127,8 @@ def _wrap_vars(text: str, offset: int, length: int,
 # 公式边界上的 ASCII 句读折成全角：math 内保持半角，公式外中文正文用全角。
 _BOUNDARY_PUNCT = {",": "，", ".": "。", ":": "：", ";": "；",
                    "?": "？", "!": "！"}
+# 普通文本段两端的句读（中英文）：包公式前先摘到 $...$ 外面，不包进数学段。
+_PLAIN_BOUNDARY_PUNCT = frozenset("，。；：、！？,.;:!?")
 
 
 def _fullwidth_boundary(text: str, after_math: bool, before_math: bool) -> str:
@@ -223,6 +228,19 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
         return segment
     if _OPTION_LABEL.search(core):
         return segment
+    # 中文句读不属于公式本体，留在 $...$ 外面：
+    # ``，DB = 3，`` → ``，$DB = 3$，``，不能包成 ``$，DB = 3，$``。
+    # 否则公式内外 $ 相邻（``$ $，``）时会被后续定界修补误合并，配对错位少一个 $。
+    left_punct = ""
+    while core and core[0] in _PLAIN_BOUNDARY_PUNCT:
+        left_punct += _BOUNDARY_PUNCT.get(core[0], core[0])
+        core = core[1:].lstrip()
+    right_punct = ""
+    while core and core[-1] in _PLAIN_BOUNDARY_PUNCT:
+        right_punct = _BOUNDARY_PUNCT.get(core[-1], core[-1]) + right_punct
+        core = core[:-1].rstrip()
+    if not core:
+        return segment
     core, tail = math_terms.split_sentence_tail(core)
     if not core:
         return segment
@@ -230,16 +248,17 @@ def _wrap_plain(segment: str, left_math: bool, right_math: bool) -> str:
     core = math_terms.normalize_math_content(core)
     interval = math_terms.normalize_interval(core)
     if interval:
-        return lead + "$" + interval + "$" + tail + trail
+        return lead + left_punct + "$" + interval + "$" + right_punct + tail + trail
     coord = math_terms.normalize_coordinate(core)
     if coord:
-        return lead + "$" + coord + "$" + tail + trail
+        return lead + left_punct + "$" + coord + "$" + right_punct + tail + trail
     parts = math_terms.split_parallel(core)
     if parts:
-        return lead + "，".join("$" + part + "$" for part in parts) + tail + trail
+        return (lead + left_punct + "，".join("$" + part + "$" for part in parts)
+                + right_punct + tail + trail)
     if not _has_plain_math_signal(core):
         return segment
-    return lead + "$" + core + "$" + tail + trail
+    return lead + left_punct + "$" + core + "$" + right_punct + tail + trail
 
 
 # ---------------------------------------------------------------------------
@@ -469,6 +488,18 @@ def _wrap_spans(text: str) -> list[tuple[int, int, bool]]:
 _DISPLAY_MATH_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
 
 
+def _collapse_stray_double_dollars(text: str) -> str:
+    """只修残留的畸形 ``$$``：``$a$$b$`` → ``$a$ $b$``，绝不二次配对块公式。"""
+    if "$$" not in text:
+        return text
+    out = re.sub(r"(\$[^$\n]+\$)\$(?=[^$\n]*\$)", r"\1 $", text)
+    if "$$" in out:
+        out = re.sub(r"\$\$(?=[^$\n]+\$)", "$", out)
+    if "$$" in out:
+        out = out.replace("$$", "$ $")
+    return out
+
+
 def flatten_display_math(text: str) -> str:
     """把 ``$$...$$`` 块公式收敛成行内 ``$...$``，不再让双美元定界符独行。
 
@@ -492,15 +523,7 @@ def flatten_display_math(text: str) -> str:
             previous_display_end = match.end()
         cursor = match.end()
     pieces.append(text[cursor:])
-    out = "".join(pieces)
-    if "$$" in out:
-        # 残留的畸形双美元：相邻行内公式 `$a$$b$` 拆成 `$a$ $b$`；缺单边定界的 `$$x$` 收敛成 `$x$`。
-        out = re.sub(r"(\$[^$\n]+\$)\$(?=[^$\n]*\$)", r"\1 $", out)
-    if "$$" in out:
-        out = re.sub(r"\$\$(?=[^$\n]+\$)", "$", out)
-    if "$$" in out:
-        out = out.replace("$$", "$ $")
-    return out
+    return _collapse_stray_double_dollars("".join(pieces))
 
 
 _BARE_LATIN_RE = re.compile(
@@ -545,6 +568,15 @@ def wrap_solution_letters(text: str) -> str:
     return "".join(pieces)
 
 
+def _append_math_piece(pieces: list[str], piece: str) -> None:
+    """拼接前拦住相邻 ``$$``：前段收尾/后段开头都是单 ``$`` 时留一个空格。"""
+    if (pieces and piece and pieces[-1].endswith("$")
+            and not pieces[-1].endswith("$$")
+            and piece.startswith("$") and not piece.startswith("$$")):
+        pieces.append(" ")
+    pieces.append(piece)
+
+
 def wrap_math_text(text: str) -> str:
     """解析 / 答案字段的包裹入口：已有公式段归一，段外裸 LaTeX 补定界符。"""
     if not isinstance(text, str) or not text:
@@ -560,14 +592,15 @@ def wrap_math_text(text: str) -> str:
         cursor = 0
         for start, end, _unclosed in spans:
             if cursor < start:
-                pieces.append(_wrap_field_text(text[cursor:start]))
-            pieces.append(_normalize_span(text[start:end]))
+                _append_math_piece(pieces, _wrap_field_text(text[cursor:start]))
+            _append_math_piece(pieces, _normalize_span(text[start:end]))
             cursor = end
         if cursor < len(text):
-            pieces.append(_wrap_field_text(text[cursor:]))
+            _append_math_piece(pieces, _wrap_field_text(text[cursor:]))
         out = _restore_tables("".join(pieces), tables)
+    out = _collapse_stray_double_dollars(out)
     out = wrap_solution_letters(out)
-    return flatten_display_math(out)
+    return _collapse_stray_double_dollars(out)
 
 
 def _wrap_gap(gap: str, after_math: bool, before_math: bool) -> str:
@@ -679,9 +712,8 @@ def apply_math_fields(document: dict) -> None:
     """只处理解析与答案（读库展示与落库前的同一口径，重复执行不变）。"""
     if not isinstance(document, dict):
         return
-    solution = document.get("solution")
-    if isinstance(solution, str) and solution:
-        document["solution"] = wrap_math_text(solution)
+    from . import solution_fields
+    solution_fields.map_texts(document, wrap_math_text)
     answer = document.get("answer")
     if isinstance(answer, dict):
         kind = str(answer.get("kind") or "").strip()

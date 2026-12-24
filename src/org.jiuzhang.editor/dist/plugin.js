@@ -73,7 +73,6 @@
     setMode: function () { return uiBatches.setMode.apply(uiBatches, arguments); },
   });
   var closeModal = uiModal.closeModal, openModal = uiModal.openModal;
-  var uiModel = window.JzoEditorModel.create({ dom: dom, dock: dock, dockWarn: dockWarn, hostCall: hostCall, openModal: openModal, closeModal: closeModal });
 
   // 查重拦截的画布侧对比浮层（军令 #31）：只画两侧渲染，裁决动作全在辅助栏。
   var uiDup = window.JzoEditorDup.create({
@@ -364,6 +363,8 @@
     refreshRow: function () { return uiColumns.refreshRow.apply(uiColumns, arguments); },
     refreshSourceCell: function () { return uiColumns.refreshSourceCell.apply(uiColumns, arguments); },
     markDirty: function () { return uiColumns.markDirty.apply(uiColumns, arguments); },
+    publishSelectionSoon: publishSelectionSoon,
+    queueWorklistSave: queueWorklistSave,
     // 循环引用：重新切图画板归更下面的 uiIllustration，点击时才取。
     recropImage: function () { return uiIllustration.openReplaceBoard.apply(uiIllustration, arguments); },
   }) : null;
@@ -388,6 +389,7 @@
     // 循环引用：openCrop 归更下面的 uiCrop，本块排得靠前，只能等它就位后再取。
     openCrop: function () { return uiCrop.openCrop.apply(uiCrop, arguments); },
     parseExamSource: parseExamSource,
+    examSource: coreExamSource,
     publishSelection: publishSelection,
     publishSelectionSoon: publishSelectionSoon,
     queueWorklistSave: queueWorklistSave,
@@ -403,9 +405,8 @@
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
     modules: function () { return engineModules(); },
     onAiIdentify: function () { return uiAiCopilot.runSingle.apply(uiAiCopilot, arguments); },
-    onScreenshot: function (index, button) {
-      return uiOriginActions.openBox("solution_ocr", { index: index, button: button });
-    },
+    // 未入池的新草稿（空题位 / AI 新建未落池）点【保存】：先存进待审池。
+    onSaveDraft: function (index) { return saveDraftItem(index); },
     // 原卷页失败徽标（可整块下架）。
     renderPageFailure: uiFailureSurface.renderPageBadge,
     toast: toast,
@@ -475,10 +476,35 @@
     writeMeta: function () { return coreSave.applyMetaPatch.apply(coreSave, arguments); },
   });
 
+  // 未入池的新草稿（空题位 / AI 新建未落池）点【保存】：先在画布这一帧静默存进
+  // 待审池，拿到 p_ 号后再由下一次【保存】走入库；空题干等校验不过就如实报错。
+  function saveDraftItem(index) {
+    var item = coreState.state.items[index];
+    if (!item) return Promise.resolve(false);
+    if (!uiAiCopilot || typeof uiAiCopilot.stashQuietly !== "function") {
+      dockWarn("存进待审池失败：暂存通道没有接上。");
+      return Promise.resolve(false);
+    }
+    return Promise.resolve(uiAiCopilot.stashQuietly(index)).then(function (result) {
+      if (!result) return false;
+      toast("已存进待审池（池子编号 " + (item.pendingId || "—") + "），再点【保存】可存入主库。", "ok");
+      dock("一道新题已存进中转站（待审核池）。");
+      publishSelectionSoon();
+      queueWorklistSave();
+      return true;
+    }, function (error) {
+      var message = (error && error.message) || "未知原因";
+      toast("存进待审池失败：" + message, "error");
+      dockWarn("存进待审池失败：" + message, errorDetail(error));
+      return false;
+    });
+  }
+
   // 原卷浮窗框选后的 AI 动作（识题 / 截图解析 / 新增切题）。
   var uiAiBox = window.JzoEditorAiBox.create({
     coreState: coreState, hostCall: hostCall, toast: toast, dock: dock, dockWarn: dockWarn,
-    errorDetail: errorDetail, parseExamSource: parseExamSource, buildExamSource: buildExamSource,
+    errorDetail: errorDetail, parseExamSource: parseExamSource, examSource: coreExamSource,
+    buildExamSource: buildExamSource,
     makeItem: makeItem, replaceField: replaceField, metaFor: metaFor, markDirty: uiColumns.markDirty,
     refreshRow: uiColumns.refreshRow, refreshQMeta: uiColumns.refreshQMeta,
     writeBackSourceText: uiColumns.writeBackSourceText, renderAll: uiColumns.renderAll,
@@ -498,7 +524,6 @@
     el: el,
     errorDetail: errorDetail,
     hostCall: hostCall,
-    modelGate: uiModel.ensureLayoutModel,
     panelSay: panelSay,
     publish: publish,
     refreshBatches: refreshBatches,
@@ -521,7 +546,6 @@
     coreState: coreState,
     openView: uiModal.openView, closeView: uiModal.closeView,
     openAiConfig: uiAiCopilot.openConfig,
-    downloadModel: uiModel.startFullDownload,
     applyEngines: uiIntake.applyRegistry,
   }) : null;
 
@@ -855,6 +879,8 @@
     // 画布题块上的单题两钮（2026-12-04）：发令在画布，执行与二次确认在辅助栏。
     onCanvasApproveOne: uiApprove.onApproveFromCanvas,
     onCanvasDeleteOne: uiApprove.onDeleteFromCanvas,
+    // 未入池的新草稿在辅助栏确认删除后，由画布本地撤题。
+    onCanvasRemoveLocal: uiColumns.removeLocalItem,
     // 原卷浮窗显隐双向同步：画布回投辅助栏；辅助栏发令画布显示/隐藏。
     onOriginState: function (open) { uiFormat.setOriginButton(open); },
     applyOrigin: function (open) { if (uiOriginViewer) uiOriginViewer.setOpen(open); },

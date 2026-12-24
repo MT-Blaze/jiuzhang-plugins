@@ -312,6 +312,24 @@ class ApplyDocumentTest(unittest.TestCase):
         self.assertIn("$-2 < 2m < 1$ 或 $-2 < m + 1 < 1$", out)
         self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
 
+    def test_punctuation_around_existing_math_stays_outside_dollars(self) -> None:
+        """B-082 Q21：已有公式之间的「，DB = 3，」句读不能被包进 $...$。
+
+        旧行为包成 ``$CD = \\frac{3}{5}$ $，DB = 3，$``，``$ $，`` 被后续定界修补
+        误合并后少一个 ``$``，后面整句公式错位。
+        """
+        raw = ("已知点 C, D 为线段 AB 上的点，点 P 为 A, B 所在平面内任意一点，"
+               "AC = 1， $CD = \\frac{3}{5}$ ，DB = 3， $\\angle APC = \\angle DPB$")
+        out = math_wrap.wrap_text(raw)
+        self.assertIn("$DB = 3$", out, "DB = 3 必须成对包进 $...$：" + out)
+        self.assertNotIn("$，DB", out, "全角逗号不能被包进公式：" + out)
+        self.assertNotIn("$ $，", out, "不能拼出相邻的 $ $，让定界修补配错：" + out)
+        self.assertEqual(out.count("$") % 2, 0, "$ 必须成对：" + out)
+        # 第二遍把紧贴公式的 ASCII 逗号折成全角，之后稳定。
+        out = math_wrap.wrap_text(out)
+        self.assertIn("$CD = \\frac{3}{5}$ ，$DB = 3$， $\\angle APC = \\angle DPB$", out)
+        self.assertEqual(math_wrap.wrap_text(out), out, "二遍后必须幂等")
+
     def test_math_field_wrap_never_crosses_newline(self) -> None:
         """原始 MinerU 文本里裸式子逐行出现：行内 $ 绝不跨行包，不能造出落单 $。"""
         raw = ("结合上问可知:\n\n"
@@ -324,6 +342,49 @@ class ApplyDocumentTest(unittest.TestCase):
             if line.strip() and "$$" not in line:
                 self.assertEqual(line.count("$") % 2, 0, "每行 $ 必须成对：" + line)
         self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
+
+    def test_two_rt_triangle_mentions_never_form_double_dollar_or_swallow_lines(self) -> None:
+        """两处 ``Rt$\\triangle`` 不得拼出相邻 ``$$``，也不能被二次配对吞掉中间行。"""
+        raw = ("在 Rt$\\triangle ADE$ 中，设 $x=1$。\n\n"
+               "在 Rt$\\triangle ABH$ 中，设 $y=2$。")
+        out = math_wrap.wrap_math_text(raw)
+        self.assertNotIn("$$", out, out)
+        self.assertNotIn("$Rt$\\triangle", out, "不能留下三个 $ 的断公式：" + out)
+        self.assertEqual(out.count("\n"), raw.count("\n"), "段落换行不能被吞：" + out)
+        self.assertIn("$\\triangle ADE$", out)
+        self.assertIn("$\\triangle ABH$", out)
+        for line in out.splitlines():
+            if line.strip():
+                self.assertEqual(line.count("$") % 2, 0, "每行 $ 必须成对：" + line)
+        self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
+
+    def test_single_rt_triangle_does_not_form_adjacent_double_dollar(self) -> None:
+        out = math_wrap.wrap_math_text("在 Rt$\\triangle PBE$ 中， $PE=\\sqrt{1-x^{2}}$ ，")
+        self.assertNotIn("$$", out, out)
+        self.assertNotIn("$Rt$\\triangle", out, out)
+        self.assertEqual(out.count("$") % 2, 0, out)
+        self.assertEqual(math_wrap.wrap_math_text(out), out, "必须幂等")
+
+    def test_normalized_roman_labels_are_not_wrapped_back_into_math(self) -> None:
+        """已归一的小问标号 ``（Ⅰ）`` 是纯正文，段落包裹与解析包裹都不许再包回 $...$。"""
+        cases = {
+            "（Ⅰ）A = 2": "（Ⅰ）$A = 2$",
+            "（Ⅰ）若 A = 2": "（Ⅰ）若 $A = 2$",
+            "（Ⅰ）A, B": "（Ⅰ）$A$，$B$",
+            "（Ⅰ）求角 $A$": "（Ⅰ）求角 $A$",
+            "（Ⅰ） 5 （Ⅱ）": "（Ⅰ） 5 （Ⅱ）",
+            "（Ⅰ） $\\dfrac{4}{5}$ （Ⅱ） $\\dfrac{2}{5}$":
+                "（Ⅰ） $\\dfrac{4}{5}$ （Ⅱ） $\\dfrac{2}{5}$",
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                wrapped = math_wrap.wrap_text(source)
+                self.assertEqual(wrapped, expected)
+                self.assertNotIn("$（Ⅰ）", wrapped)
+                self.assertNotIn("$（Ⅱ）", wrapped)
+                self.assertEqual(math_wrap.wrap_math_text(source), expected)
+                self.assertEqual(math_wrap.wrap_text(expected), expected)
+                self.assertEqual(math_wrap.wrap_math_text(expected), expected)
 
 
 if __name__ == "__main__":

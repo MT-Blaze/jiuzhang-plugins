@@ -4,55 +4,92 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>组卷排版</title>
-  <link rel="stylesheet" href="plugin.css">
+  <link rel="stylesheet" href="layout.css">
+  <link rel="stylesheet" href="cards.css">
+  <link rel="stylesheet" href="paper.css">
 </head>
 <body>
-  <div id="root" class="pg-root" hidden>
-    <header class="pg-top">
+  <div id="pgBoot" class="pg-boot" role="status">正在加载组卷排版…</div>
+
+  <div id="pgApp" class="pg-app" hidden>
+    <header class="pg-topbar" aria-label="组卷顶部栏">
       <div class="pg-brand">
-        <h1>组卷排版</h1>
-        <p class="pg-sub">题篮 → A4 练习卷 · 自动分页 · 公式本地渲染</p>
+        <span class="pg-brand-mark" aria-hidden="true">卷</span>
+        <div><strong>组卷排版</strong><small>筛选 · 入篮 · 卷面 · LaTeX 成品</small></div>
       </div>
-      <label class="pg-title-field">
-        <span>卷名</span>
-        <input id="pgTitle" type="text" maxlength="48" value="九章算子 · 数学练习卷" aria-label="试卷标题">
-      </label>
-      <div class="pg-actions">
-        <button type="button" id="pgReflow" class="pg-btn">重新排版</button>
-        <button type="button" id="pgPrint" class="pg-btn">打印 / PDF</button>
-        <button type="button" id="pgClear" class="pg-btn pg-btn-ghost">清空题篮</button>
+      <div class="pg-search-wrap">
+        <label class="pg-search">
+          <span aria-hidden="true">⌕</span>
+          <input id="pgSearchInput" type="search" maxlength="100" placeholder="空格多词 AND，或输入 #题号" aria-label="搜索组卷题库">
+        </label>
+        <button type="button" class="pg-btn" data-popover-toggle="filter" aria-expanded="false">筛选</button>
+        <button type="button" class="pg-btn" data-popover-toggle="meta" aria-expanded="false">试卷信息</button>
+        <button type="button" class="pg-btn" data-popover-toggle="ai" aria-expanded="false">AI 选题</button>
+        <button type="button" class="pg-btn" data-popover-toggle="blueprint" aria-expanded="false">分组配题</button>
+      </div>
+      <div class="pg-top-actions">
+        <button type="button" class="pg-btn pg-btn-primary" id="pgRecordsToggle">试卷记录</button>
+        <button type="button" class="pg-btn" id="pgWorkspaceToggle" hidden>返回组卷工作台</button>
       </div>
     </header>
+    <div id="pgChips" class="pg-chips" hidden></div>
 
-    <div class="pg-meta">
-      <span id="pgMetrics" data-render-ms="" data-pages="" data-questions="">等待题篮…</span>
-      <span class="pg-legend">A4 210×297mm · 页内安全区 · 公式不跨页</span>
+    <div id="pgPopovers" class="pg-popovers" hidden>
+      <section id="pgFilterPanel" class="pg-popover pg-popover-wide" hidden aria-label="筛选试题"></section>
+      <section id="pgMetaPanel" class="pg-popover" hidden aria-label="试卷信息"></section>
+      <section id="pgAiPanel" class="pg-popover pg-popover-wide" hidden aria-label="AI 选题"></section>
+      <section id="pgBlueprintPanel" class="pg-popover pg-popover-wide" hidden aria-label="分组配题"></section>
     </div>
 
-    <main class="pg-shell">
-      <aside class="pg-side" aria-label="题篮题目">
-        <div class="pg-side-head">
-          <h2>题篮 <span id="pgCount">0</span></h2>
-          <button type="button" id="pgRefresh" class="pg-mini">刷新</button>
-        </div>
-        <ol id="pgList" class="pg-list"></ol>
-        <p id="pgEmpty" class="pg-empty">题篮是空的。去「真题题库」点几道题的「入篮」，这里会自动出现。</p>
+    <main id="pgMain" class="pg-main" hidden>
+      <aside id="pgLeftCol" class="pg-left-col" aria-label="题目资源">
+        <div id="pgLeft" class="pg-left"></div>
       </aside>
-
-      <section class="pg-preview" id="pgPreview" aria-label="A4 预览">
-        <div id="pgPages" class="pg-pages pg-doc" data-density="normal"></div>
-      </section>
+      <div id="pgResizer" class="pg-resizer" role="separator" tabindex="0" aria-orientation="vertical"
+           aria-label="拖动调整题目资源与卷面宽度" aria-valuemin="32" aria-valuemax="62" aria-valuenow="45">
+        <span class="pg-resizer-grip" aria-hidden="true"></span>
+      </div>
+      <section id="pgRight" class="pg-right-col" aria-label="卷面工作区"></section>
     </main>
 
-    <div id="pgMeasure" class="pg-measure" aria-hidden="true"></div>
-    <div id="pgToast" class="pg-toast" role="status" aria-live="polite" data-show="false"></div>
+    <section id="pgRecords" class="pg-records" aria-label="试卷记录" hidden></section>
   </div>
+
+  <div id="auxRoot" class="pg-aux" hidden></div>
+
+  <div id="pgModal" class="pg-modal" hidden aria-hidden="true">
+    <div id="pgModalCard" class="pg-modal-card" role="dialog" aria-modal="true" aria-labelledby="pgModalTitle">
+      <header class="pg-modal-head">
+        <h2 id="pgModalTitle">提示</h2>
+        <button type="button" id="pgModalClose" class="pg-icon-btn" aria-label="关闭对话框">×</button>
+      </header>
+      <div id="pgModalBody" class="pg-modal-body"></div>
+      <p id="pgModalError" class="pg-modal-error" role="alert" hidden></p>
+      <footer class="pg-modal-foot">
+        <button type="button" id="pgModalCancel" class="pg-btn">取消</button>
+        <button type="button" id="pgModalConfirm" class="pg-btn pg-btn-primary">确定</button>
+      </footer>
+    </div>
+  </div>
+
+  <div id="pgToast" class="pg-toast" role="status" aria-live="polite" hidden></div>
 
   <script src="/static/vendor/mathjax/jzo_mathjax.js"></script>
   <script src="/static/vendor/mathjax/tex-svg-full.js"></script>
-  <!-- 加载次序 = 依赖次序：富文本 → 排版引擎 → 装配层（PLUGIN_SPEC §2.8.1） -->
-  <script src="ui_rich.js"></script>
-  <script src="core_layout.js"></script>
+  <!-- 加载次序 = 依赖次序 -->
+  <script src="core_defaults.js"></script>
+  <script src="core_host.js"></script>
+  <script src="core_render.js"></script>
+  <script src="core_selection.js"></script>
+  <script src="core_actions.js"></script>
+  <script src="core_store.js"></script>
+  <script src="ui_modal.js"></script>
+  <script src="ui_filter.js"></script>
+  <script src="ui_blueprint.js"></script>
+  <script src="ui_stream.js"></script>
+  <script src="ui_sheet.js"></script>
+  <script src="ui_records.js"></script>
+  <script src="ui_aux.js"></script>
   <script src="plugin.js"></script>
 </body>
 </html>

@@ -182,10 +182,23 @@ def _answer(conn: sqlite3.Connection, question_id: str, qtype: str, options: lis
     return {"kind": kind, "content": content, "final": content[:2000]}
 
 
-def _solution(conn: sqlite3.Connection, question_id: str) -> str:
-    row = _fetchone(conn, "SELECT content FROM question_solutions WHERE question_id = ? "
-                          "ORDER BY is_primary DESC, sort_order, id LIMIT 1", (question_id,))
-    return str(row["content"]) if row is not None else ""
+def _solution_rows(conn: sqlite3.Connection, question_id: str) -> list[dict[str, Any]]:
+    """一题的全部解析（按 sort_order、id）；旧库没有 title 列时按无标题读。"""
+    rows = _fetch(conn, "SELECT title, content, is_primary FROM question_solutions "
+                        "WHERE question_id = ? ORDER BY sort_order, id", (question_id,))
+    if not rows:
+        rows = _fetch(conn, "SELECT content, is_primary FROM question_solutions "
+                            "WHERE question_id = ? ORDER BY sort_order, id", (question_id,))
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        item: dict[str, Any] = {}
+        title = _value(row, "title")
+        if title is not None and str(title).strip():
+            item["title"] = str(title)
+        item["content"] = str(_value(row, "content") or "")
+        item["is_primary"] = bool(_value(row, "is_primary"))
+        result.append(item)
+    return result
 
 
 def _taxonomy(conn: sqlite3.Connection, question_id: str) -> dict | None:
@@ -409,9 +422,16 @@ def _assemble_one(conn: sqlite3.Connection, row: Any, *, stem_row: Any,
     answer = _answer(conn, question_id, qtype, options)
     if answer:
         document["answer"] = answer
-    solution = _solution(conn, question_id)
+    solution_rows = _solution_rows(conn, question_id)
+    primary_row = next(
+        (row for row in solution_rows if row.get("is_primary")),
+        solution_rows[0] if solution_rows else None)
+    solution = str(primary_row["content"]) if primary_row is not None else ""
     if solution:
         document["solution"] = solution
+    if len(solution_rows) > 1 or (
+            len(solution_rows) == 1 and solution_rows[0].get("title")):
+        document["solutions"] = solution_rows
     taxonomy = _taxonomy(conn, question_id)
     if taxonomy:
         document["taxonomy"] = taxonomy

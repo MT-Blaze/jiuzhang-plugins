@@ -10,7 +10,7 @@ import unicodedata
 import zipfile
 from typing import Any
 
-from . import boundaries, exam_zh, math_wrap, notation, solutions
+from . import boundaries, exam_zh, math_wrap, notation, solution_split, solutions
 from .answer_apply import apply_entry, match_choice_keys
 from .docx_extract import DocxExtract, extract_docx_document_full
 from jzo_plugin_sdk.content import dollar_number, question_parser, question_text, unit_norm
@@ -207,7 +207,7 @@ def _strip_multi_marks(text: str) -> str:
 def _document(stem: str, options: list[dict[str, str]], answer_text: str,
               blanks: int, solution: str = "", question_no: str = "",
               warnings: list[str] | None = None, section: str = "",
-              difficulty: str = "") -> dict[str, Any]:
+              difficulty: str = "", solutions: list[dict[str, str]] | None = None) -> dict[str, Any]:
     """按解析结果拼一道**契约口径**的题目文档。
 
     ``section`` 是整卷扫描时跟踪到的大题题型（权威判据）；空串才退回按选项/
@@ -316,8 +316,29 @@ def _document(stem: str, options: list[dict[str, str]], answer_text: str,
         warnings.extend(polished["warnings"])
         document["solution"] = notation.clean(
             question_parser.normalize_latex(polished["text"]))
+    clean_solutions: list[dict[str, Any]] = []
+    for entry in (solutions or []):
+        if not isinstance(entry, dict):
+            continue
+        content = str(entry.get("content") or "").strip()
+        if not content:
+            continue
+        polished = question_text.clean_recognized_text(content, "", "解析")
+        warnings.extend(polished["warnings"])
+        cleaned = notation.clean(question_parser.normalize_latex(polished["text"]))
+        item: dict[str, Any] = {
+            "content": cleaned, "is_primary": not clean_solutions}
+        title = str(entry.get("title") or "").strip()
+        if title:
+            item["title"] = title
+        clean_solutions.append(item)
+    if clean_solutions:
+        document["solutions"] = clean_solutions
+        document["solution"] = clean_solutions[0]["content"]
     if question_no:
         document["source"] = {"question_no": question_no}
+    # OCR 原文里明确分了「解法一/解法二」：先拆成多解再走统一包装。
+    solution_split.apply_split(document)
     # 裸数学保守包 $...$：只处理题干与选项，在单位归一之前补一次。
     math_wrap.apply_document(document)
     # 全部识别/文字直取路径都从这里出最终题目 dict：单位归一只做这一遍。
@@ -359,7 +380,9 @@ def _document_from_exam_zh(block: dict[str, Any],
     options = [{"key": chr(ord("A") + index), "content": item}
                for index, item in enumerate(choices)]
     blanks = question_parser.count_blanks(stem)
-    return _document(stem, options, answer_text, blanks, analysis, warnings=warnings)
+    solutions = block.get("solutions") if isinstance(block.get("solutions"), list) else []
+    return _document(stem, options, answer_text, blanks, analysis,
+                     warnings=warnings, solutions=solutions)
 
 
 def _split_numbered(text: str) -> list[tuple[str, str, str]]:

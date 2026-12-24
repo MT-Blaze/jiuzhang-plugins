@@ -182,30 +182,54 @@
     return String(text == null ? "" : text).replace(IMAGE_MATH_RE, "$1");
   }
 
-  // 行内公式紧贴汉字时补一个显示间距（2026-12-09 用户指认：选项「$-2$或$3$」
-  // 渲染成「−2或3」贴死）。只给公式 span 挂类、由 CSS 留白，源码文本一字不动：
-  //   · 汉字直接顶在公式左/右侧 —— 挂 .ed-math-gap-l / .ed-math-gap-r（0.3em）；
-  //   · 源码里本来就有空格，或公式紧挨着标点（，。、；：等）—— 不挂，免得双倍
-  //     留白或把标点推离公式。
+  // 行内公式与相邻文字/字母/数字之间始终留 0.3em 间距（2026-12-19 口径）：
+  // 不管源码里 $ 两侧有没有空格，渲染结果统一都留间距；源码空格只在渲染副本里
+  // 吃掉，绝不回写 item.source：
+  //   · 相邻字符是汉字/英文字母/数字/希腊字母 —— 挂 .ed-math-gap-l / .ed-math-gap-r；
+  //   · 相邻字符是标点（，。、；：！？括号等）或行首行尾 —— 不挂，标点保持紧贴；
+  //   · 源码公式两侧的空格/制表符统一去掉，避免「有空格 + 补间距」变成双倍留白。
   // 题干、选项、答案解析、查重对比都走 appendRich，这一处口径全站生效。
-  var CJK_GAP_RE = /[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
-  function edgeIsCjk(text, atEnd) {
-    if (!text) return false;
-    return CJK_GAP_RE.test(text.charAt(atEnd ? text.length - 1 : 0));
+  var WORD_GAP_RE = /[\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaffA-Za-z0-9\u00c0-\u024f\u0370-\u03ff\uff10-\uff19\uff21-\uff3a\uff41-\uff5a]/;
+  function isGapWordChar(char) {
+    return Boolean(char) && WORD_GAP_RE.test(char);
+  }
+  function trimTrailingEdgeSpace(node) {
+    if (!node || node.nodeType !== 3) return;
+    var value = String(node.nodeValue == null ? "" : node.nodeValue);
+    var next = value.replace(/[ \t\u00a0\u3000]+$/, "");
+    if (next !== value) node.nodeValue = next;
+  }
+  function trimLeadingEdgeSpace(node) {
+    if (!node || node.nodeType !== 3) return;
+    var value = String(node.nodeValue == null ? "" : node.nodeValue);
+    var next = value.replace(/^[ \t\u00a0\u3000]+/, "");
+    if (next !== value) node.nodeValue = next;
   }
   function markMathGaps(parent) {
-    var nodes = parent.childNodes || [];
+    var nodes = Array.prototype.slice.call(parent.childNodes || []);
     for (var i = 0; i < nodes.length; i++) {
       var node = nodes[i];
       if (!node || node.nodeType !== 1 || !node.classList ||
           !node.classList.contains("ed-math")) continue;
-      var prev = node.previousSibling;
-      var next = node.nextSibling;
-      if (prev && prev.nodeType === 3 && edgeIsCjk(prev.nodeValue, true)) {
-        node.classList.add("ed-math-gap-l");
+      if (typeof node.classList.remove === "function") {
+        node.classList.remove("ed-math-gap-l");
+        node.classList.remove("ed-math-gap-r");
       }
-      if (next && next.nodeType === 3 && edgeIsCjk(next.nodeValue, false)) {
-        node.classList.add("ed-math-gap-r");
+      var prev = node.previousSibling;
+      if (prev && prev.nodeType === 3) {
+        trimTrailingEdgeSpace(prev);
+        var prevText = String(prev.nodeValue == null ? "" : prev.nodeValue);
+        if (isGapWordChar(prevText.charAt(prevText.length - 1))) {
+          node.classList.add("ed-math-gap-l");
+        }
+      }
+      var next = node.nextSibling;
+      if (next && next.nodeType === 3) {
+        trimLeadingEdgeSpace(next);
+        var nextText = String(next.nodeValue == null ? "" : next.nodeValue);
+        if (isGapWordChar(nextText.charAt(0))) {
+          node.classList.add("ed-math-gap-r");
+        }
       }
     }
   }
@@ -272,14 +296,147 @@
     parent.appendChild(span);
   }
 
-  /** tabular 正文 → 行×单元格；`\\hline` 是装饰，`\\` 是行分隔。 */
+  /** 从 start 处读一段平衡 `{...}`；返回 {inner, end}，认不出返回 null。 */
+  function readBraceGroup(text, start) {
+    var i = start;
+    while (i < text.length && /\s/.test(text.charAt(i))) i += 1;
+    if (text.charAt(i) !== "{") return null;
+    var depth = 0;
+    var begin = i + 1;
+    for (; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      if (ch === "\\" && i + 1 < text.length) { i += 1; continue; }
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) return { inner: text.slice(begin, i), end: i + 1 };
+      }
+    }
+    return null;
+  }
+
+  /** 跳过可选的 `[...]` 参数（multirow 的 vpos/bigstruts/vmove）。 */
+  function skipBracketArg(text, start) {
+    var i = start;
+    while (i < text.length && /\s/.test(text.charAt(i))) i += 1;
+    if (text.charAt(i) !== "[") return i;
+    var close = text.indexOf("]", i + 1);
+    return close >= 0 ? close + 1 : i;
+  }
+
+  /** 单元格 → {text, rowspan, colspan}；识别入库保留的 \multicolumn / \multirow。 */
+  function parseTableCell(raw) {
+    var text = String(raw == null ? "" : raw).trim();
+    var rowspan = 1;
+    var colspan = 1;
+    for (;;) {
+      var multi = /^\\multicolumn\b/.exec(text);
+      if (multi) {
+        var countGroup = readBraceGroup(text, multi[0].length);
+        var specGroup = countGroup ? readBraceGroup(text, countGroup.end) : null;
+        var bodyGroup = specGroup ? readBraceGroup(text, specGroup.end) : null;
+        if (bodyGroup) {
+          var span = parseInt(countGroup.inner, 10);
+          if (span > 1) colspan = Math.max(colspan, Math.min(span, 1000));
+          text = bodyGroup.inner.trim();
+          continue;
+        }
+      }
+      var row = /^\\multirow\b/.exec(text);
+      if (row) {
+        var afterPos = skipBracketArg(text, row[0].length);
+        var rowsGroup = readBraceGroup(text, afterPos);
+        if (rowsGroup) {
+          var afterWidth = skipBracketArg(text, rowsGroup.end);
+          var widthGroup = readBraceGroup(text, afterWidth);
+          if (widthGroup) {
+            var bodyStart = skipBracketArg(text, widthGroup.end);
+            var spanBody = readBraceGroup(text, bodyStart);
+            if (spanBody) {
+              var spanRows = parseInt(rowsGroup.inner, 10);
+              if (spanRows > 1) rowspan = Math.max(rowspan, Math.min(spanRows, 1000));
+              text = spanBody.inner.trim();
+              continue;
+            }
+          }
+        }
+      }
+      break;
+    }
+    return { text: text, rowspan: rowspan, colspan: colspan };
+  }
+
+  /** tabular 正文 → 行文本；`\\` 只在花括号与公式外当行分隔。 */
+  function splitTabularRows(body) {
+    var rows = [];
+    var buf = "";
+    var depth = 0;
+    var inMath = false;
+    var text = String(body == null ? "" : body);
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      if (ch === "\\" && i + 1 < text.length) {
+        var nxt = text.charAt(i + 1);
+        if (nxt === "\\" && !inMath && depth === 0) {
+          rows.push(buf);
+          buf = "";
+          i += 1;
+          continue;
+        }
+        buf += ch + nxt;
+        i += 1;
+        continue;
+      }
+      if (ch === "$") { inMath = !inMath; buf += ch; continue; }
+      if (!inMath) {
+        if (ch === "{") depth += 1;
+        else if (ch === "}") depth = Math.max(0, depth - 1);
+      }
+      buf += ch;
+    }
+    rows.push(buf);
+    return rows;
+  }
+
+  /** 一行 tabular → 单元格原文；`\&` 与花括号/公式里的 `&` 不当列分隔。 */
+  function splitTabularCells(line) {
+    var cells = [];
+    var buf = "";
+    var depth = 0;
+    var inMath = false;
+    var text = String(line == null ? "" : line);
+    for (var i = 0; i < text.length; i += 1) {
+      var ch = text.charAt(i);
+      if (ch === "\\" && i + 1 < text.length) {
+        buf += ch + text.charAt(i + 1);
+        i += 1;
+        continue;
+      }
+      if (ch === "$") { inMath = !inMath; buf += ch; continue; }
+      if (!inMath) {
+        if (ch === "{") depth += 1;
+        else if (ch === "}") depth = Math.max(0, depth - 1);
+        else if (ch === "&" && depth === 0) {
+          cells.push(buf.trim());
+          buf = "";
+          continue;
+        }
+      }
+      buf += ch;
+    }
+    cells.push(buf.trim());
+    return cells;
+  }
+
+  /** tabular 正文 → 行×单元格（含 rowspan/colspan）；`\\hline` 是装饰。 */
   function parseTabular(body) {
     var rows = [];
-    String(body == null ? "" : body).split(/\\\\/).forEach(function (raw) {
-      var line = raw.replace(/\\hline/g, "").trim();
+    splitTabularRows(body).forEach(function (raw) {
+      var line = String(raw).replace(/\\hline/g, "")
+        .replace(/\\cline\{[^}]*\}/g, "").trim();
       if (!line) return;
-      var cells = line.split("&").map(function (cell) { return cell.trim(); });
-      if (cells.length > 1) rows.push(cells);
+      var cells = splitTabularCells(line).map(parseTableCell);
+      if (cells.length) rows.push(cells);
     });
     return rows;
   }
@@ -292,9 +449,23 @@
     // 不能把首行自动画成 th 加粗。
     rows.forEach(function (cells) {
       var tr = document.createElement("tr");
-      cells.forEach(function (cellText) {
+      cells.forEach(function (cellInfo) {
         var cell = document.createElement("td");
-        appendRich(cell, String(cellText).replace(/\\&/g, "&"));
+        var record = cellInfo && typeof cellInfo === "object" ? cellInfo
+          : { text: cellInfo, rowspan: 1, colspan: 1 };
+        var rowspan = Number(record.rowspan) > 1
+          ? Math.min(1000, Math.floor(Number(record.rowspan))) : 1;
+        var colspan = Number(record.colspan) > 1
+          ? Math.min(1000, Math.floor(Number(record.colspan))) : 1;
+        if (rowspan > 1) cell.setAttribute("rowspan", String(rowspan));
+        if (colspan > 1) cell.setAttribute("colspan", String(colspan));
+        // 居中：CSS 已有同口径，这里再写内联样式，旧样式缓存下也不会左对齐。
+        if (cell.style) {
+          cell.style.textAlign = "center";
+          cell.style.verticalAlign = "middle";
+        }
+        appendRich(cell, String(record.text == null ? "" : record.text)
+          .replace(/\\&/g, "&"));
         tr.appendChild(cell);
       });
       table.appendChild(tr);

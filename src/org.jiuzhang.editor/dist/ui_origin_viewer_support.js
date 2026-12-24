@@ -15,17 +15,19 @@
   var MAX_ZOOM = 6;
   var ACTION_LABELS = {
     split: "新增切题",
+    split_manual: "手动新增",
     ai_ocr: "AI识题",
     solution_ocr: "截图解析",
     illustration: "添加配图",
     recrop: "重新切图"
   };
   var ACTION_HINTS = {
-    split: "在原卷上拖框框住要新增的题目，双击或点【确认框选】；Esc 取消。",
-    ai_ocr: "框住整道题，双击或点【确认框选】后 AI 识别题干与选项；Esc 取消。",
-    solution_ocr: "框住原卷解析区域，双击或点【确认框选】后回填答案与解析；Esc 取消。",
-    illustration: "框住要插入的配图区域，双击或点【确认框选】插入到渲染栏光标处；Esc 取消。",
-    recrop: "框住新的配图区域，双击或点【确认框选】原地替换这张配图；Esc 取消。"
+    split: "在原卷上拖框框住要新增的题目（按住 Ctrl 可再追加一块）：送 AI 识别，或手动新建空题位自己输代码；Esc 取消。",
+    split_manual: "在原卷上拖框框住位置（按住 Ctrl 可再追加一块），不送 AI，只新增一个空题位，随后自己手输代码；Esc 取消。",
+    ai_ocr: "框住整道题（按住 Ctrl 可再追加一块），双击或点【确认框选】后 AI 识别题干与选项；Esc 取消。",
+    solution_ocr: "框住原卷解析区域（按住 Ctrl 可再追加一块），双击或点【确认框选】后回填答案与解析；Esc 取消。",
+    illustration: "框住要插入的配图区域（按住 Ctrl 可再截一块拼成一张图），双击或点【确认框选】插入；Esc 取消。",
+    recrop: "框住新的配图区域（按住 Ctrl 可再截一块拼成一张图），双击或点【确认框选】原地替换这张配图；Esc 取消。"
   };
 
   function clamp(value, min, max) {
@@ -85,7 +87,7 @@
     return width > 0 ? width : 360;
   }
 
-  function pagePoint(page, event) {
+  function pageRectOf(page) {
     var rect = null;
     if (page.pageEl && page.pageEl.getBoundingClientRect) {
       var candidate = page.pageEl.getBoundingClientRect();
@@ -98,10 +100,72 @@
     if (!rect) {
       rect = { left: 0, top: 0, width: page.displayWidth || DEFAULT_PAGE_W, height: page.displayHeight || DEFAULT_PAGE_H };
     }
+    return rect;
+  }
+
+  function pagePoint(page, event) {
+    var rect = pageRectOf(page);
     return {
       x: clamp(Number(event.clientX) - Number(rect.left || 0), 0, rect.width),
       y: clamp(Number(event.clientY) - Number(rect.top || 0), 0, rect.height),
       rect: rect
+    };
+  }
+
+  /** 整条纸带的坐标：每页的 display 尺寸累积；横向按最宽页居中。 */
+  function stripMetrics(pages) {
+    var list = Array.isArray(pages) ? pages : [];
+    var maxW = 0;
+    var totalH = 0;
+    list.forEach(function (page) {
+      var width = Number(page && page.displayWidth) || 0;
+      if (width > maxW) maxW = width;
+    });
+    if (!(maxW > 0)) maxW = DEFAULT_PAGE_W;
+    var items = [];
+    list.forEach(function (page) {
+      var width = Number(page && page.displayWidth) || 0;
+      var height = Number(page && page.displayHeight) || 0;
+      if (!(width > 0)) width = maxW;
+      items.push({
+        page: page,
+        left: Math.max(0, Math.round((maxW - width) / 2)),
+        top: totalH,
+        width: width,
+        height: height
+      });
+      totalH += height;
+    });
+    return { maxW: maxW, totalH: totalH, items: items };
+  }
+
+  function metricItemFor(metrics, page) {
+    if (!metrics || !metrics.items || !page) return null;
+    for (var i = 0; i < metrics.items.length; i += 1) {
+      var item = metrics.items[i];
+      if (item.page === page || (item.page && item.page.index === page.index)) return item;
+    }
+    return null;
+  }
+
+  /** 鼠标事件 → 整条纸带坐标；不再 clamp 在单页内（可拖过页边界）。 */
+  function stripPoint(page, event, pages, options) {
+    var list = Array.isArray(pages) && pages.length ? pages : [page];
+    var metrics = stripMetrics(list);
+    var rect = pageRectOf(page);
+    var item = metricItemFor(metrics, page);
+    var offLeft = item ? item.left : 0;
+    var offTop = item ? item.top : 0;
+    var x = offLeft + (Number(event && event.clientX) - Number(rect.left || 0));
+    var y = offTop + (Number(event && event.clientY) - Number(rect.top || 0));
+    if (!options || options.clamp !== false) {
+      x = clamp(x, 0, metrics.maxW);
+      y = clamp(y, 0, metrics.totalH);
+    }
+    return {
+      x: x, y: y, rect: rect,
+      pageOffsetLeft: offLeft, pageOffsetTop: offTop,
+      metrics: metrics
     };
   }
 
@@ -138,7 +202,10 @@
         pageEl: null,
         imgEl: null,
         layerEl: null,
-        selEl: null
+        selLayer: null,
+        selEl: null,
+        doc: opts.doc || (global.document || null),
+        _makeEl: opts.el || null
       };
       var pageEl = opts.el("div", "ed-origin-page");
       pageEl.setAttribute("data-page-index", String(index));
@@ -162,15 +229,17 @@
       }
       var layer = opts.el("div", "ed-origin-box-layer");
       layer.setAttribute("data-page-index", String(index));
-      var sel = opts.el("div", "ed-origin-selection");
-      sel.hidden = true;
+      var selLayer = opts.el("div", "ed-origin-sel-layer");
+      selLayer.setAttribute("data-page-index", String(index));
+      selLayer.hidden = true;
       pageEl.appendChild(img);
       pageEl.appendChild(layer);
-      pageEl.appendChild(sel);
+      pageEl.appendChild(selLayer);
       page.pageEl = pageEl;
       page.imgEl = img;
       page.layerEl = layer;
-      page.selEl = sel;
+      page.selLayer = selLayer;
+      page.selEl = selLayer;
       built.push(page);
       container.appendChild(pageEl);
       if (layer.addEventListener) {
@@ -212,28 +281,141 @@
     return fitScale;
   }
 
+  function selectionHost(page) {
+    return page && (page.selLayer || page.selEl) || null;
+  }
+
   function clearSelectionEl(page) {
-    if (!page || !page.selEl) return;
-    page.selEl.hidden = true;
-    if (page.selEl.style) {
-      page.selEl.style.left = "0px";
-      page.selEl.style.top = "0px";
-      page.selEl.style.width = "0px";
-      page.selEl.style.height = "0px";
+    var host = selectionHost(page);
+    if (!host) return;
+    host.hidden = true;
+    if (host.childNodes && host.removeChild) {
+      while (host.childNodes.length) host.removeChild(host.childNodes[0]);
+    } else {
+      host.textContent = "";
     }
   }
 
-  function paintSelection(page, sel) {
-    if (!page || !page.selEl) return;
-    page.selEl.hidden = false;
-    page.selEl.style.left = Math.round(sel.x) + "px";
-    page.selEl.style.top = Math.round(sel.y) + "px";
-    page.selEl.style.width = Math.max(0, Math.round(sel.w)) + "px";
-    page.selEl.style.height = Math.max(0, Math.round(sel.h)) + "px";
+  function makeNode(page, tag, className) {
+    if (typeof page._makeEl === "function") return page._makeEl(tag, className);
+    var doc = page.doc || global.document;
+    var node = doc.createElement(tag);
+    if (className) node.className = className;
+    return node;
+  }
+
+  function paintSelection(page, value) {
+    var host = selectionHost(page);
+    if (!host) return;
+    if (!Array.isArray(value) && value && value.pageIndex != null && value.pageIndex !== page.index) {
+      clearSelectionEl(page);
+      return;
+    }
+    var list = Array.isArray(value) ? value : (value ? [value] : []);
+    if (host.childNodes && host.removeChild) {
+      while (host.childNodes.length) host.removeChild(host.childNodes[0]);
+    } else {
+      host.textContent = "";
+    }
+    if (!list.length) { host.hidden = true; return; }
+    host.hidden = false;
+    list.forEach(function (seg, at) {
+      var box = makeNode(page, "div", "ed-origin-selection ed-origin-sel-seg");
+      var index = seg.index != null ? Number(seg.index) : at;
+      box.setAttribute("data-piece-index", String(index));
+      box.setAttribute("data-sel-index", String(index + 1));
+      if (box.style) {
+        box.style.left = Math.round(seg.x) + "px";
+        box.style.top = Math.round(seg.y) + "px";
+        box.style.width = Math.max(0, Math.round(seg.w)) + "px";
+        box.style.height = Math.max(0, Math.round(seg.h)) + "px";
+      }
+      var label = makeNode(page, "span", "ed-origin-sel-label");
+      label.textContent = String(index + 1);
+      box.appendChild(label);
+      host.appendChild(box);
+    });
+  }
+
+  /** 多块选区按页裁剪后分别画在每页的选区层里；序号＝选取顺序（1 起）。 */
+  function paintSelections(pages, pieces, draft) {
+    var metrics = stripMetrics(pages);
+    var list = Array.isArray(pieces) ? pieces.slice() : [];
+    if (draft) list.push(draft);
+    (pages || []).forEach(function (page) {
+      var item = metricItemFor(metrics, page);
+      if (!item) { clearSelectionEl(page); return; }
+      var segs = [];
+      list.forEach(function (piece, index) {
+        if (!piece) return;
+        var ix0 = Math.max(piece.x, item.left);
+        var ix1 = Math.min(piece.x + piece.w, item.left + item.width);
+        var iy0 = Math.max(piece.y, item.top);
+        var iy1 = Math.min(piece.y + piece.h, item.top + item.height);
+        if (!(ix1 - ix0 > 0.01) || !(iy1 - iy0 > 0.01)) return;
+        segs.push({ x: ix0 - item.left, y: iy0 - item.top, w: ix1 - ix0, h: iy1 - iy0, index: index });
+      });
+      paintSelection(page, segs);
+    });
+  }
+
+  /** 一块选区（纸带坐标）按页边界拆成像素切片；顺序：页从上到下。 */
+  function pieceSegments(piece, pages) {
+    if (!piece) return [];
+    var metrics = stripMetrics(pages);
+    var out = [];
+    metrics.items.forEach(function (item) {
+      var page = item.page;
+      var ix0 = Math.max(piece.x, item.left);
+      var ix1 = Math.min(piece.x + piece.w, item.left + item.width);
+      var iy0 = Math.max(piece.y, item.top);
+      var iy1 = Math.min(piece.y + piece.h, item.top + item.height);
+      if (!(ix1 - ix0 > 0.01) || !(iy1 - iy0 > 0.01)) return;
+      var dim = dimsOf(page);
+      var displayW = Number(page.displayWidth) || item.width || dim.w;
+      var displayH = Number(page.displayHeight) || item.height || dim.h;
+      var lx = ix0 - item.left;
+      var ly = iy0 - item.top;
+      var lw = ix1 - ix0;
+      var lh = iy1 - iy0;
+      var sx = dim.w / Math.max(1, displayW);
+      var sy = dim.h / Math.max(1, displayH);
+      var rx = clamp(Math.round(lx * sx), 0, Math.max(0, dim.w - 1));
+      var ry = clamp(Math.round(ly * sy), 0, Math.max(0, dim.h - 1));
+      var rw = clamp(Math.round(lw * sx), 1, Math.max(1, dim.w - rx));
+      var rh = clamp(Math.round(lh * sy), 1, Math.max(1, dim.h - ry));
+      out.push({
+        pageIndex: page.index,
+        pageNo: page.pageNo,
+        pageUri: page.uri,
+        page: page,
+        uri: page.uri,
+        region: { x: rx, y: ry, w: rw, h: rh },
+        naturalWidth: dim.w,
+        naturalHeight: dim.h,
+        displayWidth: displayW,
+        displayHeight: displayH,
+        display: { x: lx, y: ly, w: lw, h: lh }
+      });
+    });
+    return out;
+  }
+
+  /** 按选取顺序把所有选区块拆成切片（每块内部按页从上到下）。 */
+  function regionsForPieces(pieces, pages) {
+    var out = [];
+    (Array.isArray(pieces) ? pieces : []).forEach(function (piece) {
+      pieceSegments(piece, pages).forEach(function (seg) { out.push(seg); });
+    });
+    return out;
   }
 
   function regionForSelection(sel, pages) {
     if (!sel) return null;
+    if (sel.x != null && sel.y != null && sel.w != null && sel.h != null && sel.pageIndex == null) {
+      var stripList = regionsForPieces([sel], pages);
+      return stripList.length ? stripList[0] : null;
+    }
     var page = (pages || []).filter(function (each) { return each.index === sel.pageIndex; })[0];
     if (!page) return null;
     var dim = dimsOf(page);
@@ -249,6 +431,8 @@
       pageIndex: page.index,
       pageNo: page.pageNo,
       pageUri: page.uri,
+      page: page,
+      uri: page.uri,
       region: { x: x, y: y, w: w, h: h },
       naturalWidth: dim.w,
       naturalHeight: dim.h,
@@ -261,6 +445,14 @@
     return Boolean(sel && sel.pageIndex === pageIndex
       && point.x >= sel.x && point.x <= sel.x + sel.w
       && point.y >= sel.y && point.y <= sel.y + sel.h);
+  }
+
+  function pointInsidePieces(pieces, point) {
+    if (!point) return false;
+    return (Array.isArray(pieces) ? pieces : []).some(function (piece) {
+      return Boolean(piece) && point.x >= piece.x && point.x <= piece.x + piece.w
+        && point.y >= piece.y && point.y <= piece.y + piece.h;
+    });
   }
 
   function geometryFromRecord(rec, sourcePaneEl, doc, win) {
@@ -294,6 +486,102 @@
     return Promise.reject(new Error("裁图通道没有接上"));
   }
 
+  function adjustRegionForBitmap(region, meta, bitmap) {
+    var bw = Number(bitmap && bitmap.width);
+    var bh = Number(bitmap && bitmap.height);
+    if (!(bw > 0) || !(bh > 0)) return region;
+    var metaW = Number(meta && meta.naturalWidth) || bw;
+    var metaH = Number(meta && meta.naturalHeight) || bh;
+    if (bw === metaW && bh === metaH) return region;
+    var rx = bw / Math.max(1, metaW);
+    var ry = bh / Math.max(1, metaH);
+    return { x: region.x * rx, y: region.y * ry, w: region.w * rx, h: region.h * ry };
+  }
+
+  function canvasStitchPieces(slices, crop, doc) {
+    if (!crop || typeof crop.loadPageBitmap !== "function" || !doc || typeof doc.createElement !== "function") {
+      return Promise.reject(new Error("跨页拼接通道没有接上"));
+    }
+    return Promise.all(slices.map(function (slice) {
+      return Promise.resolve(crop.loadPageBitmap(slice.uri)).then(function (bitmap) {
+        if (!bitmap || !(Number(bitmap.width) > 0) || !(Number(bitmap.height) > 0)) {
+          throw new Error("原卷页图取不出来");
+        }
+        var region = adjustRegionForBitmap(slice.region, slice, bitmap);
+        var sx = Math.round(Number(region.x) || 0);
+        var sy = Math.round(Number(region.y) || 0);
+        var sw = Math.round(Number(region.w) || 0);
+        var sh = Math.round(Number(region.h) || 0);
+        if (!(sw > 0 && sh > 0)) throw new Error("跨页框有一段没有像素");
+        sx = clamp(sx, 0, Math.max(0, bitmap.width - 1));
+        sy = clamp(sy, 0, Math.max(0, bitmap.height - 1));
+        sw = clamp(sw, 1, Math.max(1, bitmap.width - sx));
+        sh = clamp(sh, 1, Math.max(1, bitmap.height - sy));
+        return { bitmap: bitmap, sx: sx, sy: sy, sw: sw, sh: sh };
+      });
+    })).then(function (loaded) {
+      var width = 0;
+      loaded.forEach(function (each) { if (each.sw > width) width = each.sw; });
+      if (!(width > 0)) throw new Error("跨页框没有可拼的像素");
+      var heights = loaded.map(function (each) {
+        return Math.max(1, Math.round(each.sh * width / each.sw));
+      });
+      var total = 0;
+      heights.forEach(function (height) { total += height; });
+      var out = doc.createElement("canvas");
+      out.width = width;
+      out.height = total;
+      var octx = out.getContext && out.getContext("2d");
+      if (!octx) throw new Error("当前环境不支持拼接画布");
+      if ("imageSmoothingEnabled" in octx) octx.imageSmoothingEnabled = false;
+      var top = 0;
+      loaded.forEach(function (each, index) {
+        octx.drawImage(each.bitmap, each.sx, each.sy, each.sw, each.sh, 0, top, width, heights[index]);
+        top += heights[index];
+      });
+      return { dataUrl: out.toDataURL("image/png"), width: width, height: total };
+    });
+  }
+
+  /**
+   * 裁一张或按顺序无缝拼接多块切片：
+   * - 单块走与旧版完全一致的 cropPage；
+   * - 多块优先用 ui_crop 导出的 stitchRegionsToDataUrl（JzoCropIo 同口径），
+   *   没有就按 loadPageBitmap + canvas 同一算法兜底。
+   */
+  function cropPieces(slices, crop, fallback, doc) {
+    var list = Array.isArray(slices) ? slices : [];
+    if (!list.length) return Promise.reject(new Error("框选区域没有像素"));
+    if (list.length === 1) {
+      var slice = list[0];
+      return Promise.resolve(cropPage(slice.page, slice.region, slice, crop, fallback)).then(function (cropped) {
+        return Object.assign({}, cropped, { pieces: list.slice() });
+      });
+    }
+    var payload = list.map(function (slice) {
+      return {
+        uri: slice.uri,
+        region: { x: slice.region.x, y: slice.region.y, w: slice.region.w, h: slice.region.h },
+        pageIndex: slice.pageIndex,
+        pageNo: slice.pageNo
+      };
+    });
+    if (crop && typeof crop.stitchRegionsToDataUrl === "function") {
+      return Promise.resolve(crop.stitchRegionsToDataUrl(payload)).then(function (stitched) {
+        if (!stitched || !stitched.dataUrl) throw new Error("拼接图没有像素");
+        return {
+          dataUrl: stitched.dataUrl,
+          width: Number(stitched.width) || 0,
+          height: Number(stitched.height) || 0,
+          pieces: list.slice()
+        };
+      });
+    }
+    return canvasStitchPieces(list, crop, doc).then(function (stitched) {
+      return Object.assign({}, stitched, { pieces: list.slice() });
+    });
+  }
+
   global.JzoEditorOriginViewerSupport = {
     DEFAULT_PAGE_W: DEFAULT_PAGE_W,
     DEFAULT_PAGE_H: DEFAULT_PAGE_H,
@@ -313,14 +601,21 @@
     clampGeometry: clampGeometry,
     viewportWidth: viewportWidth,
     pagePoint: pagePoint,
+    stripMetrics: stripMetrics,
+    stripPoint: stripPoint,
     renderPages: renderPages,
     layoutPages: layoutPages,
     clearSelectionEl: clearSelectionEl,
     paintSelection: paintSelection,
+    paintSelections: paintSelections,
+    pieceSegments: pieceSegments,
+    regionsForPieces: regionsForPieces,
     regionForSelection: regionForSelection,
     pointInsideSelection: pointInsideSelection,
+    pointInsidePieces: pointInsidePieces,
     geometryFromRecord: geometryFromRecord,
-    cropPage: cropPage
+    cropPage: cropPage,
+    cropPieces: cropPieces
   };
 })(window);
 /**

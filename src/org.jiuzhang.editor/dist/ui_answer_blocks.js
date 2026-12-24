@@ -168,6 +168,21 @@
       return block;
     }
 
+    var CN_NUMERALS = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+
+    /** 多解题：主解之外的解析按标题（或「解析二/三」）各自成块，只显示不改。 */
+    function appendExtraSolutions(parent, entries) {
+      if (!Array.isArray(entries) || entries.length <= 1) return;
+      entries.slice(1).forEach(function (entry, offset) {
+        if (!entry || blank(entry.content)) return;
+        var position = offset + 2;
+        var title = String(entry.title == null ? "" : entry.title).trim()
+          || ("解析" + (CN_NUMERALS[position] || position));
+        appendBlock(parent, "ed-q-analysis ed-q-analysis-extra", "analysis_extra",
+          title, analysisText(entry.content), null, "ed-q-analysis-label");
+      });
+    }
+
     /** 答案与解析各画各的：只认字段本身有没有值，绝不按长短或换行猜谁是谁。 */
     function append(parent, parsed, extensions) {
       var source = parsed || {};
@@ -182,10 +197,15 @@
         // 只有 AI 推算要给「可核对」的抓手：结论句取自本题解析正文。
         hint: from === "ai_solved" ? conclusionOf(source.analysis) : ""
       } : null;
+      var entries = Array.isArray(source.solutions) ? source.solutions : [];
+      var primaryTitle = (entries.length && entries[0] && String(entries[0].title || "").trim())
+        || "解析";
+      var primary = appendBlock(parent, "ed-q-analysis", "analysis", primaryTitle,
+        analysisText(source.analysis), null, "ed-q-analysis-label");
+      appendExtraSolutions(parent, entries);
       return {
         answer: appendAnswer(parent, source.answer, tag, emptyAnswerAllowed),
-        analysis: appendBlock(parent, "ed-q-analysis", "analysis", "解析",
-          analysisText(source.analysis), null, "ed-q-analysis-label")
+        analysis: primary
       };
     }
 

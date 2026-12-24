@@ -20,6 +20,7 @@ from .models import (
     NewImage,
     NewOption,
     NewQuestion,
+    NewSolution,
     NewSupplement,
 )
 from .writer import EntryRejected, normalize_exam_type
@@ -434,6 +435,51 @@ def _ordinal(document: dict[str, Any]) -> int:
     return 1 if value is None or not 1 <= value <= 99 else value
 
 
+def _solution_rows(document: dict[str, Any]) -> tuple[NewSolution, ...]:
+    """文档 → 多解行（最多 8 条，主解恰好一条，数组顺序即 sort_order）。
+
+    老调用方只传 ``solution`` 时退化成单条主解；两者都有时以 ``solutions``
+    为准，``solution`` 只用于缺省主解判定与一致性兜底。
+    """
+    raw = document.get("solutions")
+    rows: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for item in raw[:8]:
+            if not isinstance(item, dict):
+                continue
+            content = _text(item.get("content"), 50000)
+            if not content.strip():
+                continue
+            title = _text(item.get("title"), 80).strip() or None
+            rows.append({
+                "content": content,
+                "title": title,
+                "primary": item.get("is_primary") is True,
+            })
+    legacy = _text(document.get("solution"), 50000)
+    if not rows:
+        if not legacy.strip():
+            return ()
+        return (NewSolution(content=legacy, title=None, is_primary=True, sort_order=0),)
+    explicit = [index for index, row in enumerate(rows) if row["primary"]]
+    if explicit:
+        primary = explicit[0]
+    elif legacy.strip():
+        matched = [index for index, row in enumerate(rows) if row["content"] == legacy]
+        primary = matched[0] if len(matched) == 1 else 0
+    else:
+        primary = 0
+    return tuple(
+        NewSolution(
+            content=row["content"],
+            title=row["title"],
+            is_primary=index == primary,
+            sort_order=index,
+        )
+        for index, row in enumerate(rows)
+    )
+
+
 def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: bool = False,
                      sources: list[dict[str, Any]] | None = None) -> EntryQuestion:
     if not isinstance(document, dict):
@@ -511,6 +557,9 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         )
         if extra_exam is not None:
             exam_links.append((extra_exam, extra_name))
+    solution_rows = _solution_rows(document)
+    primary_solution = next(
+        (row.content for row in solution_rows if row.is_primary), "")
     base = NewQuestion(
         stem=_stem_content(document, stem_doc),
         subject_id=subject.id,
@@ -519,7 +568,8 @@ def prepare_question(conn: sqlite3.Connection, document: Any, *, exact_type: boo
         quality_id=quality.id,
         options=options,
         answer=answer_text,
-        solution=_text(document.get("solution"), 60000),
+        solution=primary_solution,
+        solutions=solution_rows,
         remark=_text(document.get("remark"), 20000),
         supplements=_supplements(document),
         images=_images(document),

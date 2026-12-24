@@ -872,7 +872,11 @@ async def solve(context: dict[str, Any] | None = None,
         )
     question["type"] = kind
     question["answer"] = answer_text
+    question.pop("solutions", None)
     question["solution"] = solution_text
+    from ...ingest.intake import solution_split
+    if solution_split.apply_split(question):
+        solution_text = str(question.get("solution") or "")
     question["difficulty"] = normalized["difficulty"]
     if normalized["module_code"]:
         question["module_code"] = normalized["module_code"]
@@ -1047,7 +1051,9 @@ async def solution_ocr(context: dict[str, Any] | None = None,
             "usage": usage,
             "finish_reason": finish_reason,
         }
-    return {
+    from ...ingest.intake import solution_split
+    split_entries = solution_split.split_solution_text(solution)
+    result_payload = {
         "ok": True,
         "answer": answer,
         "solution": solution,
@@ -1057,6 +1063,9 @@ async def solution_ocr(context: dict[str, Any] | None = None,
         "finish_reason": finish_reason,
         "usage": usage,
     }
+    if len(split_entries) > 1:
+        result_payload["solutions"] = split_entries
+    return result_payload
 
 
 async def recognize(

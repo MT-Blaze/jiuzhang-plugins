@@ -145,7 +145,7 @@ global.document = {
   createElement: (tag) => makeEl(tag), createTextNode: makeText, addEventListener() {},
 };
 
-["core_exam_source.js", "core_ai_fields.js", "ui_src_fields.js", "ui_columns.js", "ui_illustration.js"]
+["core_exam_source.js", "core_ai_fields.js", "ui_src_solutions.js", "ui_src_fields.js", "ui_columns.js", "ui_illustration.js"]
   .forEach((file) => new Function("window", fs.readFileSync(path.join(DIST, file), "utf8"))(global));
 
 const exam = global.JzoEditorExamSource.create({});
@@ -200,7 +200,7 @@ function makeHarness(source, options) {
     el: makeEl, displayStem: (text) => text,
     fieldLabel: (field) => (field === "solution" ? "解析" : field === "answer" ? "答案" : "题干"),
     fieldRanges: fields.fieldRanges, keyFromPatchId: fields.keyFromPatchId,
-    openCrop() {}, parseExamSource: exam.parseExamSource, publishSelection() {},
+    openCrop() {}, parseExamSource: exam.parseExamSource, examSource: exam, publishSelection() {},
     publishSelectionSoon() {}, queueWorklistSave() {}, renderPool() {}, replaceField: fields.replaceField,
     safeAssetUri: () => "", imageUri: () => "", amberReasons: undefined, metaFor: opts.metaFor, imageTools: null,
     toast(message, type) { events.toast.push({ message, type }); },
@@ -534,6 +534,70 @@ function testEmptyFieldsCollapseToSingleLineAndOptionsFollowType() {
     && /border\s*:\s*0/.test(keyBlock[1]), "选项字母无框无底色");
 }
 
+async function testSourceCaretInsertSync() {
+  function makeIllustration(h) {
+    return global.JzoEditorIllustration.create({
+      coreState: { state: h.state }, el: makeEl, document: global.document, window: global,
+      hostCall(method) {
+        if (method === "asset.upload") return Promise.resolve({ uri: "/static/uploads/src.png" });
+        return Promise.resolve({});
+      },
+      dock() {}, dockWarn() {},
+      fieldRanges: fields.fieldRanges, growTextarea: h.columns.growTextarea,
+      focusSourceAt: function () { return h.columns.focusSourceAt.apply(h.columns, arguments); },
+      renderBodyEl: h.renderBodyEl, sourceBodyEl: h.sourceBodyEl,
+      markDirty: function () { return h.columns.markDirty.apply(h.columns, arguments); },
+      refreshRow: function () { return h.columns.refreshRow.apply(h.columns, arguments); },
+      refreshSourceCell: function () { return h.columns.refreshSourceCell.apply(h.columns, arguments); },
+      publishSelectionSoon() {}, queueWorklistSave() {}, originViewer: () => ({}),
+    });
+  }
+  // 解析块光标 → insertFromCrop 缺 caret 时按源码偏移插入，srcFields.sync 同步四块。
+  {
+    const h = makeHarness(CHOICE_SOURCE);
+    const illustration = makeIllustration(h);
+    const area = fieldOf(h.cell, "analysis");
+    area.selectionStart = 1;
+    area.selectionEnd = 1;
+    for (const handler of (h.sourceBodyEl.listeners.click || [])) {
+      handler({ type: "click", target: area });
+    }
+    const caret = illustration.sourceCaret();
+    assert(caret && caret.field === "analysis", "源码解析块光标记录成功");
+    assert.strictEqual(caret.start, h.item.source.indexOf("原解析") + 1);
+    const ok = await illustration.insertFromCrop(
+      { dataUrl: "data:image/png;base64,SRC" }, { index: 0 });
+    assert.strictEqual(ok, true);
+    assert.ok(h.item.source.includes("原\n![](/static/uploads/src.png)\n解析"),
+      "按源码光标插入分析正文");
+    assert.strictEqual(fieldOf(h.cell, "analysis").value, "原\n![](/static/uploads/src.png)\n解析",
+      "分析块 textarea 经 srcFields.sync 同步刷新");
+    assert.ok(h.item.source.includes("\\begin{choice"), "其它块不被破坏");
+    assert.strictEqual(h.item.source.indexOf("\\begin{analysis}") >= 0, true);
+  }
+  // 答案块光标与解析区分开；插入后答案块同步刷新。
+  {
+    const h = makeHarness(CHOICE_SOURCE);
+    const illustration = makeIllustration(h);
+    const area = fieldOf(h.cell, "answer");
+    assert.strictEqual(area.value, "B");
+    area.selectionStart = 1;
+    area.selectionEnd = 1;
+    for (const handler of (h.sourceBodyEl.listeners.click || [])) {
+      handler({ type: "click", target: area });
+    }
+    assert.strictEqual(illustration.sourceCaret().field, "answer");
+    const ok = await illustration.insertFromCrop(
+      { dataUrl: "data:image/png;base64,ANS" }, { index: 0 });
+    assert.strictEqual(ok, true);
+    assert.ok(h.item.source.includes("\\begin{answer}\nB\n![](/static/uploads/src.png)"),
+      "答案块按光标插入");
+    assert.strictEqual(fieldOf(h.cell, "answer").value, "B\n![](/static/uploads/src.png)",
+      "答案块 textarea 同步刷新");
+    assert.strictEqual(fieldOf(h.cell, "analysis").value, "原解析", "解析块未受影响");
+  }
+}
+
 testChoiceBlocksAndSync();
 testEnvTagPasteRejectedAndOptionItem();
 testRenderEditAndAiAndIllustrationSync();
@@ -555,4 +619,74 @@ function testOptionKeysArrayCompatibility() {
 
 testOptionKeysArrayCompatibility();
 
-console.log("ok - 源码栏隐藏环境标签、四块编辑双向同步、空块/非选择/旧 solution 与公式定位、空字段单行高与题型联动选项显隐");
+function buttonByText(root, text) {
+  const buttons = root.querySelectorAll("button").filter((node) => node.textContent.trim() === text);
+  return buttons[0] || null;
+}
+
+function testMultiSolutionsEditing() {
+  const multi = exam.buildExamSource({
+    type: "solution",
+    stem: "多解题干",
+    answer: { kind: "text", content: "x=1", final: "x=1" },
+    solution: "主解正文",
+    solutions: [
+      { title: "解法一", content: "主解正文", is_primary: true },
+      { title: "解法二", content: "次解正文", is_primary: false },
+    ],
+  });
+  const h = makeHarness(multi);
+  const cell = h.cell;
+  assert.ok(cell.querySelector(".ed-src-solution-add"), "提供添加解法按钮");
+  assert.strictEqual(cell.querySelectorAll(".ed-src-solution").length, 1, "已有一条附加解析");
+  assert.strictEqual(fieldOf(cell, "analysis").value, "主解正文", "主解仍在主 textarea");
+  assert.strictEqual(cell.querySelector('[data-field="solution_title"][data-pos="0"]').value, "解法一");
+  assert.strictEqual(cell.querySelector('[data-field="solution_title"][data-pos="1"]').value, "解法二");
+
+  // 改附加解析正文：只更新第二条 analysis 环境。
+  const extraArea = cell.querySelector('.ed-src-solution[data-pos="1"] [data-field="analysis"]');
+  editField(extraArea, "改写后的次解");
+  let parsed = exam.parseExamSource(h.item.source);
+  assert.strictEqual(parsed.solutions.length, 2);
+  assert.strictEqual(parsed.solutions[1].content, "改写后的次解");
+  assert.strictEqual(parsed.analysis, "主解正文");
+
+  // 设为主解：第二条连同标题换到第一位，其余解法保留。
+  const promote = buttonByText(cell.querySelector('.ed-src-solution[data-pos="1"]'), "设为主解");
+  promote.dispatch("click");
+  parsed = exam.parseExamSource(h.item.source);
+  assert.deepStrictEqual(parsed.solutions.map((item) => item.title), ["解法二", "解法一"]);
+  assert.strictEqual(parsed.analysis, "改写后的次解");
+  assert.strictEqual(parsed.solutions[0].is_primary, true);
+
+  // 添加第三条：出现新空行，不丢既有两条。
+  buttonByText(cell, "添加解法").dispatch("click");
+  parsed = exam.parseExamSource(h.item.source);
+  assert.strictEqual(parsed.solutions.length, 3);
+  assert.strictEqual(parsed.solutions[0].content, "改写后的次解");
+
+  // 删除第三条：回到两条。
+  const remove = buttonByText(cell.querySelector('.ed-src-solution[data-pos="2"]'), "删除");
+  remove.dispatch("click");
+  parsed = exam.parseExamSource(h.item.source);
+  assert.strictEqual(parsed.solutions.length, 2);
+
+  // 单解时界面行为保持原样：只有一个解析 textarea，额外按钮不改变标签集合。
+  const single = makeHarness(CHOICE_SOURCE);
+  assertAllLabels(single.cell);
+  assert.strictEqual(single.cell.querySelectorAll(".ed-src-solution").length, 0);
+  assert.strictEqual(single.cell.querySelector('[data-field="solution_title"]'), null);
+  assert.strictEqual(fieldOf(single.cell, "analysis").value, "原解析");
+  buttonByText(single.cell, "添加解法").dispatch("click");
+  assert.strictEqual(exam.parseExamSource(single.item.source).solutions.length, 2,
+    "单解点添加后变成两条解析");
+}
+
+testMultiSolutionsEditing();
+
+testSourceCaretInsertSync().then(function () {
+  console.log("ok - 源码栏隐藏环境标签、四块编辑双向同步、多解增删/排序/设主解、空块/非选择/旧 solution 与公式定位、空字段单行高与题型联动选项显隐");
+}, function (error) {
+  console.error(error);
+  process.exit(1);
+});

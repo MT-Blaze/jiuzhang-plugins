@@ -96,6 +96,35 @@ def build_exam_source(question: dict[str, Any]) -> str:
         out += "\\begin{question}\n" + stem + "\n\\end{question}\n"
     else:
         out += "\\begin{problem}\n" + stem + "\n\\end{problem}\n"
+    entries: list[tuple[str, str]] = []
+    raw = item.get("solutions")
+    if isinstance(raw, list):
+        pairs: list[tuple[bool, str, str]] = []
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            content = _normal(entry.get("content"))
+            if not content:
+                continue
+            pairs.append((
+                entry.get("is_primary") is True,
+                str(entry.get("title") or "").strip(),
+                content,
+            ))
+        if pairs:
+            primary = next(
+                (index for index, pair in enumerate(pairs) if pair[0]), 0)
+            if primary > 0:
+                pairs.insert(0, pairs.pop(primary))
+            entries = [(title, content) for _flag, title, content in pairs]
+    if not entries:
+        entries = [("", analysis_block(item))]
+    blocks = []
+    for title, content in entries:
+        head = "\\begin{analysis}\n"
+        if title:
+            head += "% jzo-solution-title: " + title + "\n"
+        blocks.append(head + content + "\n\\end{analysis}\n")
     return normalize_env_spacing(
         out + "\\begin{answer}\n" + answer_block(item) + "\n\\end{answer}\n"
-        + "\\begin{analysis}\n" + analysis_block(item) + "\n\\end{analysis}\n")
+        + "\n".join(blocks))

@@ -1,10 +1,10 @@
 /**
  * 数据看板插件：四张数据卡片 + 近一周/近一月/近一年绿格子热力图 + 查重合并入口。
  *
- * 画布（stage.center）画战绩；右栏（sidebar.right）铺本插件专属的字典小标签。
+ * 画布（stage.center）画数据；右栏（sidebar.right）铺本插件专属的字典小标签。
  * 全部原生 DOM 渲染，无框架、无 iframe、无远程资源；数据只走宿主开放的通道
- * bank.dashboard_stats / bank.dashboard_heatmap / bank.dedupe_groups / bank.dedupe_merge /
- * bank.list / bank.engine_meta 与 dict.catalog / dict.open。
+ * bank.dashboard_stats / bank.dashboard_heatmap / pending.batch_list / bank.dedupe_groups /
+ * bank.dedupe_merge / bank.list / bank.engine_meta 与 dict.catalog / dict.open。
  * 点小标签由宿主把字典表原地铺进当前画布，再点同一枚即收回看板——不新开页签。
  *
  * 拆分（PLUGIN_SPEC §2.8.1，单文件 550 行红线）：
@@ -29,7 +29,7 @@
     { key: "month", label: "近一月", title: "近一月", days: 30 },
     { key: "year", label: "近一年", title: "过去 365 天", days: 365 }
   ];
-  var DEFAULT_HEAT_RANGE = "year";
+  var DEFAULT_HEAT_RANGE = "week";
   var WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
   var root = document.getElementById("root");
@@ -117,7 +117,7 @@
   function buildSkeleton() {
     root.textContent = "";
     root.appendChild(el("h1", "db-title", "数据看板"));
-    var sub = el("p", "db-sub", "录题战绩一览 · 数据来自当前活跃题库（只读）");
+    var sub = el("p", "db-sub", "录题数据一览 · 数据来自当前活跃题库（只读）");
     root.appendChild(sub);
 
     var cards = el("div", "db-cards");
@@ -133,7 +133,7 @@
 
     var heatPanel = el("section", "db-heatmap-panel");
     var head = el("div", "db-panel-head");
-    var title = el("h2", "db-panel-title", heatSpec().title + "录题战绩");
+    var title = el("h2", "db-panel-title", heatSpec().title + "录题数据");
     title.id = "dbHeatTitle";
     head.appendChild(title);
     var sw = el("div", "db-range-switch");
@@ -249,7 +249,7 @@
     if (spec.key === heatRange) return;
     heatRange = spec.key;
     var title = document.getElementById("dbHeatTitle");
-    if (title) title.textContent = spec.title + "录题战绩";
+    if (title) title.textContent = spec.title + "录题数据";
     var buttons = document.querySelectorAll(".db-range-btn");
     for (var i = 0; i < buttons.length; i += 1) {
       buttons[i].setAttribute("aria-pressed",
@@ -264,16 +264,36 @@
     drawHeatmap();
   }
 
+  function pendingPoolCount() {
+    // 待审核池属中转站 pending.db（录题插件），由宿主现有只读通道 pending.batch_list
+    // 实时给批次卡片；未审数一律取 batches[].pending_count（editor 已按池子真实行数算好）。
+    // 录题插件未装/请求失败时返回 null，看板显示「—」且不影响其它卡片。
+    return call("pending.batch_list").then(function (result) {
+      var batches = result && result.batches;
+      if (!Array.isArray(batches)) return null;
+      var total = 0;
+      for (var i = 0; i < batches.length; i += 1) {
+        var count = batches[i] && batches[i].pending_count;
+        if (typeof count !== "number" || !isFinite(count) || count < 0) return null;
+        total += Math.floor(count);
+      }
+      return total;
+    }).catch(function () {
+      return null;
+    });
+  }
+
   function loadAll(firstLoad) {
     window.DbMeta.ensureDictionary(call, function () {
       // 字典晚到：搜索命令的题型/模块文案原地刷新
     });
     return Promise.all([
       call("bank.dashboard_stats"),
-      call("bank.dashboard_heatmap")
+      call("bank.dashboard_heatmap"),
+      pendingPoolCount()
     ]).then(function (results) {
       window.DbUi.clearError();
-      window.DbUi.renderStats(results[0] || {});
+      window.DbUi.renderStats(results[0] || {}, results[2]);
       renderHeatmap(results[1]);
       if (firstLoad) {
         var stats = results[0] || {};
@@ -334,7 +354,8 @@
 
     if (msg.kind === "notification") {
       // 幂等：重复的更新事件只是再刷一次数据，结果一致
-      if (msg.event === "system.question_updated" || msg.event === "question.updated") {
+      if (msg.event === "system.question_updated" || msg.event === "question.updated"
+          || msg.event === "system.pending_updated") {
         scheduleRefresh();
       }
       return;

@@ -44,18 +44,31 @@ _TABLE_FW = str.maketrans(
 _ANSWER_RESTART_RE = re.compile(
     r"^\s*#{0,6}\s*(\d{1,2})\s*[.．、:：]\s*"
     r"(?:[A-H]{1,8}(?![A-Za-z])|【(?:解析|答案|详解|分析)】)")
-# 卷首「注意事项：1. … 5. …」的编号不是题号（B-030 实测：五条说明被当成 1～5 题，
-# 真题 1～5 又因同号被并进第 5 块）。从说明标题开始跳过，直到出现正式大节标题。
-_INSTRUCTION_HEAD_RE = re.compile(
-    r"^\s*#{0,6}\s*(?:注意事项|考生须知|答题须知|考试须知|答题说明|考试说明|"
+# 卷首「注意事项：1. … 5. …」「考生注意：1. … 4. …」的编号不是题号（B-030 / B-093
+# 实测：说明区的编号被当成 1～5 题，真题 1～N 又因同号被并进第 N 块）。从说明标题
+# 开始跳过，直到出现正式大节标题。guards/整卷切题共用这一份（单一来源）。
+INSTRUCTION_HEAD_RE = re.compile(
+    r"^\s*#{0,6}\s*(?:注意事项|考生注意|考生须知|答题须知|考试须知|答题说明|考试说明|"
     r"试题说明|试卷说明)\s*(?:[:：].*)?$")
+_INSTRUCTION_HEAD_RE = INSTRUCTION_HEAD_RE
 _MARKER_RE = re.compile(r"^\s*#{1,6}\s*")
 # 答案区前重复打印的卷头（B-003 第 17 题尾混入「2024-2025 学年 / 东北师大附中
-# 高一年级数学科试卷 / 上学期阶段性考试 / 考试时长：90 分钟 试卷总分：120 分」）。
+# 高一年级数学科试卷 / 上学期阶段性考试 / 考试时长：90 分钟 试卷总分：120 分」；
+# B-093 第 19 题尾混入「# 牡丹江二中 … / # 数学 / 考生注意： / 1.～4. 说明」）。
 # 只在同名小节第二次出现（答案区截断点）前，从最后一题块尾部剥掉连续卷头行。
 _COVER_LINE_RE = re.compile(
-    r"^(?:#{1,6}\s*)?(?:.*(?:学年|学期|考试时长|试卷总分|阶段性考试|数学科试卷)"
-    r".*|.*试卷.*)$")
+    r"^(?:#{1,6}\s*)?(?:"
+    r".*(?:学年|学期|考试时长|试卷总分|阶段性考试|数学科试卷|命题范围|密封线|准考证号).*"
+    r"|.*试卷.*"
+    r"|#{1,6}\s*(?:数学|语文|英语|物理|化学|生物|政治|历史|地理)"
+    r"(?:试题|试卷|学科试题)?\s*"
+    r")$")
+# 卷头说明区的编号条目（1.本试卷满分… / 2.答题前… / 3.考生作答时… / 4.本卷命题范围…）：
+# 只在答案区截断点前从最后一题块尾部连续剥除，绝不碰正文里的正常编号题/步骤。
+_COVER_ITEM_RE = re.compile(
+    r"^\s*\d{1,2}\s*[.．、:：]\s*(?:本试卷|本卷|答题前|考生|考试|答卷|请将|"
+    r"2B|0\.5|选择题|非选择题|超出答题区域|在试题卷|草稿纸|密封线|准考证号)")
+_MD_IMAGE_LINE_RE = re.compile(r"^\s*!\[[^\]]*\]\([^)]*\)\s*$")
 # 解析版题块内的答案/解析标记：题干到此为止，后面是本题答案/解析。
 _ANSWER_MARK_RE = re.compile(
     r"【\s*(?:答案|解析|分析|详解|解答|点评|小问\s*\d+\s*详解)\s*】")
@@ -135,21 +148,40 @@ def _split_block_answer(text: str) -> tuple[str, str]:
 
 
 def _trim_trailing_cover(lines: list[str]) -> None:
-    """删掉最后一题块尾部误粘的重复卷头行；至少命中两条或带标题才动手。"""
+    """删掉最后一题块尾部误粘的重复卷头/说明区行；至少命中两条或带标题才动手。"""
     index = len(lines) - 1
     cover = 0
     saw_heading = False
+    saw_instruction_line = False
     while index >= 0:
         stripped = lines[index].strip()
         if not stripped:
             index -= 1
             continue
-        if not _COVER_LINE_RE.match(stripped):
-            break
-        cover += 1
-        if stripped.startswith("#"):
-            saw_heading = True
-        index -= 1
+        if INSTRUCTION_HEAD_RE.match(stripped):
+            cover += 1
+            saw_instruction_line = True
+            if stripped.startswith("#"):
+                saw_heading = True
+            index -= 1
+            continue
+        if _COVER_ITEM_RE.match(stripped):
+            cover += 1
+            saw_instruction_line = True
+            index -= 1
+            continue
+        if _COVER_LINE_RE.match(stripped):
+            cover += 1
+            if stripped.startswith("#"):
+                saw_heading = True
+            index -= 1
+            continue
+        if saw_instruction_line and _MD_IMAGE_LINE_RE.match(stripped):
+            # 说明区里夹带的示意图/二维码（B-093 第 1 条说明后）随卷头一起剥掉。
+            cover += 1
+            index -= 1
+            continue
+        break
     if cover >= 2 or (cover >= 1 and saw_heading):
         del lines[index + 1:]
         while lines and not lines[-1].strip():
