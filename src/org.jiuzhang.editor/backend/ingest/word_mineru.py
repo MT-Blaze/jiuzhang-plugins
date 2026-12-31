@@ -1,14 +1,6 @@
-"""Word 原文件直送 MinerU：显式选中 MinerU 时，整份 ``.docx`` 上云一次解析。
-
-只服务「识别引擎显式选中 MinerU 的 ``.docx``」这一条窄路：原文件整卷送（按页
-计额度），回来用 ``build_documents`` 劈题并回填附录答案；成功才逐题落池并删占位，
-失败或零题一律保留占位并显性记账，绝不静默改回直取。``auto`` 与其他档不走这里。
-"""
-
+'Word 原文件直送 MinerU：显式选中 MinerU 时，整份 ``.docx`` 上云一次解析。'
 from __future__ import annotations
-
 from typing import Any, Callable
-
 from ..ai.platform import center as ai_center
 from ..pending.assets import drop_assets
 from .intake.media import _page_of
@@ -17,27 +9,20 @@ from .recognize import mineru_whole
 from .recognize import router as recognize_router
 from .render import service as page_render
 from .route import finish_route, ledger_failure, route_payload, start_route
-
 WORD_STEP = "识别·Word整卷"
-# 与 recognize/router.py 的通道名 steps == ("mineru",) 同源；只在 plan 上比对。
 MINERU_PLAN = ("mineru",)
-
-
 def is_picked(engine: Any) -> bool:
     """识别引擎是否显式选中 MinerU：以目录 plan 判定，不在别处复制引擎 id。"""
     try:
         return recognize_router.plan(engine) == MINERU_PLAN
     except Exception:  # noqa: BLE001 - 读不到目录就当没选，绝不乱送云端
         return False
-
-
 async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
                   route: dict[str, Any], ledger: dict[str, Any],
                   progress: Callable[[str, str], None],
                   on_snapshot: Callable[[dict[str, Any]], None] | None = None) -> int:
     """整份 Word 走 MinerU 整卷；返回落池题数（0＝保留占位且已显性记账）。"""
     from ..pending import service as pending_service
-
     route.update(route_payload("text", {"has_text_layer": True}, True))
     start_route(route)
     binding = ai_center.find_mineru()
@@ -58,7 +43,6 @@ async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
         ledger_failure(ledger, file=name, page_no=crash.page_no, step="pdf_crash",
                        reason=crash.note(), detail=crash.detail(),
                        severity="warn", code="pdf_crash")
-
     try:
         page_images, doc_pages, page_notes = page_render.build_pages(
             name, "docx", data, markdown, documents, on_crash=report_pdf_crash)
@@ -72,7 +56,6 @@ async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
         for entry in page_images:
             drop_assets([entry])
         return _fail(name, ledger, route, "MinerU 回来的题一道都没写进待审池")
-    # 占位最后删：池里已有新题时删除不会连带清掉原卷副本（打回原卷还要用它）。
     if pending_id:
         try:
             pending_service.delete_pending(pending_id)
@@ -85,14 +68,11 @@ async def run_job(*, name: str, data: bytes, batch_id: str, pending_id: str,
     finish_route(route)
     progress(route["note"], "ok")
     return saved
-
-
 def _land(name: str, documents: list[dict[str, Any]], doc_pages: list[int],
           page_images: list[dict[str, Any]], batch_id: str,
           ledger: dict[str, Any], progress: Callable[[str, str], None]) -> int:
     """逐题落池；单题写不进只记这一道，不拖垮整份。"""
     from ..pending import service as pending_service
-
     total = len(documents)
     saved = 0
     last_result: dict[str, Any] | None = None
@@ -112,8 +92,6 @@ def _land(name: str, documents: list[dict[str, Any]], doc_pages: list[int],
         last_result = result if isinstance(result, dict) else None
         progress("Word 直送 MinerU 落池 %d/%d" % (index + 1, total), "info")
     return saved
-
-
 def _fail(name: str, ledger: dict[str, Any], route: dict[str, Any], reason: str) -> int:
     """显性失败：占位留着，原因进失败账，绝不改回直取。"""
     reason = str(reason or "MinerU 没回结果")[:400]

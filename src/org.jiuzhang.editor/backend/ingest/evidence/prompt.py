@@ -1,19 +1,8 @@
-"""原页证据复核提示词与响应解析（保守：只报证据与建议，绝不自动改写）。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/import_review.py`` 的「comparison/verification evidence is diagnostic,
-not an import permission gate；A failed alignment is not proof that a question
-is wrong」原则，以及 ``import_formula_review.py`` 中原页核对只看可见证据、
-看不清不猜的口径。提示词与解析按九章算子字段重写（原创中文表达）。
-"""
-
+'原页证据复核提示词与响应解析（保守：只报证据与建议，绝不自动改写）。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from jzo_plugin_sdk import wire
-
 SYSTEM_PROMPT = r"""你是数学试卷原页复核助手。你只做一件事：把给出的“当前识别文本”和“原卷页面截图”对照，判断当前文本与原页是否一致。
 铁律：
 1. 只依据图片里**肉眼可见**的文字、符号和版面作答；看不清、被遮挡、分辨率不足就判 uncertain，绝不猜。
@@ -30,8 +19,6 @@ SYSTEM_PROMPT = r"""你是数学试卷原页复核助手。你只做一件事：
    - uncertain：看不清、有遮挡、或被裁图边界截断，无法判断。
 5. suggestion 只给**该字段**的更正文本（可保留原 LaTeX 风格）；如果不确定，必须留空串，不要输出猜测。
 6. 只输出纯 JSON，不要任何额外文字。"""
-
-
 def build_user_message(finding: dict[str, Any], image_count: int) -> str:
     field = str(finding.get("field") or "")
     kind = str(finding.get("kind") or "")
@@ -50,8 +37,6 @@ def build_user_message(finding: dict[str, Any], image_count: int) -> str:
         "只按可见证据回答；不确定写 uncertain 且 suggestion 留空；只输出 JSON。",
     ]
     return "\n".join(lines)
-
-
 def _unwrap(content: Any) -> str:
     text = str(content or "").strip()
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.I)
@@ -59,8 +44,6 @@ def _unwrap(content: Any) -> str:
         text = fence.group(1).strip()
     start, end = text.find("{"), text.rfind("}")
     return text[start:end + 1] if start >= 0 and end > start else text
-
-
 def parse_response(content: Any) -> dict[str, Any] | None:
     """模型输出 → 规范化结论；JSON 不合法/ verdict 不认识返回 None（不猜）。"""
     text = _unwrap(content)

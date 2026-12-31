@@ -1,22 +1,11 @@
-"""Word 公式图：转 PNG、按题内顺序送选中识别座、精确回填 ``$latex$``。
-
-只做两件事：图片转 PNG、占位回填；分派一律复用
-``app.core.ingest.recognize.formula.dispatch``，云端/本地 VLM/MinerU 通道
-不在这里重写。转不了、没座、识别失败都保留 ``[公式图:N]`` 并记警告，
-绝不盲拼，也绝不静默换座。
-"""
-
+'Word 公式图：转 PNG、按题内顺序送选中识别座、精确回填 ``$latex$``。'
 from __future__ import annotations
-
 import asyncio
 import io
 import re
 from typing import Any
-
 from .text import MAX_IMAGE_BYTES
-
 __all__ = ["EDITOR_NS", "fill_formula_images", "to_png"]
-
 EDITOR_NS = "org.jiuzhang.editor"
 AI_CONCURRENCY = 3
 _MD_HEADING = re.compile(r"(?m)^\s*#{1,6}")
@@ -26,15 +15,8 @@ _URL = re.compile(r"https?://", re.IGNORECASE)
 _DISPLAY_ENV = re.compile(
     r"\\(?:begin|end)\s*\{(?:equation|align|gather|multline|displaymath|eqnarray)\*?\}")
 _MAX_FORMULA_CHARS = 500
-
-
 def _formula_fragment(value: Any) -> tuple[str, str]:
-    """识别结果 → 可回填的单行 LaTeX；不是公式片段就返回空＋人话原因。
-
-    只接受裸公式或整段被 ``$...$`` 包住的公式。Markdown 标题/图片链接/网址、
-    代码围栏、多行整页内容一律拒绝——宁可保留 ``[公式图:N]`` 显性报错，
-    也不把整页 Markdown 塞进题干。
-    """
+    '识别结果 → 可回填的单行 LaTeX；不是公式片段就返回空＋人话原因。'
     text = str(value or "").strip()
     if not text:
         return "", "识别结果为空"
@@ -59,27 +41,17 @@ def _formula_fragment(value: Any) -> tuple[str, str]:
     if "$" in text:
         return "", "识别结果内部还有美元定界符，无法安全回填"
     return text, ""
-
-
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _EMF_MAGIC = b"\x01\x00\x00\x00"
 _WMF_MAGIC = (b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00", b"\x02\x00\x09\x00")
-
-
 def _image_kind(data: bytes) -> str:
     if data.startswith(_EMF_MAGIC) and b" EMF" in data[:64]:
         return "EMF"
     if data[:4] in _WMF_MAGIC:
         return "WMF"
     return "图片"
-
-
 def to_png(data: bytes, dpi: float | None = None) -> tuple[bytes | None, str]:
-    """图片字节 → PNG；PNG 原样返回，其余交给 Pillow，转不了交原因。
-
-    WMF/EMF 是矢量：Pillow 默认按 72dpi 出糊图，这里默认按 600dpi 重绘；
-    传 ``dpi`` 可显式覆盖（实测 600/900 清晰度由此取数）。
-    """
+    '图片字节 → PNG；PNG 原样返回，其余交给 Pillow，转不了交原因。'
     if data.startswith(_PNG_MAGIC):
         return data, ""
     try:
@@ -100,8 +72,6 @@ def to_png(data: bytes, dpi: float | None = None) -> tuple[bytes | None, str]:
             return out.getvalue(), ""
     except Exception as exc:  # noqa: BLE001 - EMF/WMF 栅格化失败只影响这一张
         return None, str(exc)[:200] or "图片解不开"
-
-
 async def fill_formula_images(
     text: str,
     graphics: list[Any],
@@ -109,13 +79,7 @@ async def fill_formula_images(
     entry: dict[str, Any] | None,
     entry_reason: str = "",
 ) -> tuple[str, list[str], dict[str, int]]:
-    """按 graphic.index 顺序回填公式图；返回 (新正文, 警告, {ok, fail})。
-
-    ``entry`` 为空表示本批没有就绪公式座：一张都不送，全部保留占位并给
-    一条带原因的总警告。云端 AI 座最多 3 并发取结果，再按 graphic.index
-    顺序替换；本地 VLM 仍串行单活。浮动图、OLE、超限、转换失败、识别失败
-    都只动自己那一处占位。
-    """
+    '按 graphic.index 顺序回填公式图；返回 (新正文, 警告, {ok, fail})。'
     warnings: list[str] = []
     placeholders = [graphic for graphic in graphics
                     if "[公式图:%d]" % graphic.index in text]
@@ -126,16 +90,13 @@ async def fill_formula_images(
             "Word 公式图：%s；%d 处保留占位，未送识别。" % (
                 entry_reason or "没有可用的识别座", len(placeholders)))
         return text, warnings, {"ok": 0, "fail": len(placeholders)}
-
     from ..recognize import formula as formula_recognize
-
     seat_name = str(entry.get("name") or entry.get("id") or "选中座")
     steps = [str(step) for step in entry.get("plan_recognize") or []]
     concurrent_ai = bool(steps and steps[0] == "ai")
     work: dict[int, dict[str, Any]] = {}
     immediate: dict[int, tuple[str, str]] = {}
     vector_count = 0
-
     for graphic in sorted(placeholders, key=lambda item: item.index):
         if not graphic.inline:
             immediate[graphic.index] = (
@@ -172,11 +133,9 @@ async def fill_formula_images(
         if _image_kind(data) in ("WMF", "EMF"):
             vector_count += 1
         work[graphic.index] = {"graphic": graphic, "png": png}
-
     outcomes: dict[int, dict[str, Any]] = {}
     if concurrent_ai:
         gate = asyncio.Semaphore(AI_CONCURRENCY)
-
         async def one(index: int) -> tuple[int, dict[str, Any]]:
             async with gate:
                 try:
@@ -185,7 +144,6 @@ async def fill_formula_images(
                 except Exception as exc:  # noqa: BLE001 - 单张失败不拖垮整批
                     return index, {"ok": False,
                                    "detail": "云端 AI OCR 公式识别失败：%s" % str(exc)[:200]}
-
         for index, outcome in await asyncio.gather(
                 *(one(index) for index in sorted(work))):
             outcomes[index] = outcome
@@ -193,7 +151,6 @@ async def fill_formula_images(
         for index in sorted(work):
             outcomes[index] = await formula_recognize.dispatch(
                 entry, work[index]["png"], {})
-
     ok = 0
     fail = 0
     failures: list[str] = []
@@ -226,7 +183,6 @@ async def fill_formula_images(
             continue
         text = text.replace(placeholder, "$%s$" % latex, 1)
         ok += 1
-
     summary = "Word 公式图：%s，成功 %d 张，失败 %d 张" % (seat_name, ok, fail)
     if failures:
         summary += "（%s）" % "；".join(failures[:3])

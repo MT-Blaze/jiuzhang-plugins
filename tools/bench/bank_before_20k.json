@@ -1,0 +1,133 @@
+{
+  "python": "3.14.6",
+  "questions": 20000,
+  "build_ms": 723.519,
+  "seed_rows": {
+    "chapter_id": 110111,
+    "point_code": "kp_bench_0000",
+    "options": 32000,
+    "solutions": 26667
+  },
+  "results": {
+    "complex_filter": {
+      "timing": {
+        "p50_ms": 58.828,
+        "p95_ms": 70.018,
+        "min_ms": 48.867,
+        "max_ms": 70.018,
+        "n": 10
+      },
+      "digest": "c838e18d6b28d88a",
+      "cold_ms": 48.935,
+      "total": 266,
+      "returned": 20
+    },
+    "chapter_filter": {
+      "timing": {
+        "p50_ms": 58.124,
+        "p95_ms": 72.753,
+        "min_ms": 55.607,
+        "max_ms": 72.753,
+        "n": 10
+      },
+      "digest": "066426acde04297d",
+      "total": 215,
+      "returned": 20
+    },
+    "module_filter": {
+      "timing": {
+        "p50_ms": 27.69,
+        "p95_ms": 30.739,
+        "min_ms": 24.819,
+        "max_ms": 30.739,
+        "n": 10
+      },
+      "digest": "ca2b480b504ad3dd",
+      "total": 399,
+      "returned": 20
+    },
+    "hash_number_search": {
+      "timing": {
+        "p50_ms": 63.575,
+        "p95_ms": 86.088,
+        "min_ms": 59.163,
+        "max_ms": 86.088,
+        "n": 10
+      },
+      "digest": "602958070c332f2b",
+      "total": 15044,
+      "returned": 20
+    },
+    "paper_catalog": {
+      "timing": {
+        "p50_ms": 19.76,
+        "p95_ms": 25.003,
+        "min_ms": 18.831,
+        "max_ms": 25.003,
+        "n": 10
+      },
+      "digest": "5106a7d26921c845",
+      "cold_ms": 19.263,
+      "textbooks": 479,
+      "chapters": 3519,
+      "knowledge": 200
+    },
+    "pagination_page5": {
+      "timing": {
+        "p50_ms": 25.633,
+        "p95_ms": 29.72,
+        "min_ms": 24.388,
+        "max_ms": 29.72,
+        "n": 10
+      },
+      "digest": "fc736f8a5b552b17",
+      "total": 4000,
+      "returned": 20
+    },
+    "get_question": {
+      "timing": {
+        "p50_ms": 8.765,
+        "p95_ms": 15.095,
+        "min_ms": 8.159,
+        "max_ms": 15.095,
+        "n": 10
+      },
+      "digest": "08ddcec4ef6167c3",
+      "id": "q_b0000000000"
+    },
+    "get_many_20": {
+      "timing": {
+        "p50_ms": 21.693,
+        "p95_ms": 87.793,
+        "min_ms": 19.886,
+        "max_ms": 87.793,
+        "n": 10
+      },
+      "digest": "2105d6a146dcb4fe",
+      "returned": 20
+    },
+    "basket_add_each": {
+      "timing": {
+        "p50_ms": 16.527,
+        "p95_ms": 18.926,
+        "min_ms": 10.378,
+        "max_ms": 33.465,
+        "n": 60
+      },
+      "digest": "ed1ec4b870dcc699",
+      "last_total": 20,
+      "items_per_round": 20
+    },
+    "basket_read_expand": {
+      "timing": {
+        "p50_ms": 23.2,
+        "p95_ms": 27.225,
+        "min_ms": 18.756,
+        "max_ms": 27.225,
+        "n": 10
+      },
+      "digest": "974f94b13d83aa2c",
+      "total": 10
+    }
+  }
+}

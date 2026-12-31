@@ -37,6 +37,7 @@ _TMP_DATA = tempfile.TemporaryDirectory(prefix="jzo-normalize-ocr-")
 os.environ["JZO_DATA_DIR"] = _TMP_DATA.name
 
 from jzo_editor_backend.ingest.recognize import mineru_whole  # noqa: E402
+from jzo_editor_backend.ingest.render import page_normalize  # noqa: E402
 from jzo_editor_backend.ingest.render import pdf as page_pdf  # noqa: E402
 
 INK = (20, 20, 20)
@@ -70,6 +71,45 @@ def _spread(width: int = 1200, height: int = 848) -> Image.Image:
     for x0, color in ((90, RED), (690, BLUE)):
         draw.rectangle([x0 + 110, 46, x0 + 320, 78], fill=color)
         _draw_text_lines(draw, x0, 130, 7, step=84)
+    return image
+
+
+def _boxed_solution_page() -> Image.Image:
+    """正常竖版卷页：解析框内左缘参差、右缘齐，配居中灰底插图（B-283 第 1 页同类）。"""
+    image = Image.new("RGB", (800, 1130), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([250, 80, 560, 110], fill=INK)
+    draw.rounded_rectangle([90, 180, 710, 1000], radius=8, outline=(226, 226, 226), width=2)
+    y = 210
+    for index in range(3):
+        draw.rectangle([110, y, 650 - (index % 2) * 70, y + 16], fill=INK)
+        y += 44
+    y = 360
+    for index in range(5):
+        x0 = 180 + (index % 3) * 60
+        draw.rectangle([x0, y, 650, y + 16], fill=INK)
+        y += 44
+    draw.rectangle([380, 560, 580, 740], fill=(160, 160, 160))
+    y = 780
+    for index in range(5):
+        x0 = 150 + (index % 4) * 40
+        draw.rectangle([x0, y, 650, y + 16], fill=INK)
+        y += 44
+    return image
+
+
+def _figure_heavy_page() -> Image.Image:
+    """正常竖版卷页：上下两块居中大灰底插图，行投影方差被插图压低（B-278 第 2 页同类）。"""
+    image = Image.new("RGB", (800, 1130), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([200, 40, 600, 64], fill=INK)
+    for top in (110, 700):
+        draw.rectangle([250, top, 550, top + 200], fill=(150, 150, 150))
+        draw.ellipse([300, top + 40, 500, top + 160], outline=(40, 40, 40), width=5)
+    for y in range(80, 1050, 46):
+        if 105 <= y <= 300 or 695 <= y <= 890:
+            continue
+        draw.rectangle([220, y, 580 - (y % 3) * 20, y + 11], fill=INK)
     return image
 
 
@@ -148,6 +188,28 @@ class NormalizeOcrPdfTest(unittest.TestCase):
         self.assertFalse(decision["normalized_ocr"])
         self.assertEqual(decision["pages"], 1)
         self.assertEqual(decision["data"], data)
+
+    def test_upright_boxed_page_is_not_flipped_upside_down(self) -> None:
+        # B-283 类误转：解析框左缘参差右缘齐，旧逻辑按页边距齐整判成倒置翻 180°
+        image = _boxed_solution_page()
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        pieces = page_normalize.normalize_png(buffer.getvalue())
+        self.assertEqual(len(pieces), 1)
+        self.assertFalse(pieces[0]["changed"])
+        gray = page_normalize._gray_array(np.asarray(image))
+        self.assertEqual(page_normalize._detect_rotation(gray), 0)
+
+    def test_upright_figure_heavy_page_is_not_rotated_or_split(self) -> None:
+        # B-278/279/280 类误转：大插图压低行方差比，旧逻辑判成躺倒再切成两半
+        image = _figure_heavy_page()
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        pieces = page_normalize.normalize_png(buffer.getvalue())
+        self.assertEqual(len(pieces), 1)
+        self.assertFalse(pieces[0]["changed"])
+        gray = page_normalize._gray_array(np.asarray(image))
+        self.assertEqual(page_normalize._detect_rotation(gray), 0)
 
 
 if __name__ == "__main__":

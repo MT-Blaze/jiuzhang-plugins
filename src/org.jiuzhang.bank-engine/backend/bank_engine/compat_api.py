@@ -40,6 +40,7 @@ __all__ = [
     "list_questions",
     "merge_questions",
     "metadata",
+    "question_exists",
     "question_sources",
     "review_summary",
     "set_metadata",
@@ -134,6 +135,10 @@ def get_question(question_id: str) -> dict[str, Any]:
 
 def get_many(ids: Iterable[str]) -> list[dict[str, Any]]:
     return compat_store.get_many(ids)
+
+
+def question_exists(question_id: str) -> bool:
+    return compat_store.question_exists(question_id)
 
 
 def question_sources(question_id: str) -> dict[str, Any]:

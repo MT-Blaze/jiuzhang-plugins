@@ -385,8 +385,11 @@ async function main() {
     const { viewer, state, events } = makeViewer();
     assert.strictEqual(viewer.isVisible(), false, "未进批次前不显示");
     viewer.enterBatch("B-100", state.pageImages);
-    assert.strictEqual(viewer.isOpen(), true, "进入审核默认显示原卷浮窗");
-    assert.deepStrictEqual(events.open, [true], "进入批次通知辅助栏【原卷】按钮激活");
+    assert.strictEqual(viewer.isOpen(), false, "进入审核不再自动弹出原卷浮窗");
+    assert.deepStrictEqual(events.open, [], "未弹出时不通知打开");
+    viewer.show();
+    assert.strictEqual(viewer.isOpen(), true, "老师点【原卷】显式打开后才显示");
+    assert.deepStrictEqual(events.open, [true], "显式打开通知辅助栏【原卷】按钮激活");
     const root = viewer.root();
     assert(root && !root.hidden, "浮窗根节点可见");
     assert(hasClass(root, "ed-origin-viewer") && hasClass(root, "ed-origin-mask"),
@@ -457,6 +460,7 @@ async function main() {
       },
     });
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     assert(portalCalls.some((call) => call.on === true && call.preflight === true),
       "显示时先向宿主 preflight 取舞台矩形");
@@ -482,6 +486,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -536,6 +541,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -570,6 +576,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -600,6 +607,7 @@ async function main() {
     // 换一个鼠标位置：相同缩放序列的结果一致（证明不吃鼠标位置）。
     const second = makeViewer();
     second.viewer.enterBatch("B-100", second.state.pageImages);
+    second.viewer.show();
     await flush();
     const vp2 = find(second.viewer.root(), (n) => hasClass(n, "ed-origin-viewport"));
     fire(vp2, "wheel", { deltaY: 200, clientX: 100, clientY: 200 });
@@ -625,6 +633,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -664,6 +673,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -699,6 +709,7 @@ async function main() {
     state.batchId = "B-200";
     state.pageImages = [{ page: 1, uri: "/static/pending/x1.png", width: 800, height: 1200 }];
     viewer.enterBatch("B-200", state.pageImages);
+    viewer.show();
     await flush();
     assert.strictEqual(viewer.isOpen(), true, "新批次仍显示");
     assert.strictEqual(viewer.zoom(), sharedZoom, "换批次保持缩放不变（全局共用）");
@@ -720,6 +731,7 @@ async function main() {
       { page: 3, uri: "/static/pending/p3.png", width: 1000, height: 1400 },
     ];
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     assert.strictEqual(viewer.zoom(), sharedZoom, "回原批次缩放不变");
     assert.strictEqual(viewer.scroll().top, afterSwitchScroll.top, "回原批次沿用同一份全局滚动记忆");
@@ -732,6 +744,7 @@ async function main() {
       state: makeState({ items: [] }),
     });
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     const root = viewer.root();
     const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
     const solBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "solution_ocr");
@@ -755,6 +768,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     const root = viewer.root();
     // 默认浏览模式下拖动页图不画框。
     const layer = findAll(root, (n) => hasClass(n, "ed-origin-box-layer"))[0];
@@ -826,6 +840,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     const root = viewer.root();
     const splitBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "split");
     const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
@@ -870,6 +885,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -989,7 +1005,7 @@ async function main() {
       && /z-index\s*:\s*(?:3\d|[4-9]\d|\d{3,})/.test(barBlock[1])
       && /pointer-events\s*:\s*none/.test(barBlock[1]),
     "确认条钉在 viewport 底部居中、层级高于选区、不挡拖框指针");
-    const barBtnRule = /\.ed-origin-box-ok,\s*\n\.ed-origin-box-manual,\s*\n\.ed-origin-box-cancel\s*\{([^}]*)\}/.exec(css);
+    const barBtnRule = /\.ed-origin-box-ok,\s*\.ed-origin-box-manual,\s*\.ed-origin-box-cancel\s*\{([^}]*)\}/.exec(css);
     assert(barBtnRule && /pointer-events\s*:\s*auto/.test(barBtnRule[1]),
       "确认条按钮可点击（pointer-events:auto）");
     const selLayerBlock = /\.ed-origin-sel-layer\s*\{([^}]*)\}/.exec(css);
@@ -1002,6 +1018,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -1071,6 +1088,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const lesson = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "split");
@@ -1113,6 +1131,7 @@ async function main() {
   {
     const { viewer, state, events } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const illBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "illustration");
@@ -1140,6 +1159,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const aiBtn = find(root, (n) => n.getAttribute && n.getAttribute("data-origin-action") === "ai_ocr");
@@ -1181,6 +1201,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
     const pagesEl = find(root, (n) => hasClass(n, "ed-origin-pages"));
@@ -1218,6 +1239,7 @@ async function main() {
     viewer.onModeChange("review");
     await flush();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -1249,6 +1271,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));
@@ -1297,6 +1320,7 @@ async function main() {
   {
     const { viewer, state } = makeViewer();
     viewer.enterBatch("B-100", state.pageImages);
+    viewer.show();
     await flush();
     const root = viewer.root();
     const viewport = find(root, (n) => hasClass(n, "ed-origin-viewport"));

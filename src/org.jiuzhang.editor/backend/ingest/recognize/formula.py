@@ -1,28 +1,16 @@
-"""公式图片识别分派：一张公式图送选中席位，按 catalog 步骤名分派出 latex。
-
-通道：ai＝云端 AI OCR 单图、mineru/mineru_local＝MinerU；
-其余座 blocked 显性。失败 ok=False（人话 detail），绝不编造。
-审核重认（公式块定位与裁图）已随 2026-12-15 代码精简退役；
-这里只保留 Word 公式图识别在用的 ``dispatch`` 与整页 MinerU 在用的 ``batch_context``。
-"""
-
+'公式图片识别分派：一张公式图送选中席位，按 catalog 步骤名分派出 latex。'
 from __future__ import annotations
-
 import asyncio
 import base64
 from typing import Any
-
 from ...ai.platform import center as ai_center
 from ...ai.recognition import recognize as ai_recognize
 from . import mineru_extract, mineru_local, mineru_service
-
-
 def batch_context(batch_id: str) -> tuple[list[dict[str, Any]], bytes]:
     """批次的页图题块清单＋原卷 PDF 字节（文字层坐标用）；读不到就当没有。"""
     from ...pending import assets, service
     from ...pending.batch import batches
     from ...pending.db import connect
-
     try:
         page_images = service.list_batch_questions(batch_id).get("page_images") or []
     except Exception:  # noqa: BLE001 - 批次不在/库读不通只影响坐标来源
@@ -40,12 +28,8 @@ def batch_context(batch_id: str) -> tuple[list[dict[str, Any]], bytes]:
             except OSError:
                 break
     return page_images, b""
-
-
 def _strip_math(text: str) -> str:
     return str(text or "").strip().strip("$").strip()
-
-
 async def dispatch(entry: dict[str, Any], png: bytes,
                    item: dict[str, Any]) -> dict[str, Any]:
     """把一块公式图送选中席；按 catalog 步骤名分派，失败 ok=False 显性。"""

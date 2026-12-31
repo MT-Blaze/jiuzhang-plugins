@@ -1,38 +1,19 @@
-"""模型配置状态（插件财产，配置归插件卡）：启用/停用＋默认选择。
-
-状态文件 ``model_prefs.toml`` 住**请求插件自己的目录**（与 catalog.toml、
-models/ 同户），读写由宿主 relay 用 tab.plugin.id 代笔，绝不落宿主 data/。
-插件更新是合并语义（lifecycle/update.py 的 _preserve_local_files）：新包没有
-的文件原地保住（carried），下架/升级不丢老师的勾选；catalog.toml 则随新包
-覆盖（清单可更新）。本模块不解释引擎语义，只存勾选，不认死任何插件 id。
-"""
-
+'模型配置状态（插件财产，配置归插件卡）：启用/停用＋默认选择。'
 from __future__ import annotations
-
 import re
 from pathlib import Path
 from typing import Any, Iterable
-
 from jzo_plugin_sdk import config, toml_io
-
 FILENAME = "model_prefs.toml"
 DEFAULT_ENGINE = "auto"
-# 自动分流默认座（T6）：auto＝沿用 catalog [auto] 段的擂台默认，其余值必须是目录内座 id。
-# auto_image_seat 控 PDF 原卷整页扫描；auto_formula_seat 只控 Word 公式图，两者语义独立。
 AUTO_SEAT_KEYS = ("auto_image_seat", "auto_formula_seat")
 _PLUGIN_ID = re.compile(r"^[a-z0-9]+(\.[a-z0-9-]+)+$")
-
-
 class PrefsError(ValueError):
     """勾选或默认值不合法（不认识的引擎 id、非法插件 id 等）。"""
-
-
 def path(plugin_id: str) -> Path:
     if not _PLUGIN_ID.fullmatch(plugin_id or ""):
         raise PrefsError("插件 ID 不合法")
     return config.plugins_dir() / plugin_id / FILENAME
-
-
 def load(plugin_id: str) -> dict[str, Any]:
     """每次现读；缺失或损坏一律当「全启用＋默认自动」，绝不挡配置页。"""
     document = toml_io.load(path(plugin_id), {})
@@ -42,8 +23,6 @@ def load(plugin_id: str) -> dict[str, Any]:
     for key in ("default_layout", "default_recognize") + AUTO_SEAT_KEYS:
         result[key] = str(document.get(key) or DEFAULT_ENGINE)
     return result
-
-
 def save(payload: dict[str, Any], valid_ids: Iterable[str],
          plugin_id: str) -> dict[str, Any]:
     """整块覆写勾选；缺的键沿用现值。id 必须来自目录，auto 不许停用。"""

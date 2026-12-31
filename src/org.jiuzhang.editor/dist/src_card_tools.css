@@ -1,114 +1,21 @@
 /* 源码卡片首行的题号 + 操作按钮（可整块下架：
    删本文件、src_card_tools.js、index.html 两行引用与 ui_columns.js 的 cardTools 调用）。
    按钮走正常文档流排在卡片顶部，不压代码、不抢卡片点击。 */
-
-.ed-src-card-tools {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  margin: -2px 0 4px;
-  pointer-events: none;
-}
-
-.ed-src-card-tools > * {
-  pointer-events: auto;
-}
-
-/* 题号：与渲染栏题头「第 N 题」胶囊同高、同边框、同字号，两栏一眼对得上。 */
-.ed-src-card-no {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: #fff;
-  color: var(--ink);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 19px;
-  white-space: nowrap;
-}
-
-.ed-src-card-btns {
-  flex: 0 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 4px;
-}
-
-.ed-src-card-btn {
-  position: relative;
-  flex: none;
-  padding: 1px 7px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  border-radius: 3px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-src-card-btn[data-card-action="illustration"] {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-}
-
-.ed-src-card-btn[data-card-action="illustration"]:hover {
-  background: #d5e8db;
-}
-
-.ed-src-card-btn[data-card-action="split"] {
-  color: #7a4a12;
-  background: #f6ead7;
-  border: 1px solid #c08a2e;
-}
-
-.ed-src-card-btn[data-card-action="split"]:hover {
-  background: #efdfc4;
-}
-
-/* AI 三钮：白底强调描边，与左侧取材钮区分开。 */
-.ed-src-card-btn[data-card-action="ai_ocr"],
-.ed-src-card-btn[data-card-action="solution_ocr"],
-.ed-src-card-btn[data-card-action="solve"] {
-  color: var(--accent);
-  background: #fff;
-  border: 1px solid var(--accent);
-}
-
-.ed-src-card-btn[data-card-action="ai_ocr"]:hover,
-.ed-src-card-btn[data-card-action="solution_ocr"]:hover,
-.ed-src-card-btn[data-card-action="solve"]:hover,
-.ed-src-card-btn[data-card-action="ai_ocr"]:focus-visible,
-.ed-src-card-btn[data-card-action="solution_ocr"]:focus-visible,
-.ed-src-card-btn[data-card-action="solve"]:focus-visible {
-  background: var(--accent-soft);
-}
-
-.ed-src-card-btn[aria-busy="true"] {
-  cursor: progress;
-  opacity: 0.72;
-}
-
-.ed-src-card-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-@media (max-width: 560px) {
-  .ed-src-card-tools {
-    align-items: flex-start;
-  }
-
-  .ed-src-card-btn {
-    padding: 1px 5px;
-    font-size: 10px;
-  }
-}
+.ed-src-card-tools {display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: -2px 0 4px; pointer-events: none;}
+.ed-src-card-tools > * {pointer-events: auto;}
+.ed-src-card-lead {flex: none; min-width: 0; display: flex; align-items: center; gap: 4px;}
+.ed-src-card-find {flex: none; padding: 1px 7px; font-size: 10.5px; line-height: 1.5; color: var(--accent); background: var(--card); border: 1px solid var(--line-strong); border-radius: 3px; cursor: pointer; white-space: nowrap;}
+.ed-src-card-find:hover {background: var(--accent-soft); border-color: var(--accent);}
+.ed-src-card-find:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-src-card-no {flex: none; display: inline-flex; align-items: center; height: 21px; box-sizing: border-box; padding: 0 7px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); font-size: 11.5px; font-weight: 600; line-height: 19px; white-space: nowrap;}
+.ed-src-card-btns {flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px;}
+.ed-src-card-btn {position: relative; flex: none; padding: 1px 7px; font-size: 10.5px; line-height: 1.5; border-radius: 3px; cursor: pointer; white-space: nowrap;}
+.ed-src-card-btn[data-card-action="illustration"] {color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent);}
+.ed-src-card-btn[data-card-action="illustration"]:hover {background: #d5e8db;}
+.ed-src-card-btn[data-card-action="split"] {color: #7a4a12; background: #f6ead7; border: 1px solid #c08a2e;}
+.ed-src-card-btn[data-card-action="split"]:hover {background: #efdfc4;}
+.ed-src-card-btn[data-card-action="ai_ocr"], .ed-src-card-btn[data-card-action="solution_ocr"], .ed-src-card-btn[data-card-action="solve"] {color: var(--accent); background: #fff; border: 1px solid var(--accent);}
+.ed-src-card-btn[data-card-action="ai_ocr"]:hover, .ed-src-card-btn[data-card-action="solution_ocr"]:hover, .ed-src-card-btn[data-card-action="solve"]:hover, .ed-src-card-btn[data-card-action="ai_ocr"]:focus-visible, .ed-src-card-btn[data-card-action="solution_ocr"]:focus-visible, .ed-src-card-btn[data-card-action="solve"]:focus-visible {background: var(--accent-soft);}
+.ed-src-card-btn[aria-busy="true"] {cursor: progress; opacity: 0.72;}
+.ed-src-card-btn:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+@media (max-width: 560px) {.ed-src-card-tools {align-items: flex-start;} .ed-src-card-btn, .ed-src-card-find {padding: 1px 5px; font-size: 10px;}}

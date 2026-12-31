@@ -1,14 +1,6 @@
-"""解析路由标记：解析体检 → 批次上的可见旗标与提示。
-
-从 ``ingest.route`` 拆出，``route.py`` 只保留编排；本模块不依赖路由层，
-避免环导入。缺字闸的提示文案与判定同源（``render.pdf.math_loss_of``）。
-"""
-
+'解析路由标记：解析体检 → 批次上的可见旗标与提示。'
 from __future__ import annotations
-
 from typing import Any
-
-
 def route_payload(kind: str, health: dict[str, Any],
                   text_layer: bool | None = None) -> dict[str, Any]:
     """解析体检 → 批次上的路由标记（版面/识别引擎由 ``scan_route`` 补）。"""

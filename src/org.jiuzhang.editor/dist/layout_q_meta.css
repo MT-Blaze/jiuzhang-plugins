@@ -8,446 +8,62 @@
    ③ 用负外边距吃掉题块内边距 —— 吸附时表格铺满整宽，不留一条缝。
    层级：正文/渲染内容 z-index:5 > .ed-q-meta z-index:4 > .ed-q-meta-flow z-index:1；
    折行溢出的知识点标签半透明浮在正文底下，正文文字/公式始终盖在最上层。 */
-.ed-q-meta {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  min-height: 32px;
-  max-height: 32px;
-  box-sizing: border-box;
-  margin: -14px -18px 10px;
-  padding: 3px 10px;
-  background: rgba(244, 243, 239, 0.78);
-  border-bottom: 1px solid var(--line-strong);
-  box-shadow: 0 2px 3px rgba(17, 17, 17, 0.06);
-  color: var(--ink-soft);
-  font-size: 11.5px;
-  line-height: 1.6;
-  font-weight: 400;
-}
+.ed-q-meta {position: sticky; top: 0; z-index: 4; display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; height: 32px; min-height: 32px; max-height: 32px; box-sizing: border-box; margin: -14px -18px 10px; padding: 3px 10px; background: rgba(244, 243, 239, 0.78); border-bottom: 1px solid var(--line-strong); box-shadow: 0 2px 3px rgba(17, 17, 17, 0.06); color: var(--ink-soft); font-size: 11.5px; line-height: 1.6; font-weight: 400;}
+.ed-q-meta-left {display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; white-space: nowrap;}
+.ed-q-meta-mid {position: static; flex: 1 1 auto; min-width: 0; height: 100%;}
+.ed-q-meta-flow {position: absolute; left: 10px; right: calc(10px + var(--meta-right-reserve, 170px)); top: 5px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 4px; opacity: 0.72; background: rgba(244, 243, 239, 0.34); border-radius: 3px;}
+.ed-q-block > .ed-q-stem {position: relative; z-index: 5;}
+.ed-q-block > .ed-choices {position: relative; z-index: 5;}
+.ed-q-block > .ed-q-answer {position: relative; z-index: 5;}
+.ed-q-block > .ed-q-analysis {position: relative; z-index: 5;}
+.ed-q-block > .ed-raw, .ed-q-block > .ed-opt-img, .ed-q-block > .ed-q-image {position: relative; z-index: 5;}
+.ed-q-meta:has(.ed-q-meta-editor) {z-index: 20; background: rgba(244, 243, 239, 0.96);}
+.ed-q-meta-flow:has(.ed-q-meta-editor) {z-index: 20; opacity: 1; background: rgba(244, 243, 239, 0.96);}
+.ed-q-meta:has(.ed-q-meta-search) {z-index: 20; background: rgba(244, 243, 239, 0.96);}
+.ed-q-meta-flow:has(.ed-q-meta-search) {z-index: 20; opacity: 1; background: rgba(244, 243, 239, 0.96);}
+.ed-q-meta:hover, .ed-q-meta:focus-within {z-index: 20;}
+.ed-q-meta:hover .ed-q-meta-flow, .ed-q-meta:focus-within .ed-q-meta-flow {opacity: 0.92;}
+.ed-q-meta-flow::before {content:""; flex: 0 0 var(--meta-left-w, 190px); height: 1px;}
+.ed-q-meta-left, .ed-q-meta-acts {position: relative; z-index: 2;}
+.ed-q-meta-flow > .ed-q-meta-cell[data-field="knowledge"], .ed-q-meta-flow .ed-q-meta-chips {display: contents;}
+.ed-q-meta-cell {position: relative; display: inline-flex; align-items: center; min-width: 0; max-width: 100%;}
+.ed-q-meta-v {min-width: 0; max-width: 100%; height: 21px; box-sizing: border-box; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); font: inherit; line-height: 19px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;}
+.ed-q-meta-v[data-empty="true"] {border-style: dashed; border-color: #c9c6bf; background: transparent; color: #a3a09a;}
+.ed-q-meta-v[data-module-source="auto"] {border-color: #b9cbb9; background: #f3f7f2;}
+.ed-q-meta-v[data-module-source="manual"] {border-color: #c9a227;}
+.ed-q-meta-v[data-module-source="ai"] {border-color: #b7c7df; background: #f2f6fc;}
+.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]) {border-color: #8fb3e0; background: #dbeafe; color: #1c4a86; font-weight: 600;}
+.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):hover, .ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):focus-visible {border-color: var(--accent); color: var(--accent);}
+.ed-q-meta-v:hover, .ed-q-meta-v:focus-visible {border-color: var(--accent); color: var(--accent); outline: none;}
+.ed-q-meta-v[data-empty="true"]:hover, .ed-q-meta-v[data-empty="true"]:focus-visible {color: var(--ink-soft); border-color: var(--ink-soft);}
+.ed-q-meta-cell[data-editing="true"] {background: #fff8dd; box-shadow: inset 0 0 0 1px #c9a227; padding: 0 2px;}
+.ed-q-meta-editor {font: inherit; color: var(--ink); background: #fff; border: 1px solid #c9a227; border-radius: 3px; padding: 0 3px;}
+.ed-q-meta-input {width: 6.5em; max-width: 14em;}
+.ed-q-meta-select {max-width: 12em;}
+.ed-q-meta-menu {position: absolute; top: calc(100% + 3px); left: 0; z-index: 30; display: flex; flex-direction: column; gap: 1px; min-width: 7.5em; max-height: 240px; overflow-y: auto; padding: 2px; border: 1px solid #c9a227; border-radius: 6px; background: #fff; box-shadow: 0 6px 16px rgba(17, 17, 17, 0.16); text-align: left;}
+.ed-q-meta-option {display: block; width: 100%; padding: 2px 8px; border: none; border-radius: 4px; background: transparent; color: var(--ink); font: inherit; line-height: 1.7; text-align: left; white-space: nowrap; cursor: pointer;}
+.ed-q-meta-option:hover, .ed-q-meta-option:focus-visible {background: #fff8dd; outline: none;}
+.ed-q-meta-option[data-selected="true"] {background: #f3f1ea; color: var(--accent); font-weight: 600;}
+.ed-q-meta-chips {display: flex; flex-wrap: wrap; align-items: center; gap: 2px; min-width: 0; max-width: 100%;}
+.ed-q-meta-chip {display: inline-flex; align-items: center; gap: 1px; height: 21px; box-sizing: border-box; padding: 0 1px 0 5px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); line-height: 19px; white-space: nowrap;}
+.ed-q-meta-chip[data-level="point"] {border-color: #9ccdb8; background: #e3f4ec; color: #14604a;}
+.ed-q-meta-chip[data-level="section"] {border-color: #e0bc7e; background: #fdf0da; color: #7a4b0a;}
+.ed-q-meta-chip[data-level="chapter"] {border-color: #c4b1e8; background: #efe8fb; color: #52358f;}
+.ed-q-meta-chip[data-level] .ed-q-meta-chip-x {color: inherit; opacity: 0.65;}
+.ed-q-meta-chip[data-level] .ed-q-meta-chip-x:hover {color: var(--danger); opacity: 1;}
+.ed-q-meta-ghost {height: 21px; box-sizing: border-box; padding: 0 5px; border: 1px dashed #c9c6bf; border-radius: 2px; background: #f4f3ef; color: #a3a09a; font: inherit; line-height: 19px; cursor: pointer; white-space: nowrap;}
+.ed-q-meta-ghost:hover, .ed-q-meta-ghost:focus-visible {color: var(--ink-soft); border-color: var(--ink-soft); outline: none;}
+.ed-q-meta-ghost[hidden] {display: none;}
+.ed-q-meta-chip-x {padding: 0 3px; border: none; background: transparent; color: var(--ink-soft); font: inherit; line-height: 1; cursor: pointer;}
+.ed-q-meta-chip-x:hover, .ed-q-meta-chip-x:focus-visible {color: var(--danger);}
+.ed-q-meta-search {width: 9em; height: 21px; box-sizing: border-box; font: inherit; color: var(--ink); background: #fff; border: 1px solid #c9a227; border-radius: 2px; padding: 0 5px;}
+.ed-q-meta-acts {position: static; flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 2px; margin: 0 0 0 auto; padding: 0; border-radius: 0; opacity: 1;}
+.ed-q-meta-act {height: 21px; box-sizing: border-box; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 2px; background: #fff; color: var(--ink); font: inherit; line-height: 19px; cursor: pointer; white-space: nowrap;}
+.ed-q-meta-act:hover, .ed-q-meta-act:focus-visible {border-color: var(--accent); color: var(--accent);}
+.ed-q-meta-act.is-danger {color: var(--danger); border-color: var(--danger); background: transparent;}
 
-/* 左侧固定三项：题号 / 题型 / 难度。一行不折、不收缩，给中间让出剩余宽度。 */
-.ed-q-meta-left {
-  display: flex;
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  white-space: nowrap;
-}
-
-/* 中间区域：模块 > 知识点胶囊按 DOM 顺序排；容器绝对定位，折出的第二行浮在题图上，
-   不参与 .ed-q-meta 的高度计算——这一行 32px 固定不变。
-   首行用 ::before 占位让开左侧信息与右侧按钮；折行后的后续行从卡片左缘一直写到
-   右侧按钮列之前，不再只挤在中间半截。 */
-.ed-q-meta-mid {
-  position: static;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-}
-
-.ed-q-meta-flow {
-  position: absolute;
-  left: 10px;
-  right: calc(10px + var(--meta-right-reserve, 170px));
-  top: 5px;
-  /* 折出的标签行浮在正文下方：半透明、低于正文层级，正文文字盖在标签上面。 */
-  z-index: 1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 3px 4px;
-  opacity: 0.72;
-  background: rgba(244, 243, 239, 0.34);
-  border-radius: 3px;
-}
-
-/* 题块正文/渲染内容整体位于标签浮层之上：题干、选项、答案、解析都抬到 z-index:5。
-   保留各自可点可编辑（不设 pointer-events:none）；标签本身也仍可点击编辑。 */
-.ed-q-block > .ed-q-stem {
-  position: relative;
-  z-index: 5;
-}
-
-.ed-q-block > .ed-choices {
-  position: relative;
-  z-index: 5;
-}
-
-.ed-q-block > .ed-q-answer {
-  position: relative;
-  z-index: 5;
-}
-
-.ed-q-block > .ed-q-analysis {
-  position: relative;
-  z-index: 5;
-}
-
-.ed-q-block > .ed-raw,
-.ed-q-block > .ed-opt-img,
-.ed-q-block > .ed-q-image {
-  position: relative;
-  z-index: 5;
-}
-
-/* 标签开始编辑/点开下拉时临时抬高层级，避免编辑框与候选菜单被正文盖住；结束即回落。 */
-.ed-q-meta:has(.ed-q-meta-editor) {
-  z-index: 20;
-  background: rgba(244, 243, 239, 0.96);
-}
-
-.ed-q-meta-flow:has(.ed-q-meta-editor) {
-  z-index: 20;
-  opacity: 1;
-  background: rgba(244, 243, 239, 0.96);
-}
-
-/* 知识点搜索输入框也在标签流里：展开时同样临时浮到正文上方。 */
-.ed-q-meta:has(.ed-q-meta-search) {
-  z-index: 20;
-  background: rgba(244, 243, 239, 0.96);
-}
-
-.ed-q-meta-flow:has(.ed-q-meta-search) {
-  z-index: 20;
-  opacity: 1;
-  background: rgba(244, 243, 239, 0.96);
-}
-
-/* 鼠标移到标签上或键盘进入标签/按钮时临时抬到正文上方，保证折出多行的标签仍点得到。 */
-.ed-q-meta:hover,
-.ed-q-meta:focus-within {
-  z-index: 20;
-}
-
-.ed-q-meta:hover .ed-q-meta-flow,
-.ed-q-meta:focus-within .ed-q-meta-flow {
-  opacity: 0.92;
-}
-
-.ed-q-meta-flow::before {
-  content: "";
-  flex: 0 0 var(--meta-left-w, 190px);
-  height: 1px;
-}
-
-.ed-q-meta-left,
-.ed-q-meta-acts {
-  position: relative;
-  z-index: 2;
-}
-
-/* 知识点不能把容器撑成独立列：拆掉知识点格与胶囊串两层盒子，让每颗胶囊直接参与
-   上面的换行；模块格保留盒子（下拉菜单与编辑态要靠它定位）。 */
-.ed-q-meta-flow > .ed-q-meta-cell[data-field="knowledge"],
-.ed-q-meta-flow .ed-q-meta-chips {
-  display: contents;
-}
-
-/* 一格 = 一颗胶囊（2026-12-04 用户二次拍板）：有值显值，没值显字段名当提示。
-   没有「字段名：值」那种键值对——胶囊本身就是按钮，点一下变成控件，失焦或回车写回草稿。 */
-.ed-q-meta-cell {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.ed-q-meta-v {
-  min-width: 0;
-  max-width: 100%;
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: #fff;
-  color: var(--ink);
-  font: inherit;
-  line-height: 19px;
-  text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-/* 空值态：虚线胶囊 + 灰字，提示「这一项还没填」，不是一条实心内容。 */
-.ed-q-meta-v[data-empty="true"] {
-  border-style: dashed;
-  border-color: #c9c6bf;
-  background: transparent;
-  color: #a3a09a;
-}
-
-/* 模块来源（v20）：同一条胶囊上把「谁定的」标出来——
-   自动带出用灰绿底边，手动指定用金色描边；不靠颜色单独传达，文案里也写了。 */
-.ed-q-meta-v[data-module-source="auto"] {
-  border-color: #b9cbb9;
-  background: #f3f7f2;
-}
-
-.ed-q-meta-v[data-module-source="manual"] {
-  border-color: #c9a227;
-}
-
-/* AI 识别给出的模块用淡蓝底边，与自动带出/手动指定区分开；文案里同样写了「AI识别」。 */
-.ed-q-meta-v[data-module-source="ai"] {
-  border-color: #b7c7df;
-  background: #f2f6fc;
-}
-
-/* 模块胶囊用蓝色底：与下面的知识点/节/章胶囊按层级拉开颜色，一眼区分胶囊归属。 */
-.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]) {
-  border-color: #8fb3e0;
-  background: #dbeafe;
-  color: #1c4a86;
-  font-weight: 600;
-}
-
-.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):hover,
-.ed-q-meta-cell[data-field="module_code"] .ed-q-meta-v:not([data-empty="true"]):focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.ed-q-meta-v:hover,
-.ed-q-meta-v:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
-  outline: none;
-}
-
-.ed-q-meta-v[data-empty="true"]:hover,
-.ed-q-meta-v[data-empty="true"]:focus-visible {
-  color: var(--ink-soft);
-  border-color: var(--ink-soft);
-}
-
-/* 编辑态：整格换底色 + 金色描边，一眼看出「这一格正在改」；高度只加 2px，题块不跳。 */
-.ed-q-meta-cell[data-editing="true"] {
-  background: #fff8dd;
-  box-shadow: inset 0 0 0 1px #c9a227;
-  padding: 0 2px;
-}
-
-.ed-q-meta-editor {
-  font: inherit;
-  color: var(--ink);
-  background: #fff;
-  border: 1px solid #c9a227;
-  border-radius: 3px;
-  padding: 0 3px;
-}
-
-.ed-q-meta-input {
-  width: 6.5em;
-  max-width: 14em;
-}
-
-.ed-q-meta-select {
-  max-width: 12em;
-}
-
-/* 点一下胶囊直接弹出的下拉列表（替代原生 select 的二次点击）。 */
-.ed-q-meta-menu {
-  position: absolute;
-  top: calc(100% + 3px);
-  left: 0;
-  z-index: 30;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 7.5em;
-  max-height: 240px;
-  overflow-y: auto;
-  padding: 2px;
-  border: 1px solid #c9a227;
-  border-radius: 6px;
-  background: #fff;
-  box-shadow: 0 6px 16px rgba(17, 17, 17, 0.16);
-  text-align: left;
-}
-
-.ed-q-meta-option {
-  display: block;
-  width: 100%;
-  padding: 2px 8px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  line-height: 1.7;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.ed-q-meta-option:hover,
-.ed-q-meta-option:focus-visible {
-  background: #fff8dd;
-  outline: none;
-}
-
-.ed-q-meta-option[data-selected="true"] {
-  background: #f3f1ea;
-  color: var(--accent);
-  font-weight: 600;
-}
-
-/* 知识点：每个知识点一颗胶囊，尾巴永远跟一颗空胶囊「+ 知识点」（定稿口径）。 */
-.ed-q-meta-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.ed-q-meta-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 1px;
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 1px 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: #fff;
-  color: var(--ink);
-  line-height: 19px;
-  white-space: nowrap;
-}
-
-/* 知识点胶囊按字典层级着色：章 / 节 / 末级知识点，与蓝色模块胶囊分开。 */
-.ed-q-meta-chip[data-level="point"] {
-  border-color: #9ccdb8;
-  background: #e3f4ec;
-  color: #14604a;
-}
-
-.ed-q-meta-chip[data-level="section"] {
-  border-color: #e0bc7e;
-  background: #fdf0da;
-  color: #7a4b0a;
-}
-
-.ed-q-meta-chip[data-level="chapter"] {
-  border-color: #c4b1e8;
-  background: #efe8fb;
-  color: #52358f;
-}
-
-.ed-q-meta-chip[data-level] .ed-q-meta-chip-x {
-  color: inherit;
-  opacity: 0.65;
-}
-
-.ed-q-meta-chip[data-level] .ed-q-meta-chip-x:hover {
-  color: var(--danger);
-  opacity: 1;
-}
-
-/* 空胶囊：虚线 + 灰字，是「这里能加知识点」的唯一提示，永远排在最后一位。 */
-.ed-q-meta-ghost {
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 5px;
-  border: 1px dashed #c9c6bf;
-  border-radius: 2px;
-  background: #f4f3ef;
-  color: #a3a09a;
-  font: inherit;
-  line-height: 19px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-q-meta-ghost:hover,
-.ed-q-meta-ghost:focus-visible {
-  color: var(--ink-soft);
-  border-color: var(--ink-soft);
-  outline: none;
-}
-
-.ed-q-meta-ghost[hidden] {
-  display: none;
-}
-
-.ed-q-meta-chip-x {
-  padding: 0 3px;
-  border: none;
-  background: transparent;
-  color: var(--ink-soft);
-  font: inherit;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.ed-q-meta-chip-x:hover,
-.ed-q-meta-chip-x:focus-visible {
-  color: var(--danger);
-}
-
-.ed-q-meta-search {
-  width: 9em;
-  height: 21px;
-  box-sizing: border-box;
-  font: inherit;
-  color: var(--ink);
-  background: #fff;
-  border: 1px solid #c9a227;
-  border-radius: 2px;
-  padding: 0 5px;
-}
-
-/* 动作区固定在题头同一行最右侧：与左侧题号/题型/难度齐平，右对齐、窄间距、统一矩形框。 */
-.ed-q-meta-acts {
-  position: static;
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-  margin: 0 0 0 auto;
-  padding: 0;
-  border-radius: 0;
-  opacity: 1;
-}
-
-.ed-q-meta-act {
-  height: 21px;
-  box-sizing: border-box;
-  padding: 0 5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  background: #fff;
-  color: var(--ink);
-  font: inherit;
-  line-height: 19px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-q-meta-act:hover,
-.ed-q-meta-act:focus-visible {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.ed-q-meta-act.is-danger {
-  color: var(--danger);
-  border-color: var(--danger);
-  background: transparent;
-}
+/* 回填来源证据徽标：第 N 页 / 字符偏移；人工改动后标「原文已改动」 */
+.ed-q-source-evidence { display: inline-flex; align-items: center; margin: 2px 0 0 4px; padding: 1px 7px; border-radius: 999px; font-size: 11px; line-height: 16px; white-space: nowrap; border: 1px solid #cbd5e1; color: #475569; background: #f8fafc; }
+.ed-q-source-evidence[data-stale="true"] { border-color: #f59e0b; color: #b45309; background: #fffbeb; font-weight: 600; }
+.ed-q-source-evidence[data-answer-suspect="true"] { border-color: #ef4444; color: #b91c1c; background: #fef2f2; font-weight: 600; }
+.ed-q-source-evidence[data-vision-verified="true"] { border-color: #10b981; color: #047857; background: #ecfdf5; }

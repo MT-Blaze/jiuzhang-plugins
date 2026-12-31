@@ -1,25 +1,8 @@
-"""批次公共元数据预填：文件名 → 字段建议，建批次那一刻就落库。
-
-三件事各归各位：
-- ``parse_source_name``：纯函数，只吃文件名（可选文件时间），不碰库、不碰网络；
-- ``resolve_ids``：把认出来的名字换成引擎字典主键，一次字典查询，查不到就留空；
-- ``prefill_batch``：把建议并进 ``batches.meta_json``——幂等、绝不覆盖手填。
-
-口径与前端 ``dist/core_meta_parse.js`` 同一套（年级 / 学科 / 地区只认字典里真有的词，
-学校按后缀认），另外补齐前端没有的几件事：
-① 学年区间 → **考试实际发生的自然年**（下学期跨年取结束年）；
-② 月份 / 学期 / 年份三者必须自洽，冲突时以月份为准、学期降级成「猜」；
-③ 文件名没写的年份与月份按源文件时间兜底（标 ``file-time``），拿不到就留空；
-④ 每个字段留 ``source``：``filename`` / ``filename-guess`` / ``file-time`` / ``unmatched`` /
-   ``manual`` / ``school``（地区取学校所在地时的来源；优先级 学校 > 文件名）。
-"""
-
+'批次公共元数据预填：文件名 → 字段建议，建批次那一刻就落库。'
 from __future__ import annotations
-
 import re
 from datetime import date, datetime
 from typing import Any
-
 from .autofill_school import (
     academic_year_of,
     canonical_region,
@@ -34,15 +17,8 @@ from .autofill_school import (
     school_of,
     school_region,
 )
-
-
 CN_DIGITS = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
              "七": 7, "八": 8, "九": 9, "十": 10}
-
-# 考试层级与考试类型怎么判、关键词表与配套正则，都在同目录兄弟文件 autofill_school.py
-# （exam_level_of / exam_type_of）：判据只留一处，550 行红线也靠这次搬迁守住
-# （本文件原本就在 550 行顶格；类型顺序 2026-12-05 又调过一次）。
-
 SCHOOL_RE = re.compile(
     r"([\u4e00-\u9fa5]{2,12}?(?:高级中学|实验中学|第[一二三四五六七八九十\d]+中学"
     r"|中学|附中|小学|学校|[一二三四五六七八九十\d]+中))"
@@ -51,7 +27,6 @@ ORG_RE = re.compile(
     r"([A-Za-z0-9\u4e00-\u9fa5]{2,14}?(?:教育科学研究院|教科院|考试中心|考试院"
     r"|教育局|教研室|联盟|联合体|协作体))"
 )
-# 学校简称：「哈三中」「市一中」这种 1–4 字前缀 + 序号 + 中。
 _SHORT_SCHOOL_RE = re.compile(
     r"([\u4e00-\u9fa5]{1,4}[一二三四五六七八九十\d]+中)(?!考|试|学|年级)")
 _ACADEMIC_RE = re.compile(r"((?:19|20)\d{2})\s*[-–—~至]?\s*((?:19|20)\d{2})\s*学年")
@@ -59,7 +34,6 @@ _GRAD_YEAR_RE = re.compile(r"((?:19|20)\d{2})\s*届")
 _YEAR_RE = re.compile(r"(?:19|20)\d{2}")
 _MONTH_RE = re.compile(r"(?:^|[^\d])(\d{1,2})月")
 _ROUND_RE = re.compile(r"第?([一二三四五六七八九十\d]+)\s*次?\s*模")
-# 「第一次月考」这类没写月份的月考：按学期与次序估一个惯常月份（只作建议，可手动改）。
 _MONTHLY_EXAM_RE = re.compile(r"第?([一二三四五六七八九十\d]+)\s*次?\s*月考")
 _MONTHLY_MONTHS = {
     "上学期": {1: 10, 2: 11, 3: 12, 4: 1},
@@ -69,21 +43,11 @@ _EXT_RE = re.compile(r"\.[A-Za-z0-9]{1,6}\s*$")
 _PAREN_RE = re.compile(r"[（(][^）)]*[）)]")
 _SPLIT_RE = re.compile(r"[_\-—]+")
 _SPACE_RE = re.compile(r"\s+")
-
-# 值类字段：与 ``normalize_batch_meta`` 的输出键一一对应（不含 school_ids / 标准名）。
 VALUE_FIELDS = ("year", "region", "grade", "body", "exam_type", "exam_level",
-                "month", "mock_round", "semester", "subject")
-# 名字 → 引擎字典主键：连 ID 一起落，前端打开批次就有现成的值。
-ID_FIELDS = {"region": "region_id", "grade": "grade_id", "subject": "subject_id",
+                "month", "mock_round", "semester")
+ID_FIELDS = {"region": "region_id", "grade": "grade_id",
              "exam_type": "exam_type_id", "exam_level": "exam_level_id"}
-# 地区的来源多一档（2026-12-06 主公定稿）：学校命中时地区取 dim_schools.region_id，
-# 标 source=school；文件名字面认出的地区仍是 source=filename。优先级：学校 > 文件名。
 SCHOOL_REGION_SOURCE = "school"
-
-
-# ---------------------------------------------------------------- 文本清洗
-
-
 def clean_name(raw: Any) -> str:
     """去扩展名、去括号杂项、把下划线/破折号折成空格：与前端 clean() 同一口径。"""
     text = str(raw or "")
@@ -91,11 +55,6 @@ def clean_name(raw: Any) -> str:
     text = _PAREN_RE.sub(" ", text)
     text = _SPLIT_RE.sub(" ", text)
     return _SPACE_RE.sub(" ", text).strip()
-
-
-# 卷名默认值只去「文件名后缀」：只认常见文档 / 图片格式，大小写不敏感。
-# 故意不用 _EXT_RE 那种「点后面任意 1–6 位」的宽口径——「2024.9月考」
-# 这种名字里的 .9 是名字的一部分，绝不能当后缀切掉。
 _DISPLAY_NAME_EXTS = (
     "pdf", "doc", "docx", "docm", "odt", "rtf", "wps",
     "md", "markdown", "txt", "tex",
@@ -103,29 +62,17 @@ _DISPLAY_NAME_EXTS = (
 )
 _DISPLAY_NAME_EXT_RE = re.compile(
     r"\.(?:" + "|".join(_DISPLAY_NAME_EXTS) + r")\s*$", re.IGNORECASE)
-
-
 def display_name_of(raw: Any) -> str:
-    """卷名的默认值：去掉文件名末尾的扩展名，其余一个字都不动。
-
-    source_name 是原文件名底档，带后缀原样保留；display_name 是老师看的
-    正式卷名，…期中及答案0507.pdf 里的 .pdf 没有信息量，默认就去掉。
-    只认 _DISPLAY_NAME_EXTS 里那几个常见后缀（大小写不敏感）；去掉后若是空串
-    （文件本来就叫 .pdf），原样退回，绝不把卷名弄成空的。
-    """
+    '卷名的默认值：去掉文件名末尾的扩展名，其余一个字都不动。'
     text = str(raw or "").strip()
     hit = _DISPLAY_NAME_EXT_RE.search(text)
     if hit is None:
         return text
     stem = text[:hit.start()].rstrip()
     return stem or text
-
-
 def flat_of(raw: Any) -> str:
     """压掉全部空白：年份、年级、学期都可能被空格隔开，按「连着的字」认最稳。"""
     return _SPACE_RE.sub("", clean_name(raw))
-
-
 def to_number(raw: Any) -> int:
     """中文数字 / 阿拉伯数字 → 整数；认不出回 0。"""
     text = str(raw or "").strip()
@@ -138,8 +85,6 @@ def to_number(raw: Any) -> int:
             return 0
         total += digit
     return total
-
-
 def _longest_hit(flat: str, names: Any) -> str:
     """字典里最长的那个命中：短名先命中会把「实验中学」误认成「中学」。"""
     pool = sorted({str(item).strip() for item in (names or []) if str(item).strip()},
@@ -148,15 +93,11 @@ def _longest_hit(flat: str, names: Any) -> str:
         if name and name in flat:
             return name
     return ""
-
-
 def _field(value: Any, source: str, *, ident: Any = None,
            id_source: str = "", conflict: str = "", note: str = "") -> dict[str, Any]:
     """一个字段的完整交代：值、来源、字典主键、冲突说明。"""
     return {"value": value, "source": source, "id": ident,
             "id_source": id_source, "conflict": conflict, "note": note}
-
-
 def _as_datetime(value: Any) -> datetime | None:
     """文件时间：datetime / date / 秒级时间戳 / ISO 串都收，认不出就当没给。"""
     if value is None or value == "":
@@ -167,8 +108,6 @@ def _as_datetime(value: Any) -> datetime | None:
         return datetime(value.year, value.month, value.day)
     if isinstance(value, (int, float)):
         try:
-            # 浏览器 File.lastModified 是**毫秒**时间戳：量级超过 1e11 的一律当毫秒收，
-            # 否则 datetime.fromtimestamp 会拿「1970 年往后 5 万年」的秒数去换算。
             seconds = float(value)
             if abs(seconds) > 1e11:
                 seconds /= 1000.0
@@ -182,11 +121,6 @@ def _as_datetime(value: Any) -> datetime | None:
         return datetime.fromisoformat(text)
     except ValueError:
         return None
-
-
-# ---------------------------------------------------------------- 纯解析
-
-
 def _academic_span(flat: str) -> tuple[int, int] | None:
     """``2022-2023学年`` → (2022, 2023)；没有学年区间回 None。"""
     found = _ACADEMIC_RE.search(flat)
@@ -196,8 +130,6 @@ def _academic_span(flat: str) -> tuple[int, int] | None:
     if end != start + 1:
         return None
     return start, end
-
-
 def _semester_of(flat: str) -> str:
     """文件名里明说的学期；只说「上/下」也算。"""
     if re.search(r"下学期|下期|第二学期", flat):
@@ -205,16 +137,12 @@ def _semester_of(flat: str) -> str:
     if re.search(r"上学期|上期|第一学期", flat):
         return "上学期"
     return ""
-
-
 def _month_of(flat: str) -> int | None:
     found = _MONTH_RE.search(flat)
     if found is None:
         return None
     month = int(found.group(1))
     return month if 1 <= month <= 12 else None
-
-
 def _month_of_monthly_exam(flat: str, semester: str) -> int | None:
     """文件名只写「第 N 次月考」没写月份时，按学期和次序给一个惯常月份。"""
     if semester not in _MONTHLY_MONTHS:
@@ -224,26 +152,17 @@ def _month_of_monthly_exam(flat: str, semester: str) -> int | None:
         return None
     ordinal = to_number(found.group(1))
     return _MONTHLY_MONTHS[semester].get(ordinal)
-
-
 def _mock_round_of(flat: str) -> int | None:
     found = _ROUND_RE.search(flat)
     if found is None:
         return None
     value = to_number(found.group(1))
     return value if 1 <= value <= 10 else None
-
-
-
-
-
 def _round_from_grad(grad_year: int, grade: str) -> tuple[int, int]:
     """「2024届」= 毕业年；按年级回推这一学年的 (起始年, 结束年)。"""
     offset = {"高一": 2, "高二": 1, "高三": 0}.get(grade, 0)
     end = grad_year - offset
     return end - 1, end
-
-
 def _semester_from_month(month: int | None) -> str:
     """月份定学期：9–12 与 1 月是上学期（1 月跨年），2–8 月是下学期。"""
     if month is None:
@@ -251,8 +170,6 @@ def _semester_from_month(month: int | None) -> str:
     if month == 1 or month >= 9:
         return "上学期"
     return "下学期"
-
-
 def _derive_year(spaced: str, flat: str, grade: str, month: int | None,
                  semester_text: str) -> tuple[int | None, str, str, str, list[str]]:
     """年份 / 学期一起定：返回 (year, year_source, semester, semester_source, conflicts)。"""
@@ -284,7 +201,6 @@ def _derive_year(spaced: str, flat: str, grade: str, month: int | None,
                 "filename-guess" if conflict else ("filename" if semester else ""),
                 conflicts)
     if month is not None:
-        # 9–12 月在上学期（起始年）；1 月跨年、2–8 月在下学期（结束年）。
         year = start if month >= 9 else end
         semester = month_semester
         conflict = ""
@@ -298,16 +214,9 @@ def _derive_year(spaced: str, flat: str, grade: str, month: int | None,
         year = start if semester_text == "上学期" else end
         return year, "filename", semester_text, "filename", conflicts
     return start, "filename-guess", "", "", conflicts
-
-
 def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = None,
                       file_time: Any = None) -> dict[str, Any]:
-    """文件名 → 字段建议。纯内存，不查库、不联网，可反复调用。
-
-    ``dict_names`` 给 ``grades`` / ``subjects`` / ``regions`` 三份规范名；缺哪一份就
-    不认哪一类（与前端「只认字典里真有的词」同口径），绝不凭空造名字。
-    ``file_time`` 是源文件创建时间（拿不到就别传）：只用来兜底年份与交叉校验。
-    """
+    '文件名 → 字段建议。纯内存，不查库、不联网，可反复调用。'
     names = dict_names or {}
     flat = flat_of(source_name)
     fields: dict[str, Any] = {}
@@ -321,15 +230,10 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
     subject = _longest_hit(flat, names.get("subjects"))
     region = _region_display_of(flat, names.get("regions"))
     moment = _as_datetime(file_time)
-    # 学校要在定层级之前认出来：认出了具体学校就是「学校统考」。
     school = school_of(flat)
     org = org_of(flat)
     exam_level = exam_level_of(flat, school)
-    # 类型排在层级之后：层级是学校统考、名字里又没有期中/期末字样时，类型按月考算
-    # （「阶段考试」「阶段性考试」「质量检测」这类含糊说法基本都是月考）。
     exam_type = exam_type_of(flat, exam_level)
-    # 年份 / 学期只按文件名字面推：源文件时间只兜底「没写」的那一格，
-    # 绝不拿「文件落到电脑上的月份」反过来推学年（那是文件时间，不是考试时间）。
     year, year_source, semester, semester_source, conflicts = _derive_year(
         clean_name(source_name), flat, grade, month, semester_text)
     year_conflict = ""
@@ -348,8 +252,6 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
     if month is not None:
         fields["month"] = _field(month, "filename")
     elif moment is not None:
-        # 文件名没写月份：按源文件时间的月份兜底（source=file-time，与字面认出的区分开）。
-        # 拿不到文件时间就留空——绝不拿「当前时间」瞎填一个月份。
         fields["month"] = _field(
             moment.month, "file-time",
             note=f"文件名没写月份，按源文件时间 {moment:%Y-%m-%d} 的月份兜底")
@@ -381,24 +283,9 @@ def parse_source_name(source_name: Any, *, dict_names: dict[str, Any] | None = N
         fields["body"] = _field(school, "filename")
         fields["school"] = _field(school, "filename")
     return {"fields": fields, "warnings": warnings, "flat": flat}
-
-# ---------------------------------------------------------------- 引擎字典
-
-
-# 地区怎么认（去/加行政后缀、按「市 → 省 → 大区」的粗细顺序）也在兄弟文件里：
-# 名字与匹配规则只有一处，autofill 与 autofill_store 共用同一份。
-# ---------------------------------------------------------------- 学校字典
-#
-# 学校怎么认、认出来之后地区怎么定，全在同目录兄弟文件 autofill_school.py：
-# 这里只留 import，解析主流程一个字都不用跟着改。
-
-
 def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
                 *, flat: str = "", school_lookup: Any = None) -> None:
-    """把字段里的名字换成引擎字典主键；名字不在字典里就留空并记 unmatched。
-
-    ID 只认字典里真有的行，绝不按相近字猜：匹配不上就是没匹配上。
-    """
+    '把字段里的名字换成引擎字典主键；名字不在字典里就留空并记 unmatched。'
     if not isinstance(fields, dict) or not fields:
         return
     found = dicts or {}
@@ -424,19 +311,16 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
             continue
         record["id"] = int(row["id"])
         record["id_source"] = "dictionary"
-    # 学校先认：学校一认出来，参考地区就按学校所在地定（省级联动到父级）。
     school_record = fields.get("school")
     school_row: dict[str, Any] | None = None
     school_form = ""
     hit_school = school_hit(flat, found.get("schools")) if flat else None
     if hit_school is None:
-        # 俗写（「大庆铁人」）要连区划一起看才认得出；认得的走与全称命中同一条路。
         hit_school = school_alias_hit(flat, found.get("schools"), found.get("regions"))
     if isinstance(school_record, dict):
         if hit_school is not None:
             school_row, school_form = hit_school[0], hit_school[1]
         else:
-            # 引擎学校字典没命中：退回工作区字典（老师自己建档的学校），只补 ID。
             school = (school_lookup(str(school_record.get("value") or ""))
                       if callable(school_lookup) else None)
             if school is None:
@@ -447,13 +331,11 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
                 school_record["id_source"] = "dictionary"
                 school_record["note"] = str(school.get("full_name") or "")
     elif hit_school is not None:
-        # 文件名里认出了字典学校（全称或简称），前面却没认出学校：这里补一条。
         school_row, school_form = hit_school[0], hit_school[1]
         school_record = _field(school_form, "filename")
         fields["school"] = school_record
         fields.setdefault("body", _field(school_form, "filename"))
     if school_row is not None:
-        # 只存 ID：dim_schools 的 code 就是工作区字典里那个 sch_ 号，与题目同一份身份。
         code = str(school_row.get("code") or "")
         school_record["value"] = school_form or str(school_row.get("name") or "")
         school_record["source"] = "filename"
@@ -465,16 +347,12 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
         if school_form and school_form != full_name:
             school_note += "；文件名里写作「" + school_form + "」"
         school_record["note"] = school_note
-        # 落库那一步要按全称／简称把工作区字典对齐（_trace 只留白名单里的键，不进 meta）。
         school_record["full_name"] = str(school_row.get("name") or "")
         school_record["short_name"] = str(school_row.get("short_name") or "")
         fields.setdefault("body", _field(school_form, "filename"))
     region_record = fields.get("region")
     school_city, school_province = school_region(school_row, found.get("regions"))
     if school_city is not None:
-        # 学校所在地说话（2026-12-06 定稿：学校 > 文件名）：参考地区就是学校那一行区划，
-        # 省级由父级联动出来。region 文本与 region_id 永远取自同一行，绝不各说各话；
-        # 文件名里写的地名与它不一致时，只在 note 里留一句原话，值一律按学校。
         city_name = str(school_city.get("name") or "")
         if not isinstance(region_record, dict):
             region_record = _field(city_name, SCHOOL_REGION_SOURCE)
@@ -502,7 +380,6 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
         row = hit[0] if hit else None
         display = hit[1] if hit else ""
         if row is None and region_record.get("value"):
-            # 文件名里没命中（字典晚到 / 只有省名）：按「去后缀」的规范键兜一次。
             canonical = canonical_region(region_record.get("value"))
             for candidate in found.get("regions") or []:
                 if not isinstance(candidate, dict):
@@ -511,21 +388,24 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
                     row = candidate
                     display = str(region_record.get("value") or "")
                     break
-        if row is None:
+        level = int(row.get("level") or 0) if row is not None else -1
+        if row is None or level < 1:
+            # 区划选择器只认省/市/区县（level 1–3）；「东三省」这类跨省大区（level 0）
+            # 填不进三级联动，硬塞 region_id 会被前端当成默认省份显示成错地区。
+            # 填不进去就允许为空，不猜。
+            region_record["value"] = ""
             region_record["id"] = None
             region_record["id_source"] = "unmatched"
-            region_record["note"] = (region_record.get("note") or "") + "；区划字典里没有这一条"
+            note = (region_record.get("note") or "").strip("；")
+            reason = ("跨省大区（区划等级 0），不填地区" if row is not None
+                      else "区划字典里没有这一条")
+            region_record["note"] = (note + "；" + reason).lstrip("；")
         else:
-            # 展示文本照文件名原文（「黑龙江省」就留「黑龙江省」），ID 只有一份。
             region_record["value"] = display or str(row.get("name") or "")
             region_record["source"] = "filename"
             region_record["id"] = int(row["id"])
             region_record["id_source"] = "dictionary"
-            region_record["note"] = "区划等级 " + str(int(row.get("level") or 0))
-    # 学校一出，层级就是学校统考（2026-12-05 定稿）：判据只有「文件名字面有校名」，
-    # 不再看考试类型，也不再让层级关键词（市级 / 省内 / 全国…）先说话。
-    # 这里补的是解析阶段没认出来的那一路：校名只有引擎字典认得（简称写法特殊 / 带不带
-    # 「市 / 省」后缀），解析侧的 school_of 没命中，但字典认出了学校——照样学校统考。
+            region_record["note"] = "区划等级 " + str(level)
     if school_row is not None:
         level = level_row(found.get("exam_levels"), "school")
         if level is not None:
@@ -538,8 +418,6 @@ def resolve_ids(fields: dict[str, Any], dicts: dict[str, Any] | None,
                 fields["exam_level"] = _field(name, "filename", ident=int(level["id"]),
                                               note=note)
                 fields["exam_level"]["id_source"] = "dictionary"
-
-
 __all__ = [
     "ID_FIELDS",
     "SCHOOL_REGION_SOURCE",

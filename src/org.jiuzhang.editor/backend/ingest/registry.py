@@ -1,50 +1,23 @@
-"""模型注册表：插件目录（数据驱动 toml）× 通用规则解释器 × 运行时体检 → 三态（D3）。
-
-目录是插件财产（配置归插件卡，2026-11-18）：底座按「声明了 models.catalog 的
-启用插件」找目录提供者（同 bank.provider 路由口径），读其安装目录 catalog.toml；
-缺失/损坏＝空目录，下拉只剩自动。三态规则是通用契约留底座（Python ingest 路由
-同步要用，问不了 iframe）：解释器只认七个规则名，不认任何模型；有哪些模型、
-说明怎么写、硬件门槛多少、启用停用，全归插件 catalog＋model_prefs.toml。
-
-状态每次现算，不缓存体检结论（D3b）。本模块只读状态、不开新下载通道：
-- 账号指派住当前工作区 config.toml（ai center 既有口径）；
-- 权重住当前工作区插件目录 models/（model_store 既有口径）；
-- import 探测只做 find_spec；MinerU 本地座体检走 mineru_setup 隔离环境；
-- 启用/停用＋默认选择是插件财产，住插件目录 model_prefs.toml。
-
-主公拍板语义（2026-11-18）：没配置/没下载/没指派/被停用的条目不进下拉；
-旧批次残留值选中了未就绪条目 → 闸口 normalize 回 auto 并给一句人话原因，
-由调用方写进批次 note，绝不静默（D3a）。未知规则＝blocked＋提示更新底座。
-"""
-
+'模型注册表：插件目录（数据驱动 toml）× 通用规则解释器 × 运行时体检 → 三态（D3）。'
 from __future__ import annotations
-
 import importlib.util
 import tomllib
 from typing import Any, Callable
-
 from ..ai.platform import center as ai_center
 from jzo_plugin_sdk.config import plugins_dir
 from . import hardware, mineru_setup, model_prefs
-
 CATALOG_CAPABILITY = "models.catalog"
 CATALOG_FILENAME = "catalog.toml"
-# 规则集＝契约（同 capabilities 校验口径）：catalog 声明规则名，底座解释。
 RULES = ("task_assign", "mineru_local", "blocked")
 _AUTO_PREFS = {"disabled": [], "default_layout": "auto", "default_recognize": "auto",
                "auto_image_seat": "auto", "auto_formula_seat": "auto"}
-
-
 def catalog_provider() -> dict[str, Any] | None:
     """目录提供者：声明了 models.catalog 的启用插件，按发现顺序取第一个。"""
     from jzo_plugin_sdk.plugins import discover_plugins
-
     for info in discover_plugins().get("plugins", []):
         if info.get("enabled") and CATALOG_CAPABILITY in (info.get("capabilities") or []):
             return info
     return None
-
-
 def _document(plugin_id: str | None = None) -> dict[str, Any]:
     if plugin_id is None:
         provider = catalog_provider()
@@ -56,35 +29,20 @@ def _document(plugin_id: str | None = None) -> dict[str, Any]:
         return tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
         return {}
-
-
 def _entries(doc: dict[str, Any]) -> tuple[dict[str, Any], ...]:
     rows = doc.get("entry")
     if not isinstance(rows, list):
         return ()
     return tuple(dict(row) for row in rows
                  if isinstance(row, dict) and row.get("id"))
-
-
 def catalog(plugin_id: str | None = None) -> tuple[dict[str, Any], ...]:
     """目录全量条目（数据驱动）；无提供者/文件缺失/损坏返回空，下拉只剩自动。"""
     return _entries(_document(plugin_id))
-
-
 def vram_tiers(plugin_id: str | None = None) -> list[dict[str, Any]]:
     rows = _document(plugin_id).get("vram_tier")
     if not isinstance(rows, list):
         return []
     return [dict(row) for row in rows if isinstance(row, dict)]
-
-
-def _import_ok(module: str) -> bool:
-    try:
-        return bool(module) and importlib.util.find_spec(module) is not None
-    except Exception:  # noqa: BLE001 - 体检失败只该降级，不该拖垮清单
-        return False
-
-
 def _say(template: Any, ctx: dict[str, Any]) -> str:
     """人话模板由 catalog 给、底座填占位符；填不上原样念，不静默不崩。"""
     text = str(template or "")
@@ -92,12 +50,8 @@ def _say(template: Any, ctx: dict[str, Any]) -> str:
         return text.format(**ctx)
     except (KeyError, IndexError, ValueError):
         return text
-
-
 def _verdict(state: str, detail: str, action: str = "", assigned: str = "") -> dict[str, str]:
     return {"state": state, "detail": detail, "action": action, "assigned": assigned}
-
-
 def _rule_task_assign(item: dict[str, Any], ctx: dict[str, Any],
                       hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
     task = str(item.get("task") or "")
@@ -111,8 +65,6 @@ def _rule_task_assign(item: dict[str, Any], ctx: dict[str, Any],
                         assigned=binding.name)
     return _verdict("degraded", _say(item.get("degraded_detail"), ctx),
                     str(item.get("degraded_action") or "assign"))
-
-
 def _rule_mineru_local(item: dict[str, Any], ctx: dict[str, Any],
                        hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
     install = mineru_setup.status()
@@ -127,21 +79,15 @@ def _rule_mineru_local(item: dict[str, Any], ctx: dict[str, Any],
         filled = {**ctx, "message": check["message"]}
         return _verdict("blocked", _say(item.get("broken_detail"), filled), "install")
     return _verdict("degraded", _say(item.get("missing_detail"), ctx), "install")
-
-
 def _rule_blocked(item: dict[str, Any], ctx: dict[str, Any],
                   hw: dict[str, Any], tiers: list[dict[str, Any]]) -> dict[str, str]:
     return _verdict("blocked", _say(item.get("detail"), ctx),
                     str(item.get("action") or ""))
-
-
 _HANDLERS: dict[str, Callable[..., dict[str, str]]] = {
     "task_assign": _rule_task_assign,
     "mineru_local": _rule_mineru_local,
     "blocked": _rule_blocked,
 }
-
-
 def _judge(item: dict[str, Any], hw: dict[str, Any],
            tiers: list[dict[str, Any]]) -> dict[str, str]:
     """一条目录 × 运行时状态 → 三态＋人话说明＋动作；只认规则名，不认模型。"""
@@ -153,15 +99,9 @@ def _judge(item: dict[str, Any], hw: dict[str, Any],
                         % (rule or "缺 rule 声明"))
     ctx = {"id": str(item.get("id") or ""), "name": str(item.get("name") or "")}
     return handler(item, ctx, hw, tiers)
-
-
 def resolve_entries(entries: tuple[dict[str, Any], ...] | list[dict[str, Any]]
                     ) -> list[dict[str, Any]]:
-    """组合条目名字从 combo_seat 座继承（单源），在 _judge 之前生效。
-
-    无论组合条目自带/旧包残留什么 name，一律以座名为准；座缺失或座名空
-    ＝显性 catalog_error（status 里落 blocked），绝不静默空名。
-    """
+    '组合条目名字从 combo_seat 座继承（单源），在 _judge 之前生效。'
     seat_names = {str(item.get("id")): str(item.get("name") or "")
                   for item in entries if str(item.get("id") or "")}
     resolved: list[dict[str, Any]] = []
@@ -179,14 +119,8 @@ def resolve_entries(entries: tuple[dict[str, Any], ...] | list[dict[str, Any]]
                     % (entry.get("id") or "?", seat_id or "缺 combo_seat"))
         resolved.append(entry)
     return resolved
-
-
 def status(probe_hardware: bool = True) -> dict[str, Any]:
-    """整块给配置页与下拉：目录全量×三态＋硬件快照＋档位表＋默认选择。
-
-    probe_hardware=False（启动注入下拉）复用上次真测快照，不跑探针；
-    老师点进配置中心那一刻才真测（2.20.0 卡§1）。三态本身每次现算（D3b）。
-    """
+    '整块给配置页与下拉：目录全量×三态＋硬件快照＋档位表＋默认选择。'
     provider = catalog_provider()
     plugin_id = str(provider["id"]) if provider else None
     doc = _document(plugin_id) if plugin_id else {}
@@ -213,15 +147,8 @@ def status(probe_hardware: bool = True) -> dict[str, Any]:
                          "recognize": prefs["default_recognize"],
                          "auto_image_seat": prefs.get("auto_image_seat", "auto"),
                          "auto_formula_seat": prefs.get("auto_formula_seat", "auto")}}
-
-
 def auto_seats(plugin_id: str | None = None) -> dict[str, str]:
-    """自动分流生效座（T6）：prefs 改座优先，选「自动」沿用 catalog [auto] 段。
-
-    两个键语义独立：``auto_image_seat`` 控 PDF 原卷整页扫描，
-    ``auto_formula_seat`` 只控 Word 公式图。空串＝目录没给默认座：调用方必须
-    显性失败引导，绝不静默换座。
-    """
+    '自动分流生效座（T6）：prefs 改座优先，选「自动」沿用 catalog [auto] 段。'
     if plugin_id is None:
         provider = catalog_provider()
         plugin_id = str(provider["id"]) if provider else None
@@ -234,13 +161,8 @@ def auto_seats(plugin_id: str | None = None) -> dict[str, str]:
         value = str(prefs.get(key) or "auto")
         seats[key] = str(section.get(catalog_key) or "") if value == "auto" else value
     return seats
-
-
 def word_formula_seat() -> tuple[dict[str, Any] | None, str]:
-    """本批一次的 Word 公式座：prefs/catalog 选座 → 校验 → entry 或人话原因。
-
-    选座不在这里改；未就绪/已停用/不在目录都显性返回原因，绝不换座。
-    """
+    '本批一次的 Word 公式座：prefs/catalog 选座 → 校验 → entry 或人话原因。'
     try:
         seat = str(auto_seats().get("auto_formula_seat") or "")
     except Exception as error:  # noqa: BLE001 - 读不到配置只影响公式图，不拖垮整批
@@ -248,7 +170,6 @@ def word_formula_seat() -> tuple[dict[str, Any] | None, str]:
     if not seat:
         return None, "catalog [auto] 段没有给 formula_seat"
     if seat in ("mineru", "mineru_local"):
-        # 在 entry_state/体检之前拦下：旧 prefs 若还指着 MinerU 也不碰它。
         return None, "该座不适合 Word 单图公式，请改选云端 AI OCR"
     entry = entry_state(seat, probe_hardware=False)
     if entry is None:
@@ -262,14 +183,8 @@ def word_formula_seat() -> tuple[dict[str, Any] | None, str]:
         return None, "公式图识别座「%s」未就绪（%s）" % (
             entry.get("name") or seat, entry.get("detail") or "原因不明")
     return entry, ""
-
-
 def entry_state(seat_id: str, probe_hardware: bool = True) -> dict[str, Any] | None:
-    """按 id 取一条目录×三态（重认/分流取席用）；不在目录返回 None。
-
-    只判目标这一条：不再借道 ``status()`` 全量体检，避免取一个云座却连带
-    跑本地 MinerU/VLM 体检。``probe_hardware=False`` 复用上次硬件快照。
-    """
+    '按 id 取一条目录×三态（重认/分流取席用）；不在目录返回 None。'
     target = str(seat_id or "")
     if not target:
         return None
@@ -295,15 +210,9 @@ def entry_state(seat_id: str, probe_hardware: bool = True) -> dict[str, Any] | N
         entry["enabled"] = entry["id"] not in disabled
         return entry
     return None
-
-
 def _gate(value: Any, normalize: Callable[[Any], str],
           label: str) -> tuple[str, str]:
-    """选中未就绪/已停用/未接线 → 回 auto＋原因；auto 与乱填值不带原因。
-
-    目录里已就绪但调度还没接线的条目由 normalize 归 auto，这里按原始值找回
-    条目，照念 catalog 的 gate_note，绝不静默（D3a）。
-    """
+    '选中未就绪/已停用/未接线 → 回 auto＋原因；auto 与乱填值不带原因。'
     picked = normalize(value)
     raw = str(value or "").strip().lower()
     target = picked if picked != "auto" else raw
@@ -323,15 +232,9 @@ def _gate(value: Any, normalize: Callable[[Any], str],
             return "auto", "%s引擎「%s」%s" % (label, entry["name"], note)
         return picked, ""
     return "auto", ""
-
-
 def gate_layout(value: Any) -> tuple[str, str]:
     from .layout import router as layout_router
-
     return _gate(value, layout_router.normalize_engine, "版面")
-
-
 def gate_recognize(value: Any) -> tuple[str, str]:
     from .recognize import router as recognize_router
-
     return _gate(value, recognize_router.normalize_engine, "识别")

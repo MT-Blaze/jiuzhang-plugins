@@ -1,19 +1,9 @@
-"""题型白名单与判定：AI 识别链唯一口径。
-
-模型只许回五个 code；常见中文别名可映射，``选择题`` / ``choice`` 这类歧义写法
-**不猜**，由调用方重试一次，仍不合法就交人工确认。落库前也必须过这里，避免
-``document_from_ai`` 按选项结构把 ``proof`` 悄悄降成 ``solution``。
-"""
-
+'题型白名单与判定：AI 识别链唯一口径。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 QUESTION_TYPES = ("single_choice", "multiple_choice", "fill_blank", "solution", "proof")
 CHOICE_TYPES = ("single_choice", "multiple_choice")
-
-# 只收无歧义的常见写法；``选择题`` 不在表内，单独列为歧义值。
 TYPE_ALIASES = {
     "single_choice": "single_choice",
     "single": "single_choice",
@@ -38,9 +28,6 @@ TYPE_ALIASES = {
     "证明题": "proof",
 }
 AMBIGUOUS_TYPES = frozenset({"选择", "选择题", "choice", "select", "selection"})
-
-# 判据一（优先）：题干文字里写明的多选项。命中的一律按多选处理，答案只有 1 个字母
-# 也不许把题型降成单选——那是模型漏答，不是题型变了。
 MULTI_TITLE_MARKERS = (
     "多项选择",
     "多选题",
@@ -49,7 +36,6 @@ MULTI_TITLE_MARKERS = (
     "（多选）",
     "(多选)",
 )
-
 PROMPT_RULES = """题型判定（type 只能填下面五个 code 之一，禁止中文、choice、unknown 或自由文本）：
 - single_choice 单选：题面只有一项正确，答案只能是一个字母；
 - multiple_choice 多选：题面要求选出所有正确项，或明确写「多选」；必须逐项证明其余选项有反例，不能只凭猜测；
@@ -67,50 +53,36 @@ PROMPT_RULES = """题型判定（type 只能填下面五个 code 之一，禁止
 - answer 只能由 verdict=true 的选项得出且必须完全一致：单选恰有 1 个 true 且 answer 恰 1 个字母；
   多选至少 2 个 true、只选必然成立的选项，answer 字母与 true 集合完全一致；绝不允许先写答案再套理由。"""
 SINGLE_TITLE_MARKERS = ("单项选择", "单选题", "单选", "只有一个符合", "（单选）", "(单选)")
-
 TYPE_RETRY_PROMPT = """题型重试：上一轮 type 不是五个合法 code 之一，或用了「选择题」这类歧义写法。
 请重新看题图，type 只能是 single_choice / multiple_choice / fill_blank / solution / proof 中一个；
 仍拿不准就输出空串，不要写 choice、unknown 或中文。"""
-
-
 class TypeUnresolved(ValueError):
     """题型缺失、歧义或与选项/答案结构矛盾；调用方最多重试一次。"""
-
     def __init__(self, reason: str, raw: Any = "") -> None:
         self.reason = str(reason or "题型不合法")
         self.raw = raw
         super().__init__(self.reason)
-
-
 def answer_text(value: Any) -> str:
     if isinstance(value, list):
         return "".join(str(item) for item in value)
     if isinstance(value, dict):
         return str(value.get("final") or value.get("content") or "")
     return str(value or "")
-
-
 def _choice_letters(answer: Any) -> list[str]:
     letters: list[str] = []
     for letter in re.findall(r"[A-H]", answer_text(answer).upper()):
         if letter not in letters:
             letters.append(letter)
     return letters
-
-
 def _options(options: Any) -> list[dict[str, Any]]:
     """有效选项：有正文，或有图片（纯图选项的 content 允许为空）。"""
     return [item for item in (options or []) if isinstance(item, dict)
             and (str(item.get("content") or "").strip()
                  or item.get("image_ids"))]
-
-
 def title_says_multi(stem: Any) -> bool:
     """判据一：题干标题/正文里明写「多选」。"""
     text = str(stem or "")
     return any(marker in text for marker in MULTI_TITLE_MARKERS)
-
-
 def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str | None, str]:
     """返回 ``(合法 code, "")`` 或 ``(None, 人话原因)``；绝不再按结构猜题型。"""
     text = str(raw or "").strip()
@@ -122,7 +94,6 @@ def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str 
     kind = TYPE_ALIASES.get(key)
     if kind is None:
         return None, "题型「%s」不在五种合法 code 内" % text[:20]
-
     opts = _options(options)
     if kind in CHOICE_TYPES and len(opts) < 2:
         return None, "%s 至少需要两个选项" % kind
@@ -134,15 +105,11 @@ def resolve_type(raw: Any, *, options: Any = (), answer: Any = "") -> tuple[str 
     if kind == "multiple_choice" and letters and not 2 <= len(letters) <= 8:
         return None, "多选题答案必须是 2–8 个选项字母"
     return kind, ""
-
-
 _CIRCULAR_REASON = re.compile(
     r"(因为答案|由答案|根据答案|按答案|答案(是|为|选|写)|题干已给|题目已给|已知答案|"
     r"故选|所以选|因此选|因此答案|所以答案|与答案一致|和答案一致|^答案)")
 _EMPTY_REASON = re.compile(
     r"^(该|此)?(选项|项)?[A-Ha-h]?(项)?\s*(是|为)?\s*(正确|错误|对的|错的|对|错|成立|不成立)?[。.\s]*$")
-
-
 def _verdict(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
@@ -152,8 +119,6 @@ def _verdict(value: Any) -> bool | None:
     if text in {"false", "0", "no", "错", "错误", "不成立", "否"}:
         return False
     return None
-
-
 def _concrete_reason(reason: str) -> bool:
     text = re.sub(r"\s+", "", str(reason or ""))
     if len(text) < 4:
@@ -161,16 +126,9 @@ def _concrete_reason(reason: str) -> bool:
     if _CIRCULAR_REASON.search(text) or _EMPTY_REASON.match(text):
         return False
     return True
-
-
 def verify_choice_answer(kind: Any, stem: Any, options: Any, answer: Any,
                          option_checks: Any) -> tuple[bool, str, str, list[str]]:
-    """选择题复核门禁：逐项检查 + 答案字母必须由 verdict=true 推出。
-
-    返回 ``(是否通过, 错误码, 人话原因, 选中字母)``。非选择题不在这里拦，
-    返回通过；选择题缺 option_checks、漏项、理由空话/循环、答案与判项不一致
-    或题面明写多选却判单选，一律不通过。
-    """
+    '选择题复核门禁：逐项检查 + 答案字母必须由 verdict=true 推出。'
     if kind not in CHOICE_TYPES:
         return True, "", "", _choice_letters(answer)
     keys = [str(item.get("key") or "").strip().upper()

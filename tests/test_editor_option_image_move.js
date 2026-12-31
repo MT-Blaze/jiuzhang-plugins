@@ -352,4 +352,39 @@ columns.renderAll();
   assert(inClass(unknown[0], "ed-choices"), "未知上传图仍留在对应选项正文里");
 }
 
+// 6. 改判后的题：图片 role=stem、选项无 image_ids、题干末尾有 ![]() 块；
+//    源码里图在 choices 之前，渲染栏图在题干区独占一行（.ed-figure-line），选项区无图。
+{
+  const convertedQuestion = {
+    type: "single_choice",
+    stem: "如图，求纪念碑高度\\paren\n\n![](/static/pending/opt_d.png)",
+    options: [
+      { key: "A", content: "18 米" },
+      { key: "B", content: "19 米" },
+      { key: "C", content: "20 米" },
+      { key: "D", content: "21 米" },
+    ],
+    images: [{ id: "img_opt_4_d_0", role: "stem", uri: "/static/pending/opt_d.png" }],
+    extensions: {},
+  };
+  const convertedSource = buildSource(convertedQuestion);
+  assert(convertedSource.indexOf("/static/pending/opt_d.png")
+    < convertedSource.indexOf("\\begin{choices}"),
+    "题干图必须落在 choices 环境之前的题干环境内");
+  columns.onSourceInput(0, convertedSource);
+  const block = renderBodyEl.children[0];
+  const imgs = imagesFor(block, "/static/pending/opt_d.png");
+  assert.strictEqual(imgs.length, 1, "改判题图片只渲染一次");
+  assert(inClass(imgs[0], "ed-q-stem") && !inClass(imgs[0], "ed-choices"),
+    "改判后图片渲染在题干区，不在选项区");
+  assert(hasClass(imgs[0].parentNode, "ed-figure-line"),
+    "题干图片独占一行（.ed-figure-line）");
+  assert.strictEqual(imgs[0].parentNode.childNodes.length, 1,
+    "图片所在行不夹正文");
+  const stemNode = block.querySelector(".ed-q-stem");
+  assert(stemNode, "存在题干块");
+  assert(stemNode.childNodes.indexOf(imgs[0].parentNode) >= 0,
+    "图片行位于题干块内且在选项之前");
+}
+
 console.log("ok - 选项图片地址在题干/选项间剪贴后只渲染一次，不从旧 image_ids 复活");

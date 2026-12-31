@@ -1,0 +1,40 @@
+# 考试字典与示例试卷种子（单一数据源）。
+# 等价固化自原 Python 种子模块；None 以字符串 "__none__" 占位，行序即语义。
+version = 1
+
+exam_types = [
+  [1, "高考", "gaokao", 1],
+  [2, "学业水平", "academic_proficiency", 2],
+  [3, "模拟考", "mock", 3],
+  [4, "期中", "midterm", 4],
+  [5, "期末", "final", 5],
+  [6, "月考", "monthly", 6],
+  [7, "周测", "weekly_test", 7],
+  [8, "开学考", "opening_exam", 8],
+  [9, "竞赛", "competition", 9],
+  [10, "强基计划", "qiangji", 10],
+  [11, "自主招生", "independent_enrollment", 11],
+]
+
+exam_levels = [
+  [1, "全国统考", "national", 1],
+  [2, "省级联考", "cross_province", 2],
+  [3, "省内统考", "provincial", 3],
+  [4, "市级联考", "cross_city", 4],
+  [5, "市级统考", "city", 5],
+  [6, "区县统考", "district", 6],
+  [7, "学校统考", "school", 7],
+]
+
+exam_orgs = [
+  [1, "T8联盟", "联考联盟", "__none__"],
+]
+
+exams = [
+  [4, "__none__", 2025, 370, 1, 2, "__none__", 3, 1, 12, "__none__", 2, "__none__", "__none__", "__none__", "__none__"],
+]
+
+exam_schools = [
+  [4, 258],
+  [4, 237],
+]

@@ -1,27 +1,5 @@
-/* 讲题台 · 手写批注层（annotate.css）：透明 SVG 叠层铺满题干区，盖在题目内容上方。 */
-.lc-board-inner > .lc-annotate {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 3;
-  display: block;
-  touch-action: none;
-  cursor: crosshair;
-  background: transparent;
-}
-
-.lc-board-inner > .lc-annotate path,
-.lc-board-inner > .lc-annotate ellipse {
-  pointer-events: none;
-}
-
-/* 知识点卡片里有可点的关联例题按钮：批注层整体退场，别挡住点击。 */
-.lc-board-inner.annotate-off > .lc-annotate {
-  visibility: hidden;
-  pointer-events: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lc-progress-bar { transition: none; }
+.lc-board-inner > .lc-annotate { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 3; display: block; touch-action: none; cursor: crosshair; background: transparent;}
+.lc-board-inner > .lc-annotate path,.lc-board-inner > .lc-annotate ellipse { pointer-events: none;}
+.lc-board-inner.annotate-off > .lc-annotate { visibility: hidden; pointer-events: none;}
+@media (prefers-reduced-motion: reduce) { .lc-progress-bar { transition: none;}
 }

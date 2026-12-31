@@ -19,6 +19,8 @@
   <link rel="stylesheet" href="layout_q_meta.css">
   <!-- 源码卡片首行的【添加配图】【新增切题】小按钮（可整块下架）。 -->
   <link rel="stylesheet" href="src_card_tools.css">
+  <!-- 源码栏【查找和替换】面板（紧凑、不遮卡片；可整块下架）。 -->
+  <link rel="stylesheet" href="find_replace.css">
   <link rel="stylesheet" href="src_solutions.css">
   <link rel="stylesheet" href="split_board.css">
   <link rel="stylesheet" href="illustration.css">
@@ -28,7 +30,6 @@
   <!-- 新建学校浮动表单：遮罩 + 居中卡片，与考试主体那一格同源（2026-12-05）。 -->
   <link rel="stylesheet" href="panel_school_create.css">
   <link rel="stylesheet" href="panel_dialog.css">
-  <link rel="stylesheet" href="panel_model.css">
   <!-- 模型配置页（可整块下架）：删这一行与下面 ui_model_config.js 那一行即可。 -->
   <link rel="stylesheet" href="panel_model_config.css"><link rel="stylesheet" href="panel_model_table.css">
   <link rel="stylesheet" href="panel_pool.css">
@@ -421,15 +422,11 @@
                       placeholder="默认是原文件名，可改"></textarea>
           </div>
 
-          <!-- 第一行：学科 | 年级 | 学期（学期按类型出现；月份能推出学期时自动预填，可改）。
-               三等分并排：窄面板（207px 内容宽）里也不许折行，三格永远同一行。
+          <!-- 第一行：年级 | 学期（学期按类型出现；月份能推出学期时自动预填，可改）。
+               学科不再是批次公共元数据：统一继承工作区全局设置，这里不再显示/编辑。
                2026-12-05 用户拍板：外置标签整排撤掉，字段名改当占位提示——
                有值时占位自然消失，空着才靠它认格；无障碍名改由 aria-label 给。 -->
           <div class="ep-row ep-row-thirds">
-            <label class="ep-field ep-field-narrow">
-              <input id="epMetaSubject" class="ep-input" type="text" maxlength="40"
-                     autocomplete="off" placeholder="学科" aria-label="学科">
-            </label>
             <label class="ep-field ep-field-narrow">
               <input id="epMetaGrade" class="ep-input" type="text" maxlength="20"
                      autocomplete="off" placeholder="年级" aria-label="年级">
@@ -443,7 +440,7 @@
                学年由年份 + 学期推导（上学期 Y-(Y+1)、下学期 (Y-1)-Y），跟着年份联动；
                改学年会反推年份，两格永远自洽。月份仍按类型出现（显隐矩阵在 ui_meta_hist）。 -->
           <div class="ep-row ep-row-thirds">
-            <label class="ep-field ep-field-narrow">
+            <label class="ep-field ep-field-narrow" id="epAcademicYearField">
               <input id="epMetaAcademicYear" class="ep-input" type="text" maxlength="9"
                      inputmode="numeric" autocomplete="off" placeholder="学年"
                      aria-label="学年（由年份与学期推导，可改）">
@@ -784,6 +781,9 @@
   <script src="src_card_tools.js"></script>
   <script src="ui_src_solutions.js"></script>
   <script src="ui_src_fields.js"></script>
+  <!-- 源码栏查找和替换：纯文本内核 → 面板/写回（必须按此顺序，再进 ui_columns）。 -->
+  <script src="core_find_replace.js"></script>
+  <script src="ui_find_replace.js"></script>
   <script src="ui_columns.js"></script>
   <script src="ui_illustration.js"></script>
   <!-- 原卷浮窗 + 框选动作分发 + AI 框选动作（独立模块，plugin.js 统一装配）。 -->

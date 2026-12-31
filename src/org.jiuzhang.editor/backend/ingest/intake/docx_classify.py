@@ -1,35 +1,18 @@
-"""Word 预分拣：只用标准库看清 docx 里到底有什么，不让内容静默消失。
-
-钉住四类：
-
-- A 结构完整：有原生公式 ``m:oMath``，没有图片型公式对象；
-- B 文字好、公式是图：正文可用，且存在 ``w:drawing`` / ``w:object`` /
-  ``v:imagedata`` / ``w:pict`` 这类图片或嵌入对象；
-- C 整页扫描：``word/media/`` 只有 1~2 张整页大图，文字近乎为零；
-- D 排版复杂：浮动图片锚点、文本框或多栏，本阶段只记录不下刀。
-
-同时产出「图形对象顺序表」：inline 对象按文档流精确编号；anchor 只记录存在，
-不做坐标换算。
-"""
-
+'Word 预分拣：只用标准库看清 docx 里到底有什么，不让内容静默消失。'
 from __future__ import annotations
-
 import io
 import posixpath
 import struct
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
-
 from .docx_omml import omml_to_latex
-
 __all__ = [
     "DocxProbeError",
     "GraphicObject",
     "ProbeResult",
     "classify_docx",
 ]
-
 DOCUMENT_PART = "word/document.xml"
 RELS_PART = "word/_rels/document.xml.rels"
 MEDIA_PREFIX = "word/media/"
@@ -41,16 +24,11 @@ _SKIP_INLINE = frozenset({
     "bookmarkStart", "bookmarkEnd", "sdtPr", "txbxContent", "Fallback",
 })
 _EMU_PER_PX = 9525.0
-
-
 class DocxProbeError(Exception):
     """docx 结构不可处理（缺正文、XML 解析失败等）；坏 zip 仍抛 BadZipFile。"""
-
-
 @dataclass
 class GraphicObject:
     """文档流里的一个图形对象；``index`` 从 1 起，与占位标记一致。"""
-
     index: int
     tag: str
     inline: bool
@@ -60,8 +38,6 @@ class GraphicObject:
     media: str = ""
     width_px: int = 0
     height_px: int = 0
-
-
 @dataclass
 class ProbeResult:
     kind: str
@@ -74,12 +50,9 @@ class ProbeResult:
     run_count: int = 0
     omml_count: int = 0
     carriers: dict[str, int] = field(default_factory=dict)
-
     @property
     def page_only(self) -> bool:
         return self.kind == "C"
-
-
 @dataclass
 class _FlowState:
     rels: dict[str, str]
@@ -88,35 +61,21 @@ class _FlowState:
     warnings: list[str] = field(default_factory=list)
     paragraph: int = 0
     sequence: int = 0
-
-
 def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
-
-
 def _namespace(tag: str) -> str:
     return tag[1:].split("}", 1)[0] if tag.startswith("{") else ""
-
-
 def _is_wml(tag: str) -> bool:
     return WORDPROCESSINGML_HINT in _namespace(tag)
-
-
 def _attr(node: ET.Element, name: str) -> str:
     for key, value in node.attrib.items():
         if _local(key) == name:
             return value
     return ""
-
-
 def _children(node: ET.Element, name: str) -> list[ET.Element]:
     return [child for child in node if _local(child.tag) == name]
-
-
 def _has_descendant(node: ET.Element, name: str) -> bool:
     return any(_local(element.tag) == name for element in node.iter())
-
-
 def _read_rels(archive: zipfile.ZipFile, names: list[str]) -> dict[str, str]:
     if RELS_PART not in names:
         return {}
@@ -138,8 +97,6 @@ def _read_rels(archive: zipfile.ZipFile, names: list[str]) -> dict[str, str]:
             resolved = posixpath.normpath(posixpath.join("word", target))
         rels[rel_id] = resolved
     return rels
-
-
 def _image_size(raw: bytes) -> tuple[int, int]:
     """从文件头读图片像素尺寸；认不出就返回 (0, 0)，绝不猜。"""
     if raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 24 and raw[12:16] == b"IHDR":
@@ -157,8 +114,6 @@ def _image_size(raw: bytes) -> tuple[int, int]:
         height = 1 + int.from_bytes(raw[27:30], "little")
         return width, height
     return 0, 0
-
-
 def _jpeg_size(raw: bytes) -> tuple[int, int]:
     index = 2
     length = len(raw)
@@ -179,30 +134,18 @@ def _jpeg_size(raw: bytes) -> tuple[int, int]:
             return width, height
         index += 2 + size
     return 0, 0
-
-
 def _archive_image_size(archive: zipfile.ZipFile, name: str) -> tuple[int, int]:
     try:
         with archive.open(name) as handle:
             return _image_size(handle.read(65536))
     except (KeyError, OSError, RuntimeError):
         return 0, 0
-
-
 def _near_full_page(width: int, height: int) -> bool:
     if width <= 0 or height <= 0:
         return False
     return width >= 450 and height >= 650 and width * height >= 400000
-
-
 def _find_rel_id(node: ET.Element) -> str:
-    """取图形对象的图片 rel；MathType 的 w:object 双 rel 必须先取 VML 预览。
-
-    ``w:object`` 里常见 ``v:imagedata``（EMF 预览，可栅格化）与
-    ``o:OLEObject``（word/embeddings 下的二进制源，不是图片）各带一个 rId。
-    按文档顺序盲取会拿到 OLE 的 rId，导致公式图被当成 OLE 丢掉；这里先扫
-    VML ``imagedata``，找不到再退回 ``a:blip`` 等其它 embed/id。
-    """
+    '取图形对象的图片 rel；MathType 的 w:object 双 rel 必须先取 VML 预览。'
     for element in node.iter():
         if _local(element.tag) != "imagedata":
             continue
@@ -216,8 +159,6 @@ def _find_rel_id(node: ET.Element) -> str:
             if _local(key) in ("embed", "id") and value.startswith("rId"):
                 return value
     return ""
-
-
 def _extent_px(node: ET.Element) -> tuple[int, int]:
     for element in node.iter():
         if _local(element.tag) != "extent":
@@ -229,8 +170,6 @@ def _extent_px(node: ET.Element) -> tuple[int, int]:
             continue
         return int(width / _EMU_PER_PX), int(height / _EMU_PER_PX)
     return 0, 0
-
-
 def _record_graphic(node: ET.Element, state: _FlowState) -> str:
     state.sequence += 1
     rel_id = _find_rel_id(node)
@@ -243,7 +182,6 @@ def _record_graphic(node: ET.Element, state: _FlowState) -> str:
         tag=_local(node.tag),
         inline=not _has_descendant(node, "anchor"),
         paragraph=state.paragraph,
-        # 只有 word/media/ 下的才是图片；OLE 的 embeddings 目标不是图片预览。
         has_image=media.startswith(MEDIA_PREFIX),
         rel_id=rel_id,
         media=media,
@@ -251,8 +189,6 @@ def _record_graphic(node: ET.Element, state: _FlowState) -> str:
         height_px=height,
     ))
     return "[公式图:%d]" % state.sequence
-
-
 def _walk_inline(node: ET.Element, state: _FlowState) -> str:
     out: list[str] = []
     for child in node:
@@ -288,8 +224,6 @@ def _walk_inline(node: ET.Element, state: _FlowState) -> str:
             continue
         out.append(_walk_inline(child, state))
     return "".join(out)
-
-
 def _walk_table(node: ET.Element, state: _FlowState) -> str:
     out: list[str] = []
     for row in _children(node, "tr"):
@@ -298,8 +232,6 @@ def _walk_table(node: ET.Element, state: _FlowState) -> str:
             out.append("\t")
         out.append("\n")
     return "".join(out)
-
-
 def _walk_block(node: ET.Element, state: _FlowState) -> str:
     out: list[str] = []
     for child in node:
@@ -318,8 +250,6 @@ def _walk_block(node: ET.Element, state: _FlowState) -> str:
             continue
         out.append(_walk_block(child, state))
     return "".join(out)
-
-
 def _text_stats(root: ET.Element) -> tuple[int, int]:
     chars = 0
     runs = 0
@@ -336,8 +266,6 @@ def _text_stats(root: ET.Element) -> tuple[int, int]:
                 runs += 1
         stack.extend(reversed(list(node)))
     return chars, runs
-
-
 def _carrier_counts(root: ET.Element) -> tuple[dict[str, int], bool]:
     keys = ("oMath", "drawing", "object", "pict", "imagedata", "anchor", "txbxContent")
     counts = {key: 0 for key in keys}
@@ -357,8 +285,6 @@ def _carrier_counts(root: ET.Element) -> tuple[dict[str, int], bool]:
                 pass
         stack.extend(reversed(list(node)))
     return counts, multi_columns
-
-
 def _classify(result: ProbeResult, state: _FlowState,
               multi_columns: bool) -> tuple[str, str]:
     media_big = [name for name in result.media
@@ -373,21 +299,16 @@ def _classify(result: ProbeResult, state: _FlowState,
     if result.graphics:
         return "B", "正文可用，但有 %d 处图形/公式图片对象" % len(result.graphics)
     return "A", "没有公式与图形对象，按纯文字处理"
-
-
 def _graphic_warnings(result: ProbeResult) -> list[str]:
     notes: list[str] = []
     for graphic in result.graphics:
         if graphic.has_image:
             notes.append("第 %d 处公式是图片，待后续识别" % graphic.index)
         elif graphic.media or graphic.rel_id:
-            # rel 指向 word/embeddings/oleObject*.bin 这类 OLE 源：没有可预览图片。
             notes.append("第 %d 处是 OLE 对象，没有图片预览" % graphic.index)
         else:
             notes.append("第 %d 处图形对象不是图片，待后续识别" % graphic.index)
     return notes
-
-
 def classify_docx(data: bytes) -> ProbeResult:
     """docx 字节 → 分拣结果；坏 zip 抛 ``BadZipFile``，缺正文抛 ``DocxProbeError``。"""
     with zipfile.ZipFile(io.BytesIO(data)) as archive:

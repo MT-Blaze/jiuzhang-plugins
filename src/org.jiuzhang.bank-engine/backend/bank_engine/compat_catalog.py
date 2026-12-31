@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import compat_cache, paths
 from .compat_store import _session
 
 
@@ -24,7 +25,16 @@ def _rows(conn, sql: str, params: tuple | list = ()) -> list:
 
 
 def paper_catalog() -> dict[str, Any]:
+    outer = compat_cache.file_signature(paths.engine_db_path())
+    hit = compat_cache.get("catalog", (outer,))
+    if hit is not None:
+        return hit
     with _session() as conn:
+        sig = compat_cache.signature(conn)
+        if sig != outer:
+            hit = compat_cache.get("catalog", (sig,))
+            if hit is not None:
+                return hit
         textbook_rows = _rows(
             conn,
             "SELECT t.id, t.name, t.code, t.volume_name, t.grade_id, t.subject_id, "
@@ -114,16 +124,20 @@ def paper_catalog() -> dict[str, Any]:
                 "SELECT id, code, name FROM dim_modules ORDER BY sort_order, id",
             )
         ]
-    return {
-        "textbooks": textbooks,
-        "chapters": chapters,
-        "chapter_knowledge": chapter_knowledge,
-        "knowledge": knowledge,
-        "types": types,
-        "difficulties": difficulties,
-        "grades": grades,
-        "modules": modules,
-    }
+        result = {
+            "textbooks": textbooks,
+            "chapters": chapters,
+            "chapter_knowledge": chapter_knowledge,
+            "knowledge": knowledge,
+            "types": types,
+            "difficulties": difficulties,
+            "grades": grades,
+            "modules": modules,
+        }
+        compat_cache.put("catalog", (sig,), result)
+        if sig != outer:
+            compat_cache.put("catalog", (outer,), result)
+        return result
 
 
 __all__ = ["paper_catalog"]

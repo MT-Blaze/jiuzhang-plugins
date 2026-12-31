@@ -222,10 +222,10 @@ def _validate(
     )
     if rows != MODULE_ROWS:
         raise RuntimeError(f"v21 模块字典不符：{rows}")
-    for table in (*CLEAR_TABLES, KNOWLEDGE_TABLE):
-        if _count(conn, table):
-            raise RuntimeError(f"v21 迁移后 {table} 仍有 {_count(conn, table)} 行")
     tables = _tables(conn)
+    for table in (*CLEAR_TABLES, KNOWLEDGE_TABLE):
+        if table in tables and _count(conn, table):
+            raise RuntimeError(f"v21 迁移后 {table} 仍有 {_count(conn, table)} 行")
     watch_after = _watch_counts(conn, tables)
     if watch_after != watch_before:
         raise RuntimeError(f"v21 迁移动了教材结构：{watch_before} → {watch_after}")

@@ -1,14 +1,5 @@
-"""MinerU 本地逐题识别：一张单题截图一次本地解析，回填只动那一道。
-
-镜像云端 ``mineru.py`` 的逐题循环，但请求走本机隔离服务（mineru_service
-懒起服）。本地 API 实测形状＝``/v1/tasks`` 四步批量（建任务→PUT 上传→
-轮询→下载 result.zip 取 markdown.md），与云端 ``/api/v4`` 路径/载荷不同，
-故本地请求函数住本文件，云端客户端语义不变。单题等待 900s（CPU 首题慢，
-首次解析可能懒下载模型）；失败 ok=False 显性化，不级联、不偷换。
-"""
-
+'MinerU 本地逐题识别：一张单题截图一次本地解析，回填只动那一道。'
 from __future__ import annotations
-
 import asyncio
 import io
 import logging
@@ -18,22 +9,17 @@ import urllib.error
 import urllib.request
 import zipfile
 from typing import Any, Callable
-
 from jzo_plugin_sdk import wire
 from . import shared as recognize_shared
 from . import mineru_badpages, mineru_download
 from .. import local_guard
-
 logger = logging.getLogger(__name__)
-
 MINERU_LOCAL_WAIT_SECONDS = 900.0
 REQUEST_TIMEOUT = 30
 UPLOAD_TIMEOUT = 120
 POLL_SECONDS = 2.0
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_MARKDOWN_CHARS = 600_000
-
-
 def _request(url: str, token: str, *, method: str = "GET",
              payload: dict[str, Any] | None = None, raw: bytes | None = None,
              timeout: float = REQUEST_TIMEOUT) -> bytes:
@@ -47,8 +33,6 @@ def _request(url: str, token: str, *, method: str = "GET",
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
     with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read(MAX_ZIP_BYTES)
-
-
 def _error_text(exc: Exception) -> str:
     if isinstance(exc, urllib.error.HTTPError):
         try:
@@ -60,8 +44,6 @@ def _error_text(exc: Exception) -> str:
             pass
         return "HTTP %d" % exc.code
     return str(exc)[:200]
-
-
 def _pick_markdown(blob: bytes) -> str:
     with mineru_download._safe_open(blob) as archive:
         infos = [info for info in archive.infolist()
@@ -76,8 +58,6 @@ def _pick_markdown(blob: bytes) -> str:
         return mineru_download._safe_read(
             archive, info, mineru_download.MAX_MARKDOWN_BYTES,
             "Markdown 正文").decode("utf-8", errors="replace")
-
-
 def _page_checks(blob: bytes) -> dict[str, Any]:
     try:
         package = mineru_download.pick_package_extended(blob, include_origin=False)
@@ -85,15 +65,8 @@ def _page_checks(blob: bytes) -> dict[str, Any]:
         return {}
     checks = package.get("page_checks")
     return checks if isinstance(checks, dict) and checks.get("available") else {}
-
-
 def _equation_boxes(blob: bytes) -> list[dict[str, Any]]:
-    """结果包 middle_json.json 里的公式块坐标（T6 §4）：归一化 0–1 bbox。
-
-    单题图解析只有一页，bbox 相对整张题图＝「同张题图」坐标（D12），
-    审核重认按它裁块。只取显示公式块（interline_equation/equation/equation_interline，
-    带 bbox）；行内公式 equation_inline 是无 bbox 的 span，裁不出，一律当没有，不猜。
-    """
+    '结果包 middle_json.json 里的公式块坐标（T6 §4）：归一化 0–1 bbox。'
     try:
         with mineru_download._safe_open(blob) as archive:
             info = next((item for item in archive.infolist()
@@ -106,7 +79,6 @@ def _equation_boxes(blob: bytes) -> list[dict[str, Any]]:
     except (OSError, ValueError, zipfile.BadZipFile, mineru_download.ResultPackError):
         return []
     boxes: list[dict[str, Any]] = []
-
     def walk(node: Any) -> None:
         if isinstance(node, dict):
             bbox = node.get("bbox")
@@ -121,25 +93,15 @@ def _equation_boxes(blob: bytes) -> list[dict[str, Any]]:
         elif isinstance(node, list):
             for value in node:
                 walk(value)
-
     walk(data)
     return boxes[:32]
-
-
 def parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
                 wait: float = MINERU_LOCAL_WAIT_SECONDS,
                 sleep: Callable[[float], None] = time.sleep,
                 clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
-    """本地 MinerU 单图调用：整段四步串行。
-
-    本地服务起服时钉死 ``--concurrency 1``，多槽并发只会把请求堆在服务队列
-    里、还容易撞上客户端等待超时；客户端这里用一把锁把「建任务→上传→轮询→
-    取结果」整段串行，服务侧口径与调用侧口径一致。
-    """
+    '本地 MinerU 单图调用：整段四步串行。'
     with local_guard.serialized("mineru_local"):
         return _parse_image(name, data, endpoint, wait=wait, sleep=sleep, clock=clock)
-
-
 def _parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
                  wait: float = MINERU_LOCAL_WAIT_SECONDS,
                  sleep: Callable[[float], None] = time.sleep,
@@ -215,12 +177,9 @@ def _parse_image(name: str, data: bytes, endpoint: dict[str, str], *,
     if checks:
         outcome["page_checks"] = checks
     return outcome
-
-
 def _page_png(entry: dict[str, Any]) -> bytes:
     """批次页图 → 原始 PNG；页图资产读不到返回空，绝不拿缩略图凑。"""
     from ...pending import assets
-
     name = str(entry.get("name") or "")
     if not name:
         return b""
@@ -228,8 +187,6 @@ def _page_png(entry: dict[str, Any]) -> bytes:
         return assets.asset_path(name).read_bytes()
     except (OSError, ValueError):
         return b""
-
-
 def _docs_by_number(documents: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     mapping: dict[str, list[dict[str, Any]]] = {}
     for document in documents:
@@ -237,8 +194,6 @@ def _docs_by_number(documents: list[dict[str, Any]]) -> dict[str, list[dict[str,
         if number:
             mapping.setdefault(number, []).append(document)
     return mapping
-
-
 def _take_document(mapping: dict[str, list[dict[str, Any]]],
                    item: dict[str, Any],
                    documents: list[dict[str, Any]],
@@ -258,8 +213,6 @@ def _take_document(mapping: dict[str, list[dict[str, Any]]],
             used.add(id(document))
             return document
     return None
-
-
 def _continuation_text(markdown: str) -> str:
     """续页正文：去掉页码页脚；答案/解析页不并进上一题。"""
     lines = [line.strip() for line in str(markdown or "").splitlines()]
@@ -268,22 +221,15 @@ def _continuation_text(markdown: str) -> str:
     if not text or any(word in text for word in ("参考答案", "答案", "解析", "评分标准")):
         return ""
     return text[:2000]
-
-
 async def run_pages(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                     endpoint: dict[str, str], route: dict[str, Any],
                     on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    """整页交本地 MinerU：一页一次识别，按题号拆回各道待审题。
-
-    整页 OCR 覆盖公式与文字；题号对不上或整页失败才退回该题截图单题识别，
-    只补缺，不重复、不猜公式。
-    """
+    '整页交本地 MinerU：一页一次识别，按题号拆回各道待审题。'
     if not indexes:
         return {"ok": True, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有需要交给本地 MinerU 的题"}
     from . import formula as recognize_formula
     from ..service import build_documents
-
     page_images, _pdf_bytes = await asyncio.to_thread(
         recognize_formula.batch_context, batch_id)
     pages = {}
@@ -394,8 +340,6 @@ async def run_pages(batch_id: str, items: list[dict[str, Any]], indexes: list[in
         "filled_indexes": filled_indexes,
         "detail": "" if filled == total else ("只有 %d/%d 道回来了" % (filled, total)),
     }
-
-
 async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
               endpoint: dict[str, str],
               route: dict[str, Any],
@@ -405,7 +349,6 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         return {"ok": True, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有需要交给本地 MinerU 的题"}
     from ..service import build_documents
-
     filled_indexes: list[int] = []
     total = len(indexes)
     for position, index in enumerate(indexes, start=1):
@@ -452,8 +395,6 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         "filled_indexes": filled_indexes,
         "detail": "" if filled == total else ("只有 %d/%d 道回来了" % (filled, total)),
     }
-
-
 def _progress(callback: Callable[[dict[str, Any]], None] | None,
               route: dict[str, Any]) -> None:
     if callback is None:

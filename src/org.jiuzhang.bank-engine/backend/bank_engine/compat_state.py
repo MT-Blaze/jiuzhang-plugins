@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +20,16 @@ from . import runtime
 MAX_BASKET = 200
 LOCAL_TZ = timezone(timedelta(hours=8))
 _lock = threading.Lock()
+# 题篮文件指纹 → 行列表；任何写入（含外部改文件）指纹变化即失效。
+_cache: tuple[tuple | None, list[dict[str, Any]]] | None = None
+
+
+def _file_sig(path: Path) -> tuple | None:
+    try:
+        stat = os.stat(path)
+        return (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
 
 
 class BasketError(Exception):
@@ -34,21 +45,31 @@ def _basket_path() -> Path:
 
 
 def _read() -> dict[str, Any]:
-    data = sdk_state.load_table(_basket_path(), {"items": []})
+    global _cache
+    path = _basket_path()
+    sig = _file_sig(path)
+    if _cache is not None and _cache[0] == sig:
+        return {"items": list(_cache[1])}
+    data = sdk_state.load_table(path, {"items": []})
     if not isinstance(data.get("items"), list):
-        return {"items": []}
-    items = [
-        item
-        for item in data["items"]
-        if isinstance(item, dict)
-        and isinstance(item.get("question_id"), str) and item["question_id"]
-        and isinstance(item.get("plugin_id"), str) and item["plugin_id"]
-    ]
-    return {"items": items[:MAX_BASKET]}
+        items: list[dict[str, Any]] = []
+    else:
+        items = [
+            item
+            for item in data["items"]
+            if isinstance(item, dict)
+            and isinstance(item.get("question_id"), str) and item["question_id"]
+            and isinstance(item.get("plugin_id"), str) and item["plugin_id"]
+        ][:MAX_BASKET]
+    _cache = (sig, items)
+    return {"items": list(items)}
 
 
 def _write(items: list[dict[str, Any]]) -> None:
-    sdk_state.save(_basket_path(), {"updated_at": now_iso(), "items": items})
+    global _cache
+    path = _basket_path()
+    sdk_state.save(path, {"updated_at": now_iso(), "items": items})
+    _cache = (_file_sig(path), list(items))
 
 
 def list_items() -> list[dict[str, Any]]:

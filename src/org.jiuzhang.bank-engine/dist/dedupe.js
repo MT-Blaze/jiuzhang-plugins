@@ -1,32 +1,56 @@
-/**
- * dedupe.js —— 数据看板里的「查重合并」独立入口（window.DbDedupe）。
- *
- * 全库查重：宿主转发 bank.dedupe_groups（只读）与 bank.dedupe_merge（写令牌由宿主代持）。
- * 一组重复题选一道保留（radio），其余副本勾选并入（checkbox）；合并 = 副本的解析、
- * 来源、分类、扩展并入保留题后删除副本。插件不直连后端、不碰浏览器存储。
- */
 (function (global) {
   "use strict";
-
   var TYPE_LABELS = {
-    single_choice: "单选", multiple_choice: "多选",
-    fill_blank: "填空", solution: "解答", proof: "证明"
+    single_choice: "单选", multiple_choice: "多选", fill_blank: "填空",
+    solution: "解答", proof: "证明"
   };
   var FIELD_LABELS = {
     answer: "答案", solution: "解析", difficulty: "难度", grade: "年级",
     topics: "考点", sources: "来源", extensions: "扩展"
   };
+  var META_FIELDS = [
+    ["subject", "学科"], ["grade", "年级"], ["year", "年份"],
+    ["exam_type", "考试类型"], ["exam_level", "考试层级"], ["region", "地区"]
+  ];
 
   function truncate(text, max) {
     var value = String(text == null ? "" : text);
     return value.length > max ? value.slice(0, max) + "…" : value;
   }
 
+  function metaParts(meta) {
+    var parts = [];
+    if (!meta || typeof meta !== "object") return parts;
+    META_FIELDS.forEach(function (pair) {
+      var value = meta[pair[0]];
+      if (value === null || value === undefined) return;
+      var text = String(value).trim();
+      if (!text) return;
+      parts.push({ label: pair[1], value: pair[0] === "year" ? text + "年" : text });
+    });
+    return parts;
+  }
+
+  function paperMetaText(meta) {
+    var parts = metaParts(meta);
+    if (!parts.length) return "元数据未标注";
+    return parts.map(function (item) { return item.value; }).join(" · ");
+  }
+
+  function paperMetaTitle(meta, sources, fallback) {
+    var parts = metaParts(meta);
+    if (!parts.length) return "公共元数据未标注";
+    var text = parts.map(function (item) { return item.label + "：" + item.value; }).join("；");
+    if (Array.isArray(fallback) && fallback.length) {
+      text += "（其中 " + fallback.length + " 项来自原录入批次）";
+    }
+    return text;
+  }
+
   function create(deps) {
     var call = deps.call;
     var el = deps.el;
     var dock = deps.dock || function () {};
-
     var section = null;
     var statusEl = null;
     var listEl = null;
@@ -35,9 +59,10 @@
     var busy = false;
     var groups = [];
     var summary = null;
-    var picked = {};      // 组序号 → {primary: id, copies: {id: true}}
-    var confirming = {};  // 组序号 → true：正在二次确认
-    var note = null;      // 合并成功后要保留的一句提示
+    var picked = {};
+    var confirming = {};
+    var note = null;
+    var state_error = "";
 
     function say(text, tone) {
       if (!statusEl) return;
@@ -76,9 +101,9 @@
         : "勾选要并入的副本";
     }
 
-    function renderDoc(group, groupIndex, doc, index) {
+    function renderDoc(group, groupIndex, doc) {
       var id = String(doc.id || "");
-      var entry = picked[groupIndex];
+      var entry = picked[groupIndex] || { primary: "", copies: {} };
       var isPrimary = entry.primary === id;
       var row = el("div", "db-dedupe-doc");
       row.setAttribute("data-question-id", id);
@@ -124,12 +149,59 @@
       if (doc.difficulty) meta.appendChild(el("span", "db-dedupe-tag", String(doc.difficulty)));
       var source = doc.source && typeof doc.source === "object" ? doc.source : null;
       if (source && source.paper_title) {
-        meta.appendChild(el("span", "db-dedupe-tag", "来源·" + String(source.paper_title)));
+        meta.appendChild(el("span", "db-dedupe-tag", "来源·" + truncate(source.paper_title, 36)));
       }
+      var docNote = group.doc_notes && typeof group.doc_notes === "object"
+        ? group.doc_notes[id] : null;
+      var others = docNote && Array.isArray(docNote.other_titles) ? docNote.other_titles : [];
+      others.slice(0, 2).forEach(function (title) {
+        meta.appendChild(el("span", "db-dedupe-tag", "另挂·" + truncate(title, 30)));
+      });
       main.appendChild(meta);
       main.appendChild(el("p", "db-dedupe-stem", truncate(doc.stem || "（无题干）", 110)));
       row.appendChild(main);
       return row;
+    }
+
+    function renderPaperHead(paper) {
+      var head = el("div", "db-dedupe-paper-head");
+      var titles = Array.isArray(paper.titles) ? paper.titles : [];
+      var titleText = String(paper.title || "未标注来源");
+      if (titles.length > 1) titleText += "（等 " + titles.length + " 张卷名）";
+      var title = el("span", "db-dedupe-paper-title", truncate(titleText, 90));
+      title.title = titles.length ? titles.join(" / ") : titleText;
+      head.appendChild(title);
+
+      var verdict = String(paper.verdict || "unknown");
+      var kind = verdict === "same" ? "same" : (verdict === "different" ? "different" : "none");
+      var label = String(paper.label || (kind === "same" ? "同一套卷" : (kind === "different" ? "不同卷" : "未标注来源")));
+      if (kind === "same" && paper.confidence === "suspected") label += "（疑似）";
+      var badge = el("span", "db-dedupe-paper-tag", label);
+      badge.setAttribute("data-kind", kind);
+      badge.title = String(paper.note || label);
+      head.appendChild(badge);
+
+      var count = Number(paper.count) || (Array.isArray(paper.document_ids) ? paper.document_ids.length : 0);
+      head.appendChild(el("span", "db-dedupe-paper-count", count + " 道"));
+      return head;
+    }
+
+    function renderPaperGroup(group, groupIndex, paper, docById, rendered) {
+      var block = el("section", "db-dedupe-paper");
+      block.setAttribute("data-paper-verdict", String(paper.verdict || "unknown"));
+      block.appendChild(renderPaperHead(paper));
+      var metaLine = el("div", "db-dedupe-paper-meta", paperMetaText(paper.meta));
+      metaLine.title = paperMetaTitle(paper.meta, paper.meta_sources, paper.fallback_fields);
+      block.appendChild(metaLine);
+      var ids = Array.isArray(paper.document_ids) ? paper.document_ids : [];
+      ids.forEach(function (rawId) {
+        var id = String(rawId);
+        var doc = docById[id];
+        if (!doc || rendered[id]) return;
+        rendered[id] = true;
+        block.appendChild(renderDoc(group, groupIndex, doc));
+      });
+      return block;
     }
 
     function renderGroup(group, index) {
@@ -145,16 +217,40 @@
       } else {
         head.appendChild(el("span", "db-dedupe-diff", "内容完全一致"));
       }
+      var paperGroups = Array.isArray(group.paper_groups) ? group.paper_groups : [];
+      var sameCount = 0;
+      var diffCount = 0;
+      paperGroups.forEach(function (paper) {
+        if (paper && paper.verdict === "same") sameCount += 1;
+        else if (paper && paper.verdict === "different") diffCount += 1;
+      });
+      if (sameCount || diffCount) {
+        head.appendChild(el("span", "db-dedupe-diff",
+          "来源卷：" + sameCount + " 组同卷" + (diffCount ? "、" + diffCount + " 组不同卷" : "")));
+      }
       card.appendChild(head);
 
       var docs = Array.isArray(group.documents) ? group.documents : [];
       if (count > docs.length) {
-        card.appendChild(el("p", "db-dedupe-note",
-          "这一组共 " + count + " 道，仅列出前 " + docs.length + " 道。"));
+        card.appendChild(el("p", "db-dedupe-note", "这一组共 " + count + " 道，仅列出前 " + docs.length + " 道。"));
       }
-      docs.forEach(function (doc, docIndex) {
+      var docById = {};
+      docs.forEach(function (doc) {
+        if (doc && typeof doc === "object") docById[String(doc.id || "")] = doc;
+      });
+      var rendered = {};
+      if (paperGroups.length) {
+        paperGroups.forEach(function (paper) {
+          if (!paper || typeof paper !== "object") return;
+          card.appendChild(renderPaperGroup(group, index, paper, docById, rendered));
+        });
+      }
+      docs.forEach(function (doc) {
         if (!doc || typeof doc !== "object") return;
-        card.appendChild(renderDoc(group, index, doc, docIndex));
+        var id = String(doc.id || "");
+        if (rendered[id]) return;
+        rendered[id] = true;
+        card.appendChild(renderDoc(group, index, doc));
       });
 
       var acts = el("div", "db-dedupe-acts");
@@ -221,6 +317,12 @@
         var text = groupCount
           ? ("扫描 " + scanned + " 道题，发现 " + groupCount + " 组重复（冗余 " + redundant + " 道）。")
           : ("扫描 " + scanned + " 道题，没有发现重复题。");
+        var sameGroups = Number(summary.same_paper_group_count) || 0;
+        var mixedGroups = Number(summary.mixed_paper_group_count) || 0;
+        if (groupCount && (sameGroups || mixedGroups)) {
+          var scope = Number(summary.truncated) > 0 ? "已列出的组中：" : "按来源卷看：";
+          text += scope + "同卷 " + sameGroups + " 组、不同卷混合 " + mixedGroups + " 组。";
+        }
         if (Number(summary.truncated) > 0) {
           text += "另有 " + summary.truncated + " 组未列出（仅显示前 " + groups.length + " 组）。";
         }
@@ -230,8 +332,6 @@
       }
       renderGroups();
     }
-
-    var state_error = "";
 
     function load(keepNote) {
       if (busy) return Promise.resolve(null);
@@ -267,7 +367,7 @@
       render();
       call("bank.dedupe_merge", { primary_id: entry.primary, copy_ids: copies }).then(function () {
         busy = false;
-        note = "已合并：保留 " + entry.primary + "，并入并删除 " + copies.length + " 道副本。";
+        note = "已合并：保留 " + entry.primary + "，并入并删除 " + copies.length + " 道副本，全部来源卷已保留。";
         dock(note);
         return load(true);
       }, function (error) {
@@ -289,7 +389,7 @@
       head.appendChild(scanBtn);
       section.appendChild(head);
       section.appendChild(el("p", "db-dedupe-desc",
-        "按题型、题干、选项、配图找出全库重复题；每组选一道保留，其余副本的解析、来源、分类与扩展并入后删除副本。"));
+        "按题型、题干、选项、配图找出全库重复题；每组内按来源卷分组（标出同一套卷 / 不同卷）。保留一道主项，其余副本的解析、来源、分类与扩展并入后删除副本，所有来源卷关系原样保留。"));
       statusEl = el("p", "db-dedupe-status", "");
       statusEl.setAttribute("role", "status");
       statusEl.setAttribute("aria-live", "polite");

@@ -1,0 +1,188 @@
+{
+  "dist": "E:\\jiuzhang\\jiuzhang-plugins\\tools\\bench\\_head_paper",
+  "load": {
+    "scripts": {
+      "count": 14,
+      "raw_bytes": 222213,
+      "gzip_bytes": 63593,
+      "files": [
+        {
+          "file": "core_defaults.js",
+          "bytes": 17452
+        },
+        {
+          "file": "core_host.js",
+          "bytes": 5684
+        },
+        {
+          "file": "core_render.js",
+          "bytes": 11201
+        },
+        {
+          "file": "core_selection.js",
+          "bytes": 13570
+        },
+        {
+          "file": "core_actions.js",
+          "bytes": 18260
+        },
+        {
+          "file": "core_store.js",
+          "bytes": 31128
+        },
+        {
+          "file": "ui_modal.js",
+          "bytes": 5665
+        },
+        {
+          "file": "ui_filter.js",
+          "bytes": 21594
+        },
+        {
+          "file": "ui_blueprint.js",
+          "bytes": 11248
+        },
+        {
+          "file": "ui_stream.js",
+          "bytes": 16721
+        },
+        {
+          "file": "ui_sheet.js",
+          "bytes": 28650
+        },
+        {
+          "file": "ui_records.js",
+          "bytes": 8937
+        },
+        {
+          "file": "ui_aux.js",
+          "bytes": 20965
+        },
+        {
+          "file": "plugin.js",
+          "bytes": 11138
+        }
+      ]
+    },
+    "styles": {
+      "count": 3,
+      "raw_bytes": 33813,
+      "gzip_bytes": 8497,
+      "files": [
+        {
+          "file": "layout.css",
+          "bytes": 15072
+        },
+        {
+          "file": "cards.css",
+          "bytes": 10893
+        },
+        {
+          "file": "paper.css",
+          "bytes": 7848
+        }
+      ]
+    },
+    "first_screen_scripts": {
+      "count": 6,
+      "raw_bytes": 97295,
+      "gzip_bytes": 27726,
+      "files": [
+        {
+          "file": "core_defaults.js",
+          "bytes": 17452
+        },
+        {
+          "file": "core_host.js",
+          "bytes": 5684
+        },
+        {
+          "file": "core_render.js",
+          "bytes": 11201
+        },
+        {
+          "file": "core_selection.js",
+          "bytes": 13570
+        },
+        {
+          "file": "core_actions.js",
+          "bytes": 18260
+        },
+        {
+          "file": "core_store.js",
+          "bytes": 31128
+        }
+      ]
+    },
+    "non_first_screen_scripts": {
+      "count": 8,
+      "raw_bytes": 124918,
+      "gzip_bytes": 35867,
+      "files": [
+        {
+          "file": "ui_modal.js",
+          "bytes": 5665
+        },
+        {
+          "file": "ui_filter.js",
+          "bytes": 21594
+        },
+        {
+          "file": "ui_blueprint.js",
+          "bytes": 11248
+        },
+        {
+          "file": "ui_stream.js",
+          "bytes": 16721
+        },
+        {
+          "file": "ui_sheet.js",
+          "bytes": 28650
+        },
+        {
+          "file": "ui_records.js",
+          "bytes": 8937
+        },
+        {
+          "file": "ui_aux.js",
+          "bytes": 20965
+        },
+        {
+          "file": "plugin.js",
+          "bytes": 11138
+        }
+      ]
+    }
+  },
+  "parse_core_ms": {
+    "p50_ms": 0.527,
+    "p95_ms": 1.847,
+    "n": 15
+  },
+  "interactions": {
+    "buildBankPayload_each": {
+      "p50_ms": 0.002,
+      "p95_ms": 0.007,
+      "n": 300,
+      "digest": "5001ae264fd12fc1"
+    },
+    "filterSummary_each": {
+      "p50_ms": 0.125,
+      "p95_ms": 0.164,
+      "n": 300,
+      "digest": "c6b21698e0236dd9"
+    },
+    "allocateBlueprint_each": {
+      "p50_ms": 1.103,
+      "p95_ms": 1.889,
+      "n": 100,
+      "digest": "54ade5f76018298a"
+    },
+    "renderRich_each": {
+      "p50_ms": 0.24,
+      "p95_ms": 0.473,
+      "n": 300,
+      "digest": "d86630b9b009f550"
+    }
+  }
+}

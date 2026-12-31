@@ -1,17 +1,5 @@
-"""AI 配置中心：多厂商密钥池 + 四任务指派。
-
-与 Provider 注册表的分工：注册表管「系统预置档」，这里管「老师自己加的账号」。
-非密钥字段（名称、Base URL、任务指派）落当前工作区 ``config.toml``；
-API Key 只写当前工作区 ``.env`` 与 ``os.environ``，热生效、永不入库、永不下发明文。
-
-红线（AGENTS §5 / STACK §1.6）：
-- 任何读接口只回掩码（``sk-xx••••xx``）或「是否已配置」，不回 Key 原文；
-- 写接口一律由 API 层加 ``X-JZO-Token``；
-- 模型列表是底座替用户发起的外部请求，必须由用户点击触发，不设定时拉取。
-"""
-
+'AI 配置中心：多厂商密钥池 + 四任务指派。'
 from __future__ import annotations
-
 import os
 import re
 import secrets
@@ -20,11 +8,9 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
-
 from jzo_plugin_sdk import state as state_store, wire
 from jzo_plugin_sdk.config import env_file_path, settings
 from . import reasoning
-
 STATE_KEY = "ai_center"
 ENV_PREFIX = "JZO_AIPOOL_"
 ACCOUNT_ID_RE = re.compile(r"^acc_[0-9a-f]{10}$")
@@ -39,9 +25,6 @@ REASONING_FIELDS = (
     "reasoning_levels", "reasoning_effort_levels", "supported_reasoning_efforts",
     "reasoning_efforts", "supported_reasoning_levels",
 )
-
-# 任务位只收「真有 resolve_task 调用点」的：tikz 曾列在这里，但全仓没有任何
-# resolve_task("tikz")，留着只是一格永远落不了地的配置，2026-12-06 删除。
 TASKS: tuple[tuple[str, str], ...] = (
     ("ocr", "视觉识别(OCR)"),
     ("solve", "解题"),
@@ -50,12 +33,9 @@ TASKS: tuple[tuple[str, str], ...] = (
 )
 TASK_KEYS = {key for key, _ in TASKS}
 TASK_LABELS = dict(TASKS)
-
-
 @dataclass(frozen=True)
 class TaskBinding:
     """一次任务指派解析出的可用配置；``is_configured`` 为假时不许出网。"""
-
     task: str
     account_id: str
     name: str
@@ -63,16 +43,11 @@ class TaskBinding:
     api_key: str
     model: str
     reasoning_effort: str = ""
-
     @property
     def is_configured(self) -> bool:
         return bool(self.base_url and self.api_key and self.model)
-
-
 class AiCenterError(Exception):
     """配置被拒绝，``message`` 必须是给人看的话。"""
-
-
 def validate_base_url(url: str) -> str:
     """只放行 http/https、有主机名、不带用户名口令的地址。"""
     text = (url or "").strip()
@@ -86,23 +61,12 @@ def validate_base_url(url: str) -> str:
     if parsed.username or parsed.password:
         raise AiCenterError("Base URL 禁止携带用户名口令")
     return text.rstrip("/")
-
-
-# ---------- 持久化 ----------
-
-
 def _config_path() -> Path:
     return settings.config_path
-
-
 def _read_document() -> dict[str, object]:
     return state_store.load_table(_config_path())
-
-
 def _write_document(document: dict[str, object]) -> None:
     state_store.save(_config_path(), document)
-
-
 def _clean_name(raw: str) -> str:
     name = " ".join(str(raw or "").split())
     if not name:
@@ -110,8 +74,6 @@ def _clean_name(raw: str) -> str:
     if len(name) > NAME_MAX:
         raise AiCenterError(f"名称最长 {NAME_MAX} 个字符")
     return name
-
-
 def _clean_key(raw: str) -> str:
     key = str(raw or "").strip()
     if len(key) > KEY_MAX:
@@ -119,8 +81,6 @@ def _clean_key(raw: str) -> str:
     if "\n" in key or "\r" in key:
         raise AiCenterError("API Key 不能包含换行")
     return key
-
-
 def _clean_model(raw: str) -> str:
     model = str(raw or "").strip()
     if len(model) > MODEL_MAX:
@@ -128,8 +88,6 @@ def _clean_model(raw: str) -> str:
     if "\n" in model or "\r" in model:
         raise AiCenterError("模型名不能包含换行")
     return model
-
-
 def _clean_effort(raw: object, *, strict: bool = True) -> str:
     """思考档位：空串表示自动；只收短 ASCII 标识符，旧/坏数据静默降级为空串。"""
     effort = str(raw or "").strip()
@@ -141,13 +99,9 @@ def _clean_effort(raw: object, *, strict: bool = True) -> str:
                 f"思考档位最长 {EFFORT_MAX} 个字符，只收字母、数字、下划线、点或横线")
         return ""
     return effort
-
-
 def _env_names(account_id: str) -> tuple[str, str]:
     prefix = f"{ENV_PREFIX}{account_id[4:].upper()}_"
     return prefix + "BASE_URL", prefix + "API_KEY"
-
-
 def _load_state() -> dict[str, object]:
     """读当前工作区的账号池；损坏的条目直接丢弃，不拿半截配置去出网。"""
     raw = _read_document().get(STATE_KEY)
@@ -189,14 +143,10 @@ def _load_state() -> dict[str, object]:
                     "reasoning_effort": effort,
                 }
     return {"accounts": accounts, "assignments": assignments}
-
-
 def _save_state(state: dict[str, object]) -> None:
     document = _read_document()
     document[STATE_KEY] = state
     _write_document(document)
-
-
 def _update_env_file(pairs: dict[str, str], remove: tuple[str, ...] = ()) -> None:
     """写/删工作区 .env：已有键原位替换，删除键整行移除，其余原样保留。"""
     path = env_file_path()
@@ -223,11 +173,6 @@ def _update_env_file(pairs: dict[str, str], remove: tuple[str, ...] = ()) -> Non
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text("\n".join(output) + "\n", encoding="utf-8")
     os.replace(tmp, path)
-
-
-# ---------- 读接口 ----------
-
-
 def mask_key(key: str) -> str:
     """只回「看得出来是哪把」的掩码：前 4 后 2，短 Key 一律四点。"""
     text = str(key or "").strip()
@@ -236,13 +181,9 @@ def mask_key(key: str) -> str:
     if len(text) <= 6:
         return "••••"
     return text[:4] + "••••" + text[-2:]
-
-
 def _account_key(account_id: str) -> str:
     _, key_name = _env_names(account_id)
     return os.environ.get(key_name, "").strip()
-
-
 def _account_public(account: dict[str, str]) -> dict[str, object]:
     key = _account_key(account["id"])
     return {
@@ -252,8 +193,6 @@ def _account_public(account: dict[str, str]) -> dict[str, object]:
         "api_key_masked": mask_key(key),
         "configured": bool(key and account["base_url"]),
     }
-
-
 def cluster() -> dict[str, object]:
     """整块给前端：任务清单、账号（掩码）、当前指派。"""
     state = _load_state()
@@ -285,8 +224,6 @@ def cluster() -> dict[str, object]:
         "accounts": accounts,
         "assignments": assignments,
     }
-
-
 def resolve_task(task: str) -> TaskBinding:
     """任务 → 可出网配置；没指派或没填齐时返回空档，调用方自行拒绝。"""
     if task not in TASK_KEYS:
@@ -307,13 +244,8 @@ def resolve_task(task: str) -> TaskBinding:
         model=str(assigned.get("model") or ""),
         reasoning_effort=str(assigned.get("reasoning_effort") or ""),
     )
-
-
 def find_mineru() -> TaskBinding | None:
-    """MinerU 账号：先认任务指派，再兼容老配置里名称带 mineru 的账号。
-
-    没有可用 Key 就当没配，绝不拿空 Key 出网。
-    """
+    'MinerU 账号：先认任务指派，再兼容老配置里名称带 mineru 的账号。'
     assigned = resolve_task("mineru")
     if assigned.is_configured:
         return assigned
@@ -332,11 +264,6 @@ def find_mineru() -> TaskBinding | None:
             model="mineru",
         )
     return None
-
-
-# ---------- 写接口 ----------
-
-
 def save_account(
     account_id: str | None = None,
     name: str = "",
@@ -360,15 +287,12 @@ def save_account(
     for item in accounts:
         if item["id"] != account_id and item["name"].casefold() == clean_name.casefold():
             raise AiCenterError(f"名称「{clean_name}」已被另一个账号占用")
-
     if target is None:
-        # 先落 .env 再写 config：任何一步失败都不留「有账号、没密钥」的半截状态。
         target = {"id": "acc_" + secrets.token_hex(5), "name": clean_name, "base_url": clean_url}
         accounts.append(target)
     else:
         target["name"] = clean_name
         target["base_url"] = clean_url
-
     base_name, key_name = _env_names(target["id"])
     if clean_key is not None:
         if clean_key:
@@ -382,11 +306,8 @@ def save_account(
     else:
         _update_env_file({base_name: clean_url})
         os.environ[base_name] = clean_url
-
     _save_state(state)
     return _account_public(target)
-
-
 def delete_account(account_id: str) -> dict[str, object]:
     state = _load_state()
     accounts = state["accounts"]
@@ -405,8 +326,6 @@ def delete_account(account_id: str) -> dict[str, object]:
     os.environ.pop(key_name, None)
     _save_state(state)
     return cluster()
-
-
 def assign_task(task: str, account_id: str, model: str,
                 reasoning_effort: str = "") -> dict[str, object]:
     if task not in TASK_KEYS:
@@ -428,15 +347,8 @@ def assign_task(task: str, account_id: str, model: str,
     state["assignments"] = assignments
     _save_state(state)
     return cluster()
-
-
-# ---------- 出网：模型列表（用户点击触发） ----------
-
-
 def _models_url(base_url: str) -> str:
     return base_url.rstrip("/") + "/models"
-
-
 def _levels_from_row(row: object) -> list[str]:
     """从 /models 的单个模型对象里 best-effort 读取厂商附带档位；没有就空。"""
     if not isinstance(row, dict):
@@ -457,18 +369,12 @@ def _levels_from_row(row: object) -> list[str]:
         if levels:
             return levels
     return []
-
-
 def fetch_models(
     account_id: str = "",
     base_url: str = "",
     api_key: str = "",
 ) -> dict[str, object]:
-    """读一次 ``GET {base}/models``。
-
-    已保存账号按 id 取库中 Key；未保存账号必须把刚填的 Key 一并交来
-    （不回显、不落盘），方便老师先看模型再保存。
-    """
+    '读一次 ``GET {base}/models``。'
     if account_id:
         state = _load_state()
         account = next((item for item in state["accounts"] if item["id"] == account_id), None)
@@ -484,7 +390,6 @@ def fetch_models(
         target_key = _clean_key(api_key)
     if not target_key:
         raise AiCenterError("先填 API Key，才能拉取模型列表")
-
     host = urlparse(target_base).netloc
     request = urllib.request.Request(
         _models_url(target_base),
@@ -504,7 +409,6 @@ def fetch_models(
         reason = getattr(exc, "reason", exc)
         return {"ok": False, "models": [], "reasoning_levels": {}, "host": host,
                 "detail": f"连不上：{reason}"}
-
     try:
         document = wire.loads(body)
     except wire.JSONDecodeError:

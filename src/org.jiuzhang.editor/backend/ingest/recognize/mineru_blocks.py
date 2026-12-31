@@ -1,41 +1,18 @@
-"""MinerU 结果包版面块校验：逐页判「能不能采信」。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/pdf_mineru_source.py`` 的 ``_ASSET_LIKE`` 与按页块白名单思路
-（只收 text/equation/image/table/code 等已知块，未知块或可疑资产标记交回原页重认）。
-本文件按九章算子口径重写：不引入 fitz，只产纯数据诊断，不做自动改写。
-
-坏页判据（任一项命中即该页不采信）：
-- 未知块类型（不在 ``KNOWN_TYPES``）；
-- 空文本块（正文/公式/列表/标题类型但正文为空）；
-- 非法 bbox（越界、零面积、非有限数）；
-- 正文/代码里出现可疑资产标记（``![](`` / ``\\includegraphics`` / ``<img>`` /
-  ``<script>`` / ``<iframe>`` 等）；
-- 异常超大页：单块正文超 ``MAX_BLOCK_TEXT_CHARS``、单页正文超 ``MAX_PAGE_TEXT_CHARS``、
-  单页块数超 ``MAX_PAGE_BLOCKS`` 或图片/表格块超 ``MAX_PAGE_GRAPHICS``。
-缺失 bbox 不判坏页（由配图裁剪回退记账）；坏 JSON 的布局文件整份跳过，绝不打断识别。
-"""
-
+'MinerU 结果包版面块校验：逐页判「能不能采信」。'
 from __future__ import annotations
-
 import math
 import re
 from typing import Any
-
 from ..intake.question_head import HEAD_RE
-
 MAX_PAGE_BLOCKS = 400
 MAX_PAGE_TEXT_CHARS = 30_000
 MAX_BLOCK_TEXT_CHARS = 12_000
 MAX_PAGE_GRAPHICS = 60
 MAX_LAYOUT_PAGES = 2_000
 MAX_PAGE_TEXT_RETURN = 4_000
-# 与参考项目同一思路：正文里冒出这些标记说明模型把一份带资产的识别结果/
-# HTML 塞进了正文，必须回原页重认，不能原样采信。
 ASSET_LIKE = re.compile(
     r"!\[[^\n]{0,200}\]\(|\\includegraphics\b|<\s*(?:img|script|iframe|svg|object|embed)\b",
     re.I)
-# MinerU content_list / middle.json 常见块类型；不在这里的一律按未知块处理。
 KNOWN_TYPES = frozenset({
     "text", "title", "equation", "interline_equation", "equation_inline",
     "inline_equation", "image", "table", "code", "list", "algorithm",
@@ -50,8 +27,6 @@ GRAPHIC_TYPES = frozenset({"image", "table"})
 FURNITURE_TYPES = frozenset({"page_number", "header", "footer", "page_header",
                              "page_footer"})
 _PAGE_KEYS = ("page_idx", "page_index", "page_no", "page")
-
-
 def _page_index(item: dict[str, Any]) -> int | None:
     for key in ("page_idx", "page_index"):
         value = item.get(key)
@@ -70,8 +45,6 @@ def _page_index(item: dict[str, Any]) -> int | None:
         except (TypeError, ValueError):
             continue
     return None
-
-
 def valid_bbox(value: Any) -> list[float] | None:
     """校验并归一化 bbox；非法返回 None。"""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
@@ -94,8 +67,6 @@ def valid_bbox(value: Any) -> list[float] | None:
     if x1 > 1.0 or y1 > 1.0 or x1 <= x0 or y1 <= y0:
         return None
     return [x0, y0, x1, y1]
-
-
 def _text_of_block(item: dict[str, Any]) -> str:
     for key in ("text", "content", "code_body"):
         value = item.get(key)
@@ -126,8 +97,6 @@ def _text_of_block(item: dict[str, Any]) -> str:
         if isinstance(value, str) and value.strip():
             return value
     return ""
-
-
 def _blocks_of_page(page: Any, inherited_page: int | None) -> list[dict[str, Any]]:
     """一页（middle.json 的 page 对象或裸块）→ 块清单。"""
     if isinstance(page, list):
@@ -139,8 +108,6 @@ def _blocks_of_page(page: Any, inherited_page: int | None) -> list[dict[str, Any
         if isinstance(value, list):
             return [item for item in value if isinstance(item, dict)]
     return [page]
-
-
 def collect_pages(data: Any) -> dict[int, list[dict[str, Any]]]:
     """content_list / middle.json 两种形状 → {0 基页: [块]}。"""
     pages: dict[int, list[dict[str, Any]]] = {}
@@ -176,7 +143,6 @@ def collect_pages(data: Any) -> dict[int, list[dict[str, Any]]]:
                 if blocks:
                     pages.setdefault(index, []).extend(blocks)
             return pages
-        # 兜底：通用递归遍历，继承父级 page（与 _collect_layout 同口径）。
         stack: list[tuple[Any, int | None]] = [(data, None)]
         while stack and sum(len(v) for v in pages.values()) < 12_000:
             node, inherited = stack.pop()
@@ -194,8 +160,6 @@ def collect_pages(data: Any) -> dict[int, list[dict[str, Any]]]:
                     if isinstance(value, (dict, list)):
                         stack.append((value, inherited))
     return pages
-
-
 def _inspect_page(index: int, blocks: list[dict[str, Any]]) -> dict[str, Any]:
     issues: list[str] = []
     texts: list[str] = []
@@ -227,7 +191,6 @@ def _inspect_page(index: int, blocks: list[dict[str, Any]]) -> dict[str, Any]:
                 issues.append("asset_marker")
             texts.append(text)
         elif kind in GRAPHIC_TYPES:
-            # 图表块既没有图路径也没有表体，等于空块。
             path = block.get("img_path") or block.get("image_path") or block.get("path")
             if not (isinstance(path, str) and path.strip()):
                 issues.append("empty_text")
@@ -244,8 +207,6 @@ def _inspect_page(index: int, blocks: list[dict[str, Any]]) -> dict[str, Any]:
         "text_chars": len(joined),
         "text": joined[:MAX_PAGE_TEXT_RETURN],
     }
-
-
 def inspect_layout(data: Any) -> dict[str, Any]:
     """布局 JSON → 逐页校验结果；无可用页面时 ``available=False``，不误判。"""
     pages = collect_pages(data)
@@ -257,12 +218,8 @@ def inspect_layout(data: Any) -> dict[str, Any]:
                  "issues": list(row["issues"])}
                 for row in rows if not row["ok"]]
     return {"available": True, "pages": rows, "rejected": rejected, "warnings": []}
-
-
 def empty_checks() -> dict[str, Any]:
     return {"available": False, "pages": [], "rejected": [], "warnings": []}
-
-
 def merge_checks(parts: list[dict[str, Any]]) -> dict[str, Any]:
     """分块结果合并：把每块校验结果按页码偏移拼成一份整卷页账。"""
     rows: list[dict[str, Any]] = []
@@ -293,8 +250,6 @@ def merge_checks(parts: list[dict[str, Any]]) -> dict[str, Any]:
     rejected.sort(key=lambda row: row.get("page_idx", 0))
     return {"available": available, "pages": rows, "rejected": rejected,
             "warnings": warnings}
-
-
 def head_numbers(text: Any) -> list[int]:
     """页文本里的题号（行首题头）；只认真正行首，不猜正文数字。"""
     found: list[int] = []
@@ -310,3 +265,46 @@ def head_numbers(text: Any) -> list[int]:
         if number > 0 and number not in found:
             found.append(number)
     return found
+
+
+def content_blocks_and_texts(data: Any) -> tuple[list[dict[str, Any]], list[str]]:
+    """layout JSON → (带 seq 的原始块清单, 逐页文本)；供整卷解析与坐标仲裁用。
+
+    保持 ``content_list.json`` 的原始顺序；``middle.json`` 按页展开成同构块。
+    """
+    pages = collect_pages(data)
+    blocks: list[dict[str, Any]] = []
+    texts: list[str] = []
+    if isinstance(data, list):
+        max_page = -1
+        for seq, item in enumerate(data):
+            if not isinstance(item, dict):
+                continue
+            index = _page_index(item)
+            if index is None:
+                index = 0
+            max_page = max(max_page, index)
+            blocks.append(dict(item, seq=seq, page_idx=index))
+            if len(texts) <= index:
+                texts.extend([""] * (index + 1 - len(texts)))
+            chunk = str(item.get("text") or item.get("table_body") or "").strip()
+            if chunk:
+                texts[index] = (texts[index] + "\n" + chunk).strip() if texts[index] else chunk
+        return blocks, texts
+    if not pages:
+        return [], []
+    max_page = max(pages)
+    texts = [""] * (max_page + 1)
+    seq = 0
+    for index in sorted(pages):
+        chunks: list[str] = []
+        for item in pages[index]:
+            if not isinstance(item, dict):
+                continue
+            blocks.append(dict(item, seq=seq, page_idx=index))
+            seq += 1
+            text = _text_of_block(item).strip()
+            if text:
+                chunks.append(text)
+        texts[index] = "\n".join(chunks)
+    return blocks, texts

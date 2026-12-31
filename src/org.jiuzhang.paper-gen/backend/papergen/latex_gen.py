@@ -248,6 +248,8 @@ def _preamble(config: dict[str, Any], doc_title: str, has_tikz: bool,
         lines.append("  page/show-head=false,")
     lines.extend([
         "}",
+        # 选项排版：列间距固定 4pt、最多 4 列；列数由 exam-zh 按当前 \linewidth 自动 4→2→1。
+        r"\setchoices{column-sep=4pt,max-columns=4}",
         rf"\ctexset{{section/format={{\rmfamily\bfseries{_font_size(typo, 'section')}}}}}",
         r"\everymath{\displaystyle}",
     ])

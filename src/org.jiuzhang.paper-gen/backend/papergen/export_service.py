@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -191,16 +192,25 @@ def export_bundle(payload: dict[str, Any]) -> dict[str, Any]:
         "本包由九章算子「组卷排版」一键打包：含 LaTeX 源码、配图与已编译 PDF。\n"
         "如需重新编译，请用 xelatex 连续编译两遍。\n"
     ).encode("utf-8")))
-    student_pdf = _compile_or_raise(sources["student"], images, "试卷正文")
-    entries.append(("试卷正文.pdf", student_pdf["pdf"]))
-    answers_pdf = _compile_or_raise(sources["answers"], images, "参考答案与解析")
-    entries.append(("参考答案与解析.pdf", answers_pdf["pdf"]))
-    warnings = list(dict.fromkeys((student_pdf.get("warnings") or [])
-                                  + (answers_pdf.get("warnings") or [])))
+    jobs: list[tuple[str, str, str]] = [
+        ("试卷正文", sources["student"], "试卷正文.pdf"),
+        ("参考答案与解析", sources["answers"], "参考答案与解析.pdf"),
+    ]
     if sources["sheet"]:
-        sheet_pdf = _compile_or_raise(sources["sheet"], images, "答题卡")
-        entries.append(("答题卡.pdf", sheet_pdf["pdf"]))
-        warnings.extend(sheet_pdf.get("warnings") or [])
+        jobs.append(("答题卡", sources["sheet"], "答题卡.pdf"))
+    if len(jobs) == 1:
+        compiled = [_compile_or_raise(jobs[0][1], images, jobs[0][0])]
+    else:
+        # 三份卷面各自在独立临时目录编译；并行把 XeLaTeX 等待时间摊平。
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [pool.submit(_compile_or_raise, tex, images, label)
+                       for label, tex, _name in jobs]
+            compiled = [future.result() for future in futures]
+    warnings: list[str] = []
+    for (_label, _tex, filename), result in zip(jobs, compiled):
+        entries.append((filename, result["pdf"]))
+        warnings.extend(result.get("warnings") or [])
+    warnings = list(dict.fromkeys(warnings))
     word_result = word_export.build_word_document(payload, include_answers=False)
     entries.append(("学生版.docx", word_result["docx"]))
     entries.append(("解析版.docx", word_export.build_word_document(

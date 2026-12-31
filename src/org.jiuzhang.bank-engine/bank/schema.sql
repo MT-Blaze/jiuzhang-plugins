@@ -1,4 +1,4 @@
--- 九章题库结构（schema version 27）
+-- 九章题库结构（schema version 30）
 -- 42 张纯正关系表：v18 起两层题干模型——stems 1─n questions，属性跟载体走。
 -- v20：知识点改挂模块（knowledge_module_map），章节与模块的关系由知识点派生，不建第三张映射表。
 -- v21：模块字典按高考题型板块重做成 10 条；教材抓来的知识点种子整体作废（表保留、口径空表）。
@@ -299,7 +299,9 @@ CREATE TABLE exams (
     -- [字段注释] 导入源文件字节数，可为空
     file_size     INTEGER,
     -- [字段注释] 导入时间（UTC ISO8601 字符串），可为空
-    imported_at   TEXT
+    imported_at   TEXT,
+    -- [字段注释] 来源录入批次号（中转站 batches.batch_id）：显式溯源关联，可为空；不建跨库外键
+    source_batch_id TEXT
 );
 -- [功能注释] 导入批次表：记录每次入库的流水线版本、起止时间与状态
 CREATE TABLE ingest_batches (
@@ -643,6 +645,7 @@ CREATE INDEX ix_exams_lookup
 CREATE INDEX ix_exams_org ON exams (exam_org_id);
 CREATE INDEX ix_exams_level ON exams (exam_level_id);
 CREATE INDEX ix_exams_file_sha256 ON exams (file_sha256);
+CREATE INDEX ix_exams_source_batch ON exams (source_batch_id);
 CREATE INDEX ix_exam_school_map_school ON exam_school_map (school_id);
 CREATE INDEX ix_dict_exam_orgs_school ON dict_exam_orgs (school_id);
 CREATE INDEX ix_dim_knowledge_points_subject
@@ -778,6 +781,26 @@ CREATE TABLE bank_meta (
     value TEXT NOT NULL
 );
 
-PRAGMA user_version = 27;
+-- 读路径补充索引（与 indexes.py 的存量库补建清单保持一致）
+CREATE INDEX IF NOT EXISTS ix_questions_active_id
+    ON questions (id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_questions_difficulty_active
+    ON questions (difficulty_id, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_questions_stem_active
+    ON questions (stem_id, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_stems_format_active
+    ON stems (format_id, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_stems_module_active
+    ON stems (module_id, id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS ix_stems_inactive
+    ON stems (id) WHERE deleted_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_question_knowledge_map_point_question
+    ON question_knowledge_map (knowledge_point_id, question_id);
+CREATE INDEX IF NOT EXISTS ix_stem_exams_question_no
+    ON stem_exams (question_no, stem_id);
+CREATE INDEX IF NOT EXISTS ix_question_extensions_ns_key_val
+    ON question_extensions (namespace, ext_key, ext_value, question_id);
+
+PRAGMA user_version = 30;
 
 COMMIT;

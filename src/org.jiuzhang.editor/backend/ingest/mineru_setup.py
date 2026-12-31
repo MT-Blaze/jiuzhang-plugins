@@ -1,13 +1,5 @@
-"""MinerU 本地一键装（四合一卡 §1）：engines/mineru/ 独立 venv＋subprocess 体检。
-
-只写安装器与调用器：不复制 MinerU 代码、权重不进插件包（D1/D1a，AGPL
-老师自装个人用已覆盖）。与底座 onnxruntime 同名互踩，故必须隔离，绝不
-污染底座 .venv。安装只由老师点【安装本地 MinerU】发起，下载源只认国内
-镜像；体检每次现算不缓存（D3b）。失败显性化：人话原因进状态，不静默。
-"""
-
+'MinerU 本地一键装（四合一卡 §1）：engines/mineru/ 独立 venv＋subprocess 体检。'
 from __future__ import annotations
-
 import logging
 import shutil
 import subprocess
@@ -15,12 +7,9 @@ import sys
 import threading
 from pathlib import Path
 from typing import Any
-
 from jzo_plugin_sdk import config
 from . import mirrors
-
 logger = logging.getLogger(__name__)
-
 PACKAGE_SPEC = "mineru==4.2.3"
 MIN_PYTHON = (3, 11)
 VENV_TIMEOUT = 300
@@ -28,14 +17,11 @@ INSTALL_TIMEOUT = 1800
 HEALTH_TIMEOUT = 180
 WEIGHT_TIMEOUT = 1800
 TAIL_LINES = 12
-
 _CHECK_CODE = (
     "from importlib.metadata import version\n"
     "import mineru\n"
     "print('MINERU_VERSION=' + version('mineru'))\n"
 )
-
-# 权重就绪只读探查（不出网）：standard 档＝onnx 小模型＋llama-cpp 本地小 VLM。
 _WEIGHT_CHECK_CODE = (
     "from mineru.model.registry import model_repos_for_tier\n"
     "from mineru.model.download import verify_model_repo\n"
@@ -43,7 +29,6 @@ _WEIGHT_CHECK_CODE = (
     "missing = [r.name for r in repos if not verify_model_repo(r).ready]\n"
     "print('WEIGHTS_MISSING=' + ','.join(missing))\n"
 )
-
 _NETWORK_MARKERS = (
     "connection refused", "connection reset", "connectionerror",
     "max retries exceeded", "failed to establish", "timed out", "timeout",
@@ -56,25 +41,16 @@ _NO_MATCH_MARKERS = (
     "no matching distribution", "could not find a version that satisfies",
     "from versions: none",
 )
-
 _LOCK = threading.Lock()
 _STATE: dict[str, str] = {"state": "idle", "step": "", "message": ""}
 _THREAD: threading.Thread | None = None
-
-
 class MineruSetupError(Exception):
     """安装前置不满足或安装失败（人话原因）。"""
-
-
 def engine_dir() -> Path:
     return config.PROJECT_ROOT / "engines" / "mineru"
-
-
 def python_exe() -> Path:
     folder = engine_dir()
     return folder / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-
-
 def _run(cmd: list[str], timeout: int) -> tuple[int, str]:
     try:
         proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
@@ -89,12 +65,8 @@ def _run(cmd: list[str], timeout: int) -> tuple[int, str]:
         except UnicodeDecodeError:
             continue
     return proc.returncode, raw.decode("utf-8", "replace")
-
-
 def _tail(text: str) -> str:
     return " / ".join(text.splitlines()[-TAIL_LINES:])[:400]
-
-
 def _classify(text: str) -> str:
     low = text.lower()
     if any(mark in low for mark in _NETWORK_MARKERS):
@@ -102,8 +74,6 @@ def _classify(text: str) -> str:
     if any(mark in low for mark in _NO_MATCH_MARKERS):
         return "镜像里没有这个版本（mineru 4.2.3 需 Python 3.11–3.14）"
     return _tail(text) or "未知原因"
-
-
 def health() -> dict[str, Any]:
     """装好没有：独立环境解释器在不在＋import/版本探测。每次现算（D3b）。"""
     py = python_exe()
@@ -119,14 +89,10 @@ def health() -> dict[str, Any]:
         return {"ok": True, "state": "ready", "version": version, "message": ""}
     return {"ok": False, "state": "error", "version": "",
             "message": "MinerU 环境在但体检失败：%s" % _classify(out)}
-
-
 def status() -> dict[str, str]:
     """安装进度快照（只读）：state=idle/installing/done/error＋step＋人话。"""
     with _LOCK:
         return dict(_STATE)
-
-
 def weights_ready() -> bool:
     """standard 档权重在不在本机（只读探查，不出网）；探不到一律当不在。"""
     py = python_exe()
@@ -139,15 +105,11 @@ def weights_ready() -> bool:
         if line.startswith("WEIGHTS_MISSING="):
             return not line.split("=", 1)[1].strip()
     return False
-
-
 def _models_download_exe() -> Path:
     folder = engine_dir()
     if sys.platform == "win32":
         return folder / "Scripts" / "mineru-models-download.exe"
     return folder / "bin" / "mineru-models-download"
-
-
 def _prefetch_weights() -> bool:
     """包自带预取入口并入安装点击：modelscope 国内源，standard 档 onnx 路线。"""
     _set(step="预取模型",
@@ -160,13 +122,9 @@ def _prefetch_weights() -> bool:
         logger.warning("[WARN] MinerU 模型预取失败：%s", _classify(out))
         return False
     return weights_ready()
-
-
 def _set(**fields: str) -> None:
     with _LOCK:
         _STATE.update(fields)
-
-
 def start_install() -> dict[str, str]:
     """老师点击才走到这里：已装直接 done；在装复用；否则起后台线程。"""
     global _THREAD
@@ -192,8 +150,6 @@ def start_install() -> dict[str, str]:
                                    daemon=True)
     _THREAD.start()
     return status()
-
-
 def _install() -> None:
     try:
         if not python_exe().is_file():
@@ -242,8 +198,6 @@ def _install() -> None:
     except Exception as exc:  # noqa: BLE001 - 后台线程任何异常都要显性化
         _set(state="error", message="安装异常：%s" % exc)
         logger.warning("[WARN] 本地 MinerU 安装异常：%s", exc)
-
-
 def uninstall() -> dict[str, Any]:
     """老师点【卸载】＋确认后才走到这里：整个 engines/mineru/ 删掉（含权重）。"""
     with _LOCK:

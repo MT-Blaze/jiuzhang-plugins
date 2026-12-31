@@ -1,75 +1,21 @@
-/**
- * ui_aux.js —— 辅助栏（sidebar.right）：模板管理、组件勾选、全参数与输出默认设置。
- *
- * 与画布帧共用同一份工作区配置；改动自动保存并通过 paper.config_changed 同步两帧。
- */
-(function (global) {
-  "use strict";
-
-  function create(ctx) {
-    var store = ctx.store;
-    var state = store.state;
-    var R = global.JzoPaperRender;
-    var D = global.JzoPaperDefaults;
-    var doc = global.document;
-    var root = doc.getElementById("auxRoot");
-    var esc = R.escapeHtml;
-
-    function setPath(path, value) {
-      var parts = path.split(".");
-      var target = state.config;
-      for (var i = 0; i < parts.length - 1; i += 1) {
-        if (target[parts[i]] == null || typeof target[parts[i]] !== "object") target[parts[i]] = {};
-        target = target[parts[i]];
-      }
-      target[parts[parts.length - 1]] = value;
-    }
-
-    function getPath(path) {
-      var parts = path.split(".");
-      var target = state.config;
-      for (var i = 0; i < parts.length; i += 1) {
-        if (target == null) return "";
-        target = target[parts[i]];
-      }
-      return target;
-    }
-
-    function checkbox(path, label, extraClass) {
-      var checked = Boolean(getPath(path));
-      return '<label class="pg-check' + (extraClass ? " " + extraClass : "") + '"><input type="checkbox" data-aux-path="'
-        + path + '" data-aux-type="bool"' + (checked ? " checked" : "") + "> " + esc(label) + "</label>";
-    }
-
-    function numberInput(path, label, min, max, step) {
-      return '<label class="pg-field"><span>' + esc(label) + '</span><input class="pg-input" type="number" data-aux-path="'
-        + path + '" data-aux-type="number" min="' + min + '" max="' + max + '" step="' + (step || 1)
-        + '" value="' + esc(getPath(path)) + '"></label>';
-    }
-
-    function textInput(path, label, maxLength, placeholder) {
-      return '<label class="pg-field"><span>' + esc(label) + '</span><input class="pg-input" type="text" data-aux-path="'
-        + path + '" data-aux-type="string" maxlength="' + (maxLength || 80) + '" value="' + esc(getPath(path))
-        + '" placeholder="' + esc(placeholder || "") + '"></label>';
-    }
-
-    function selectInput(path, label, options) {
-      var value = String(getPath(path));
-      return '<label class="pg-field"><span>' + esc(label) + '</span><select class="pg-select" data-aux-path="' + path
-        + '" data-aux-type="string">' + options.map(function (opt) {
-          return '<option value="' + esc(opt[0]) + '"' + (value === opt[0] ? " selected" : "") + ">" + esc(opt[1]) + "</option>";
-        }).join("") + "</select></label>";
-    }
-
-    function listTextarea(path, label, hint, rows) {
-      var value = getPath(path);
-      var text = Array.isArray(value) ? value.join("\n") : "";
-      return '<label class="pg-field pg-field-wide"><span>' + esc(label) + '</span><textarea class="pg-input pg-textarea" rows="'
-        + (rows || 3) + '" data-aux-list="' + path + '" placeholder="' + esc(hint || "") + '">' + esc(text) + "</textarea></label>";
-    }
-
-    function templateCard(tpl, active) {
-      var builtin = tpl.builtin;
+(function (global) { "use strict"; function create(ctx) { var store = ctx.store; var state = store.state; var R = global.JzoPaperRender; var D = global.JzoPaperDefaults; var doc = global.document; var root = doc.getElementById("auxRoot"); var esc = R.escapeHtml; function setPath(path, value) {
+var parts = path.split("."); var target = state.config; for (var i = 0; i < parts.length - 1; i += 1) { if (target[parts[i]] == null || typeof target[parts[i]] !== "object") target[parts[i]] = {}; target = target[parts[i]]; }
+target[parts[parts.length - 1]] = value; }
+function getPath(path) { var parts = path.split("."); var target = state.config; for (var i = 0; i < parts.length; i += 1) { if (target == null) return ""; target = target[parts[i]]; }
+return target; }
+function checkbox(path, label, extraClass) { var checked = Boolean(getPath(path)); return '<label class="pg-check' + (extraClass ? " " + extraClass : "") + '"><input type="checkbox" data-aux-path="'
++ path + '" data-aux-type="bool"' + (checked ? " checked" : "") + "> " + esc(label) + "</label>"; }
+function numberInput(path, label, min, max, step) { return '<label class="pg-field"><span>' + esc(label) + '</span><input class="pg-input" type="number" data-aux-path="'
++ path + '" data-aux-type="number" min="' + min + '" max="' + max + '" step="' + (step || 1)
++ '" value="' + esc(getPath(path)) + '"></label>'; }
+function textInput(path, label, maxLength, placeholder) { return '<label class="pg-field"><span>' + esc(label) + '</span><input class="pg-input" type="text" data-aux-path="'
++ path + '" data-aux-type="string" maxlength="' + (maxLength || 80) + '" value="' + esc(getPath(path))
++ '" placeholder="' + esc(placeholder || "") + '"></label>'; }
+function selectInput(path, label, options) { var value = String(getPath(path)); return '<label class="pg-field"><span>' + esc(label) + '</span><select class="pg-select" data-aux-path="' + path
++ '" data-aux-type="string">' + options.map(function (opt) { return '<option value="' + esc(opt[0]) + '"' + (value === opt[0] ? " selected" : "") + ">" + esc(opt[1]) + "</option>"; }).join("") + "</select></label>"; }
+function listTextarea(path, label, hint, rows) { var value = getPath(path); var text = Array.isArray(value) ? value.join("\n") : ""; return '<label class="pg-field pg-field-wide"><span>' + esc(label) + '</span><textarea class="pg-input pg-textarea" rows="'
++ (rows || 3) + '" data-aux-list="' + path + '" placeholder="' + esc(hint || "") + '">' + esc(text) + "</textarea></label>"; }
+function templateCard(tpl, active) { var builtin = tpl.builtin;
       return `<div class="pg-aux-template${active ? " is-active" : ""}">
         <div class="pg-aux-template-main">
           <strong>${esc(tpl.name)}</strong>
@@ -83,25 +29,12 @@
             + '<button type="button" class="pg-btn pg-btn-mini pg-btn-danger-ghost" data-template-delete="' + esc(tpl.id) + '">删除</button>'}
         </div>
       </div>`;
-    }
-
-    function render() {
-      if (!root) return;
-      if (!state.config) {
-        root.innerHTML = '<div class="pg-empty">正在读取组卷配置…</div>';
-        return;
-      }
-      var c = state.config;
-      var templates = store.templateList();
-      var templateHtml = templates.map(function (tpl) {
-        return templateCard(tpl, state.activeTemplateId === tpl.id);
-      }).join("");
-      var fontsLatin = [["times", "Times New Roman"], ["termes", "TeX Gyre Termes"], ["stix", "STIX Two"], ["xits", "XITS"],
-        ["lm", "Latin Modern"], ["newcm", "New Computer Modern"], ["garamond", "EB Garamond"], ["pala", "Palatino"]];
-      var fontsMath = [["stix", "STIX Two Math"], ["termes", "TeX Gyre Termes Math"], ["xits", "XITS Math"], ["newcm", "NewCM Math"]];
-      var fontsCjk = [["fandol", "Fandol（TeX Live 自带）"], ["windows", "Windows 中文字体"], ["mac", "macOS 中文字体"], ["ubuntu", "Ubuntu 字体"]];
-      var sections = c.components.sections;
-      var labels = sections.labels;
+}
+function render() { if (!root) return; if (!state.config) { root.innerHTML = '<div class="pg-empty">正在读取组卷配置…</div>'; return; }
+var c = state.config; var templates = store.templateList(); var templateHtml = templates.map(function (tpl) { return templateCard(tpl, state.activeTemplateId === tpl.id); }).join("");
+var fontsLatin = [["times", "Times New Roman"], ["termes", "TeX Gyre Termes"], ["stix", "STIX Two"], ["xits", "XITS"], ["lm", "Latin Modern"], ["newcm", "New Computer Modern"], ["garamond", "EB Garamond"], ["pala", "Palatino"]];
+var fontsMath = [["stix", "STIX Two Math"], ["termes", "TeX Gyre Termes Math"], ["xits", "XITS Math"], ["newcm", "NewCM Math"]]; var fontsCjk = [["fandol", "Fandol（TeX Live 自带）"], ["windows", "Windows 中文字体"], ["mac", "macOS 中文字体"], ["ubuntu", "Ubuntu 字体"]]; var sections = c.components.sections;
+var labels = sections.labels;
       root.innerHTML = `
         <div class="pg-aux-head">
           <h2>组卷辅助栏</h2>
@@ -241,143 +174,35 @@
             <button type="button" class="pg-btn pg-btn-primary" data-aux-action="sync">保存并同步到卷面</button>
           </div>
         </section>`;
-    }
-
-    function copyText(text) {
-      try {
-        if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) {
-          global.navigator.clipboard.writeText(text);
-          return true;
-        }
-      } catch (error) { /* 回退 execCommand */ }
-      try {
-        var area = doc.createElement("textarea");
-        area.value = text;
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        doc.body.appendChild(area);
-        area.select();
-        var ok = doc.execCommand("copy");
-        doc.body.removeChild(area);
-        return ok;
-      } catch (error) { return false; }
-    }
-
-    function bind() {
-      if (!root) return;
-      root.addEventListener("input", function (event) {
-        var target = event.target;
-        if (!target) return;
-        var path = target.getAttribute("data-aux-path");
-        if (path && target.getAttribute("data-aux-type") !== "bool" && target.tagName !== "SELECT") {
-          var type = target.getAttribute("data-aux-type");
-          setPath(path, type === "number" ? Number(target.value) : target.value);
-          store.queueConfigSave(650, "aux");
-        }
-        var listPath = target.getAttribute("data-aux-list");
-        if (listPath && target.tagName !== "SELECT") {
-          var rawList = target.getAttribute("data-aux-list");
-          var value = String(target.value || "");
-          var items = rawList.indexOf("fields") >= 0 ? value.split(/[，,\n]/) : value.split(/\n/);
-          items = items.map(function (item) { return item.trim(); }).filter(Boolean);
-          if (rawList === "components.candidate.fields" || rawList === "components.answer_sheet.fields") {
-            setPath(rawList, items);
-          } else {
-            setPath(rawList, items);
-          }
-          store.queueConfigSave(650, "aux");
-        }
-      });
-      root.addEventListener("change", function (event) {
-        var target = event.target;
-        if (!target) return;
-        var path = target.getAttribute("data-aux-path");
-        if (path) {
-          var type = target.getAttribute("data-aux-type");
-          var value;
-          if (type === "bool") value = target.checked;
-          else if (type === "number") value = target.value === "" ? 0 : Number(target.value);
-          else value = target.value;
-          setPath(path, value);
-          if (type === "bool" || target.tagName === "SELECT") {
-            store.touchConfig({ source: "aux", parts: "aux", delay: 250 });
-          } else {
-            store.queueConfigSave(250, "aux");
-          }
-          return;
-        }
-        var listPath = target.getAttribute("data-aux-list");
-        if (listPath && target.tagName === "SELECT") {
-          var items = String(target.value || "").split(/[，,]/).map(function (item) { return item.trim(); }).filter(Boolean);
-          setPath(listPath, items);
-          store.touchConfig({ source: "aux", parts: "aux", delay: 250 });
-        }
-      });
-      root.addEventListener("click", function (event) {
-        var target = event.target;
-        if (!target) return;
-        var apply = target.closest("[data-template-apply]");
-        if (apply) { store.applyTemplate(apply.getAttribute("data-template-apply")); return; }
-        var rename = target.closest("[data-template-rename]");
-        if (rename) {
-          var renameId = rename.getAttribute("data-template-rename");
-          var current = state.templates.filter(function (item) { return item.id === renameId; })[0];
-          ctx.modal.open({
-            title: "重命名模板", value: current ? current.name : "", maxLength: 24, confirmText: "保存名称",
-            onConfirm: function (value) { if (value && value.trim()) store.renameTemplate(renameId, value); }
-          });
-          return;
-        }
-        var del = target.closest("[data-template-delete]");
-        if (del) {
-          var deleteId = del.getAttribute("data-template-delete");
-          ctx.modal.open({
-            title: "删除模板", message: "只删除这套「我的模板」，不影响当前卷面与题库。", input: false,
-            danger: true, confirmText: "删除模板",
-            onConfirm: function () { store.deleteTemplate(deleteId); }
-          });
-          return;
-        }
-        var action = target.closest("[data-aux-action]");
-        if (!action) return;
-        var name = action.getAttribute("data-aux-action");
-        if (name === "save-template") {
-          ctx.modal.open({
-            title: "另存为我的模板",
-            message: "把当前组件勾选与全部参数保存为工作区模板，可再次应用。",
-            value: "我的组卷模板", maxLength: 24, confirmText: "保存模板",
-            onConfirm: function (value) { store.saveAsTemplate(value || "我的组卷模板"); }
-          });
-        } else if (name === "export-json") {
-          var json = store.exportTemplateJson();
-          ctx.modal.open({
-            title: "导出模板 JSON", message: "全选复制下方 JSON 保存到本地文件；可再次导入。",
-            value: json, multiline: true, wide: true, confirmText: "复制并关闭",
-            onConfirm: function (value) { if (copyText(value)) ctx.toast("已复制模板 JSON"); }
-          });
-        } else if (name === "import-json") {
-          ctx.modal.open({
-            title: "导入模板 JSON", message: "粘贴之前导出的 JSON；同 id 模板会分配新 id 追加，不覆盖已有模板。",
-            value: "", multiline: true, wide: true, confirmText: "导入",
-            validate: function (value) {
-              try { JSON.parse(String(value || "")); return ""; } catch (error) { return "JSON 解析失败：" + error.message; }
-            },
-            onConfirm: function (value) {
-              try { store.importTemplateJson(value); } catch (error) { ctx.toast(error.message); }
-            }
-          });
-        } else if (name === "sync") {
-          store.saveConfigNow({ source: "aux", force: true }).then(function () {
-            ctx.toast("已保存配置并同步到卷面");
-          }).catch(function (error) {
-            ctx.toast("保存失败：" + store.errorText(error));
-          });
-        }
-      });
-    }
-
-    return { render: render, bind: bind };
-  }
-
-  global.JzoPaperAux = { create: create };
-})(window);
+}
+function copyText(text) { try { if (global.navigator && global.navigator.clipboard && global.navigator.clipboard.writeText) { global.navigator.clipboard.writeText(text); return true; }
+} catch (error) {   }
+try { var area = doc.createElement("textarea"); area.value = text; area.style.position = "fixed"; area.style.opacity = "0"; doc.body.appendChild(area); area.select(); var ok = doc.execCommand("copy"); doc.body.removeChild(area); return ok; } catch (error) { return false; }
+}
+function bind() { if (!root) return; root.addEventListener("input", function (event) { var target = event.target; if (!target) return; var path = target.getAttribute("data-aux-path"); if (path && target.getAttribute("data-aux-type") !== "bool" && target.tagName !== "SELECT") {
+var type = target.getAttribute("data-aux-type"); setPath(path, type === "number" ? Number(target.value) : target.value); store.queueConfigSave(650, "aux"); }
+var listPath = target.getAttribute("data-aux-list"); if (listPath && target.tagName !== "SELECT") { var rawList = target.getAttribute("data-aux-list"); var value = String(target.value || ""); var items = rawList.indexOf("fields") >= 0 ? value.split(/[，,\n]/) : value.split(/\n/);
+items = items.map(function (item) { return item.trim(); }).filter(Boolean); if (rawList === "components.candidate.fields" || rawList === "components.answer_sheet.fields") { setPath(rawList, items); } else { setPath(rawList, items); }
+store.queueConfigSave(650, "aux"); }
+}); root.addEventListener("change", function (event) { var target = event.target; if (!target) return; var path = target.getAttribute("data-aux-path"); if (path) { var type = target.getAttribute("data-aux-type"); var value; if (type === "bool") value = target.checked;
+else if (type === "number") value = target.value === "" ? 0 : Number(target.value); else value = target.value; setPath(path, value); if (type === "bool" || target.tagName === "SELECT") { store.touchConfig({ source: "aux", parts: "aux", delay: 250 }); } else { store.queueConfigSave(250, "aux"); }
+return; }
+var listPath = target.getAttribute("data-aux-list"); if (listPath && target.tagName === "SELECT") { var items = String(target.value || "").split(/[，,]/).map(function (item) { return item.trim(); }).filter(Boolean); setPath(listPath, items);
+store.touchConfig({ source: "aux", parts: "aux", delay: 250 }); }
+}); root.addEventListener("click", function (event) { var target = event.target; if (!target) return; var apply = target.closest("[data-template-apply]"); if (apply) { store.applyTemplate(apply.getAttribute("data-template-apply")); return; }
+var rename = target.closest("[data-template-rename]"); if (rename) { var renameId = rename.getAttribute("data-template-rename"); var current = state.templates.filter(function (item) { return item.id === renameId; })[0]; ctx.modal.open({
+title: "重命名模板", value: current ? current.name : "", maxLength: 24, confirmText: "保存名称", onConfirm: function (value) { if (value && value.trim()) store.renameTemplate(renameId, value); }
+}); return; }
+var del = target.closest("[data-template-delete]"); if (del) { var deleteId = del.getAttribute("data-template-delete"); ctx.modal.open({ title: "删除模板", message: "只删除这套「我的模板」，不影响当前卷面与题库。", input: false, danger: true, confirmText: "删除模板", onConfirm: function () { store.deleteTemplate(deleteId); }
+}); return; }
+var action = target.closest("[data-aux-action]"); if (!action) return; var name = action.getAttribute("data-aux-action"); if (name === "save-template") { ctx.modal.open({ title: "另存为我的模板", message: "把当前组件勾选与全部参数保存为工作区模板，可再次应用。", value: "我的组卷模板", maxLength: 24, confirmText: "保存模板",
+onConfirm: function (value) { store.saveAsTemplate(value || "我的组卷模板"); }
+}); } else if (name === "export-json") { var json = store.exportTemplateJson(); ctx.modal.open({ title: "导出模板 JSON", message: "全选复制下方 JSON 保存到本地文件；可再次导入。", value: json, multiline: true, wide: true, confirmText: "复制并关闭", onConfirm: function (value) { if (copyText(value)) ctx.toast("已复制模板 JSON"); }
+}); } else if (name === "import-json") { ctx.modal.open({ title: "导入模板 JSON", message: "粘贴之前导出的 JSON；同 id 模板会分配新 id 追加，不覆盖已有模板。", value: "", multiline: true, wide: true, confirmText: "导入", validate: function (value) {
+try { JSON.parse(String(value || "")); return ""; } catch (error) { return "JSON 解析失败：" + error.message; }
+}, onConfirm: function (value) { try { store.importTemplateJson(value); } catch (error) { ctx.toast(error.message); }
+}
+}); } else if (name === "sync") { store.saveConfigNow({ source: "aux", force: true }).then(function () { ctx.toast("已保存配置并同步到卷面"); }).catch(function (error) { ctx.toast("保存失败：" + store.errorText(error)); }); }
+}); }
+return { render: render, bind: bind }; }
+global.JzoPaperAux = { create: create }; })(window);

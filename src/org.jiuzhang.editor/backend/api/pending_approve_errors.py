@@ -1,15 +1,10 @@
 """审核入库的错误映射：状态码与 ``detail`` 的形状只在这里定一次。"""
-
 from __future__ import annotations
-
 from fastapi import HTTPException
-
 from jzo_plugin_sdk import BackendUnavailable, EntryRejected
 from ..pending import service
 from ..questions import store as questions
 from jzo_plugin_sdk.errors import BankError, BankNotFound
-
-
 def approve_error(exc: Exception) -> HTTPException:
     """把入库链路上的各类异常翻成 HTTP 错误；调用方负责 ``raise ... from exc``。"""
     if isinstance(exc, EntryRejected):
@@ -48,6 +43,4 @@ def approve_error(exc: Exception) -> HTTPException:
     if isinstance(exc, service.PendingError):
         return HTTPException(status_code=400, detail=str(exc))
     return HTTPException(status_code=500, detail="入库失败")
-
-
 __all__ = ["approve_error"]

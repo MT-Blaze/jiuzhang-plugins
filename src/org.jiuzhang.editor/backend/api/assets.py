@@ -1,19 +1,5 @@
-"""题目配图上传：把插件框选/切出的本地截图落进当前工作区 ``uploads/``。
-
-插件拿不到文件系统与写令牌，只能把 Canvas 截图以 data URL 交给宿主，
-宿主再带一次性令牌 POST 到这里（PLUGIN_SPEC §2.6 ``asset.upload``）。
-
-安全边界（AGENTS §5）：
-
-- 只认 PNG / JPEG / WebP，且必须与声明 MIME 的**魔数**一致；SVG 直接拒绝
-  （可内嵌脚本，不能当作图片放行）；
-- 文件名一律由底座生成（``img_<hex>.<ext>``），请求里的任何路径片段都不参与落盘；
-- 解码后硬上限 8 MiB，避免把本机磁盘和后续读接口拖垮；
-- 先写临时文件再原子改名，半截文件不会以图片身份被读到。
-"""
-
+'题目配图上传：把插件框选/切出的本地截图落进当前工作区 ``uploads/``。'
 from __future__ import annotations
-
 import base64
 import binascii
 import hashlib
@@ -21,23 +7,15 @@ import os
 import re
 import secrets
 from typing import Any
-
 from fastapi import APIRouter, Body, Depends, HTTPException
-
 from jzo_plugin_sdk.config import settings
 from jzo_plugin_sdk.security import require_write_token
-
 from ..pending import image_blacklist
-
 router = APIRouter(tags=["assets"])
-
 MAX_ASSET_BYTES = 8 * 1024 * 1024
-# base64 比原文大约 4/3；再留一点给 data URL 头与换行
 MAX_DATA_URL_CHARS = 12 * 1024 * 1024
 DATA_URL_RE = re.compile(r"^data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$")
 EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}
-
-
 def _sniff_mime(data: bytes) -> str:
     """按魔数认图；不认识就回空串（绝不信请求自报的 MIME）。"""
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -47,8 +25,6 @@ def _sniff_mime(data: bytes) -> str:
     if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
         return "image/webp"
     return ""
-
-
 @router.post("/api/assets", status_code=201, summary="上传题目配图（框选切图）",
              dependencies=[Depends(require_write_token)])
 def upload_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -79,7 +55,6 @@ def upload_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if image_blacklist.match_bytes(raw).hit:
         raise HTTPException(status_code=409,
                             detail="与黑名单中的图片相同或高度相似，不再上传")
-
     root = settings.uploads_dir
     root.mkdir(parents=True, exist_ok=True)
     suffix = EXTENSIONS[actual]
@@ -103,8 +78,6 @@ def upload_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
             "sha256": digest,
         }
     raise HTTPException(status_code=500, detail="生成资产文件名失败，请重试")
-
-
 @router.post("/api/assets/blacklist", summary="把一张托管配图加入图片黑名单（按 sha256 + 感知哈希）",
              dependencies=[Depends(require_write_token)])
 def blacklist_asset(body: dict[str, Any] = Body(...)) -> dict[str, Any]:

@@ -11,84 +11,18 @@
  * 档位、四个动作、锁死说明、返回审核全住右侧辅助栏（ui_pool_panel.js），
  * 开合与选中的条目由辅助栏经宿主投过来（`editor.pool_review`）。
  */
-(function (global) {
-  "use strict";
-
-  function create(deps) {
-    var coreState = deps.coreState;
-    var PLUGIN_ID = coreState.PLUGIN_ID;
-    var publish = deps.publish;
-    var state = coreState.state;
-    var renderDoc = deps.renderDoc;
-    var setMode = deps.setMode;
-    var canvasEl = deps.dom.poolCanvasEl;
-    var incomingEl = deps.dom.poolIncomingEl;
-    var mainEl = deps.dom.poolMainEl;
-    var noteEl = deps.dom.poolNoteEl;
-    var root = deps.dom.root;
-    var warnEl = deps.dom.poolWarnEl;
-
-    var currentId = "";
-
+(function (global) { "use strict"; function create(deps) { var coreState = deps.coreState; var PLUGIN_ID = coreState.PLUGIN_ID; var publish = deps.publish; var state = coreState.state; var renderDoc = deps.renderDoc; var setMode = deps.setMode; var canvasEl = deps.dom.poolCanvasEl; var incomingEl = deps.dom.poolIncomingEl; var mainEl = deps.dom.poolMainEl; var noteEl = deps.dom.poolNoteEl; var root = deps.dom.root; var warnEl = deps.dom.poolWarnEl; var currentId = "";
     /** 红灯只在这屏亮（判据 5.2）：样式已按 data-mode="pool" 收口，这里只管开关。 */
-    function paintLamp(on) {
-      if (!root) return;
-      if (on) root.setAttribute("data-dup", "on");
-      else root.removeAttribute("data-dup");
-    }
-
+function paintLamp(on) { if (!root) return; if (on) root.setAttribute("data-dup", "on"); else root.removeAttribute("data-dup"); }
     /** 抬头那一行：只说「在看哪一条、像到什么程度」，措辞用底座的 label。 */
-    function noteText(entry) {
-      var bits = [];
-      var label = String(entry.label || "");
-      var percent = Number(entry.percent) || 0;
-      bits.push(label ? label + "（" + percent + "%）" : "像的程度 " + percent + "%");
-      if (entry.main_id) bits.push("主库 " + entry.main_id);
-      if (entry.item_id) bits.push("池内 " + entry.item_id);
-      if (entry.batch_id) bits.push("批次 #" + entry.batch_id);
-      if (entry.source_name) bits.push(entry.source_name);
-      return "重题池 · " + bits.join(" · ") + " · 左右都是渲染结果，裁决在右侧辅助栏。";
-    }
-
+function noteText(entry) { var bits = []; var label = String(entry.label || ""); var percent = Number(entry.percent) || 0; bits.push(label ? label + "（" + percent + "%）" : "像的程度 " + percent + "%"); if (entry.main_id) bits.push("主库 " + entry.main_id); if (entry.item_id) bits.push("池内 " + entry.item_id); if (entry.batch_id) bits.push("批次 #" + entry.batch_id); if (entry.source_name) bits.push(entry.source_name); return "重题池 · " + bits.join(" · ") + " · 左右都是渲染结果，裁决在右侧辅助栏。"; }
     /** 答案明确不同与「主库那道已不在」：两句都只报事实，动作在辅助栏锁。 */
-    function warnText(entry) {
-      var answer = entry.answer && typeof entry.answer === "object" ? entry.answer : {};
-      if (answer.mismatch) {
-        return "两边答案不同（主库：" + (answer.main || "没写") + " ／ 这条："
-          + (answer.incoming || "没写") + "）。合并元数据与新增解析已被锁死，只能选「不重复」或「删除」。";
-      }
-      if (entry.existing_missing || !entry.main_id) {
-        return "主库那道原题已经不在了：这一条没有可并的目标，只能选「不重复」存进主库，或「删除」。";
-      }
-      return "";
-    }
-
+function warnText(entry) { var answer = entry.answer && typeof entry.answer === "object" ? entry.answer : {}; if (answer.mismatch) { return "两边答案不同（主库：" + (answer.main || "没写") + " ／ 这条：" + (answer.incoming || "没写") + "）。合并元数据与新增解析已被锁死，只能选「不重复」或「删除」。"; } if (entry.existing_missing || !entry.main_id) { return "主库那道原题已经不在了：这一条没有可并的目标，只能选「不重复」存进主库，或「删除」。"; } return ""; }
     /** 辅助栏选中了某一条：把两侧渲染画出来，并切到池子那一屏。 */
-    function show(entry) {
-      if (!entry || typeof entry !== "object") return;
-      currentId = String(entry.pool_id || "");
-      setMode("pool");
-      if (noteEl) noteEl.textContent = noteText(entry);
-      if (renderDoc) {
-        renderDoc(mainEl, entry.existing);
-        renderDoc(incomingEl, entry.incoming);
-      }
-      var warn = warnText(entry);
-      if (warnEl) {
-        warnEl.textContent = warn;
-        warnEl.hidden = !warn;
-      }
+function show(entry) { if (!entry || typeof entry !== "object") return; currentId = String(entry.pool_id || ""); setMode("pool"); if (noteEl) noteEl.textContent = noteText(entry); if (renderDoc) { renderDoc(mainEl, entry.existing); renderDoc(incomingEl, entry.incoming); } var warn = warnText(entry); if (warnEl) { warnEl.textContent = warn; warnEl.hidden = !warn; }
       // 左右两栏的标题按实际身份改写：没有主库原题时右边那句「池内这一条」还是对的，
       // 左边得说「主库原题（已不在）」。
-      var heads = canvasEl ? canvasEl.querySelectorAll(".ed-dup-head") : [];
-      if (heads.length >= 2 && (entry.existing_missing || !entry.main_id)) {
-        heads[0].textContent = "主库原题（已不在）";
-      } else if (heads.length >= 2) {
-        heads[0].textContent = "主库原题";
-      }
-      paintLamp(true);
-    }
-
+var heads = canvasEl ? canvasEl.querySelectorAll(".ed-dup-head") : []; if (heads.length >= 2 && (entry.existing_missing || !entry.main_id)) { heads[0].textContent = "主库原题（已不在）"; } else if (heads.length >= 2) { heads[0].textContent = "主库原题"; } paintLamp(true); }
     /**
      * 收盘：灯熄、清空两侧，回到老师来时的地方。
      *
@@ -99,45 +33,6 @@
      * 不一定——老师可能按 Esc 自己退。谁先起的头，另一方就得知道，否则辅助栏还
      * 把这条当「已选中」亮着。辅助栏自己发的收窗不再回话（notifyPanel=false）。
      */
-    function clear(reason, notifyPanel) {
-      currentId = "";
-      paintLamp(false);
-      if (noteEl) noteEl.textContent = "";
-      if (warnEl) {
-        warnEl.textContent = "";
-        warnEl.hidden = true;
-      }
-      if (mainEl) mainEl.textContent = "";
-      if (incomingEl) incomingEl.textContent = "";
-      if (state.mode !== "pool") return;
-      setMode(state.items.length ? "review" : "list");
-      if (notifyPanel !== false && publish) {
-        publish("editor.pool_review", {
-          pluginId: PLUGIN_ID, from: "canvas", phase: "closed",
-          reason: String(reason || "user_close")
-        });
-      }
-    }
-
+function clear(reason, notifyPanel) { currentId = ""; paintLamp(false); if (noteEl) noteEl.textContent = ""; if (warnEl) { warnEl.textContent = ""; warnEl.hidden = true; } if (mainEl) mainEl.textContent = ""; if (incomingEl) incomingEl.textContent = ""; if (state.mode !== "pool") return; setMode(state.items.length ? "review" : "list"); if (notifyPanel !== false && publish) { publish("editor.pool_review", { pluginId: PLUGIN_ID, from: "canvas", phase: "closed", reason: String(reason || "user_close") }); } }
     /** Esc：关这一屏。浮层没有可圈的焦点（它一颗控件都没有），键盘总得能退出。 */
-    document.addEventListener("keydown", function (event) {
-      if (event.key !== "Escape") return;
-      if (state.slot !== "stage.center" || state.mode !== "pool") return;
-      event.preventDefault();
-      clear("user_esc");
-    });
-
-    function isOpen() {
-      return Boolean(currentId);
-    }
-
-    return {
-      clear: clear,
-      currentId: function () { return currentId; },
-      isOpen: isOpen,
-      show: show,
-    };
-  }
-
-  global.JzoEditorPool = { create: create };
-})(window);
+document.addEventListener("keydown", function (event) { if (event.key !== "Escape") return; if (state.slot !== "stage.center" || state.mode !== "pool") return; event.preventDefault(); clear("user_esc"); }); function isOpen() { return Boolean(currentId); } return { clear: clear, currentId: function () { return currentId; }, isOpen: isOpen, show: show, }; } global.JzoEditorPool = { create: create }; })(window);

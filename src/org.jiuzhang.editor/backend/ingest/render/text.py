@@ -1,21 +1,14 @@
 """Word / 纯文本 → 一页页 SVG 文本还原图（纯标准库，不联网）。"""
-
 from __future__ import annotations
-
 import html
 import re
 import unicodedata
 from typing import Any
-
 from ...pending.assets import write_generated_asset
 from .common import (
     FONT_SIZE, FOOTER_Y, LINE_HEIGHT, MARGIN_TOP, MARGIN_X, MAX_LINES,
     PAGE_HEIGHT, PAGE_WIDTH, TEXT_WIDTH, _FONT_FAMILY, _entry, _spread_pages,
 )
-
-# ---------------------------------------------------------------- 文本还原页
-
-
 def _facsimile(name: str, text: str, documents: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[int]]:
     pages = _paginate(text)
     if not pages:
@@ -35,8 +28,6 @@ def _facsimile(name: str, text: str, documents: list[dict[str, Any]]) -> tuple[l
     if anchored:
         return entries, anchored
     return entries, _spread_pages(len(entries), len(documents))
-
-
 def _anchors(text: str, documents: list[dict[str, Any]],
              pages: list[dict[str, Any]]) -> list[int]:
     """每道题在源文本里的起点 → 页码。认不出锚就回空表，由调用方均匀摊开。"""
@@ -70,8 +61,6 @@ def _anchors(text: str, documents: list[dict[str, Any]],
                 break
         doc_pages.append(page_no)
     return doc_pages
-
-
 def _paginate(text: str) -> list[dict[str, Any]]:
     """按行折页：每页记下它从源文本的第几个字符开始，供题号锚点定位。"""
     pages: list[dict[str, Any]] = []
@@ -91,8 +80,6 @@ def _paginate(text: str) -> list[dict[str, Any]]:
     if page_lines or not pages:
         pages.append({"start": page_start, "lines": page_lines})
     return pages
-
-
 def _wrap_line(raw: str, offset: int) -> list[tuple[str, int]]:
     if not raw.strip():
         return [("", offset)]
@@ -111,16 +98,12 @@ def _wrap_line(raw: str, offset: int) -> list[tuple[str, int]]:
         width += char_width if char != "\t" else FONT_SIZE * 2
     parts.append(("".join(current), current_start))
     return parts
-
-
 def _char_width(char: str) -> float:
     if char == "\t":
         return FONT_SIZE * 2
     if unicodedata.east_asian_width(char) in ("W", "F"):
         return float(FONT_SIZE)
     return FONT_SIZE * 0.55
-
-
 def _svg_page(lines: list[str], page: int, total: int, title: str) -> str:
     body = []
     for index, line in enumerate(lines):

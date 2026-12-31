@@ -43,6 +43,9 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     # SQLite 开临时文件失败会回 OperationalError: unable to open database file
     # （写入带触发器的 questions 时必现，导致存入主库 500）。同 migrate_v23/v24。
     conn.execute("PRAGMA temp_store = MEMORY")
+    from .indexes import ensure_indexes
+
+    ensure_indexes(conn)
     return conn
 
 

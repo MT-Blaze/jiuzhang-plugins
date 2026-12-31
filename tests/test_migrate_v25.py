@@ -172,7 +172,7 @@ class MigrateV25Test(unittest.TestCase):
     def test_06_builder_migrates_an_existing_v24_database(self) -> None:
         report = builder.build_engine(schema=SCHEMA)
         self.assertFalse(report.created, "老库原地升级，不许重建")
-        self.assertEqual(_version(self.conn), 25)
+        self.assertEqual(_version(self.conn), paths.SCHEMA_VERSION)
         self.assertEqual(_count(self.conn), BASELINE + BATCH)
 
     # ---- 7. 老师手建的同名学校不挡整批 ----
@@ -221,7 +221,7 @@ class FreshBuildV25Test(unittest.TestCase):
     def test_01_fresh_schema_is_v25_with_the_batch(self) -> None:
         conn = sqlite3.connect(self.db_file)
         try:
-            self.assertEqual(_version(conn), 25)
+            self.assertEqual(_version(conn), paths.SCHEMA_VERSION)
             self.assertEqual(_count(conn), BASELINE + BATCH)
             for name, _, _ in SAMPLES:
                 row = conn.execute(
@@ -235,7 +235,7 @@ class FreshBuildV25Test(unittest.TestCase):
     def test_02_build_report_matches_paths_version(self) -> None:
         self.assertTrue(self.report.created)
         self.assertEqual(Path(self.report.db_path), self.db_file)
-        self.assertEqual(paths.SCHEMA_VERSION, 27)
+        self.assertEqual(paths.SCHEMA_VERSION, 30)
 
 
 if __name__ == "__main__":

@@ -1,548 +1,69 @@
 /* 最上方一行：卷名是一段可编辑的文字，不是输入框（默认原文件名，可改）。 */
-.ep-top {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  /* 字段级缩进一律归零（2026-12-05 用户反馈）：卷名的标签与文字对齐到面板内容区
-     最左边，跟下面「学科 / 年级 / …」各行同一根线；横向空间吃满，只保留
-     .ep-sec 自己的 8px 面板内边距，不把字贴到面板边缘。 */
-  padding: 0;
-}
-
-.ep-src-label {
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-soft);
-  letter-spacing: 0.02em;
-}
-
-/* 卷名不是输入框，是一段可编辑的文字（2026-12-05 用户反馈）：
-   无边框 / 无圆角 / 无外发光 / 背景与面板同色；文字左边缘顶到面板内容区最左边。
-   textarea 只负责折行，高度由 ui_std_name.fitNameHeight() 按内容量出来。 */
-.ep-src-input {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  min-height: 28px;
-  margin: 0;
-  padding: 2px 0 3px;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 700;
-  line-height: 1.5;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid transparent;
-  border-radius: 0;
-  box-shadow: none;
-  outline: none;
-  overflow: hidden;
-  resize: none;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-
-.ep-src-input::placeholder {
-  color: var(--ink-soft);
-  font-weight: 400;
-}
-
-/* 悬停只把那条底线点亮一点，不把「文字」变回「框」。 */
-.ep-src-input:hover {
-  border-bottom-color: var(--line-strong);
-}
-
-/* 编辑态：只留一条细下划线 + 极浅底色，不给边框、不给外发光。 */
-.ep-src-input:focus {
-  border-bottom-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 4%, transparent);
-  outline: none;
-  box-shadow: none;
-}
-
-/* 条件字段靠 hidden 收起；.ep-field 的 flex 会盖掉原生 hidden，必须显式放行。 */
-.ep-field[hidden] {
-  display: none;
-}
-
-.ep-row-slim { margin-top: 2px; }
-
-/* 无箭头候选框：只留一条底线，候选是挂在 body 上的悬浮 ul。 */
-.ep-pick {
-  min-height: 30px;
-  padding: 3px 0;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-}
-
-.ep-pick:hover,
-.ep-pick:focus {
-  border-bottom-color: var(--accent);
-  outline: none;
-}
-
-.ep-pick.is-invalid,
-.ep-pick[aria-invalid="true"] {
-  border-bottom-color: var(--danger);
-  background: #fdf2f2;
-  color: var(--danger);
-}
-
-.ep-pick-menu {
-  position: fixed;
-  z-index: 900;
-  max-height: 224px;
-  margin: 0;
-  padding: 4px;
-  overflow-y: auto;
-  list-style: none;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--card, #fff);
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);
-}
-
-.ep-pick-menu[hidden] {
-  display: none;
-}
-
-.ep-pick-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  font-size: 12px;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.ep-pick-item:hover,
-.ep-pick-item[data-active="true"] {
-  background: var(--accent-soft);
-}
-
-.ep-pick-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ep-pick-hint {
-  flex: 0 0 auto;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-}
-
-.ep-pick-empty {
-  padding: 7px 9px;
-  color: var(--ink-soft);
-  font-size: 11.5px;
-}
-
-/* 长字典只渲染前 200 条：这一行是说明不是候选，点不中、也不参与上下键。 */
-.ep-pick-more {
-  margin-top: 2px; padding: 6px 9px 4px;
-  border-top: 1px dashed var(--line);
-  color: var(--ink-soft); font-size: 10.5px; line-height: 1.4;
-}
-
-/* 学校胶囊（字典面板用）：容器样式已随「明细学校（多选）」整块下线（2026-12-05）。 */
-.ep-school {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px 4px 2px 7px;
-  border: 1px solid var(--line-strong);
-  border-radius: 999px;
-  background: var(--paper);
-  font-size: 11.5px;
-  color: var(--ink);
-}
-
-.ep-school-name {
-  max-width: 92px;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.ep-school-x {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  font: inherit;
-  line-height: 1;
-  color: var(--ink-soft);
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.ep-school-x:hover {
-  color: var(--danger);
-}
-
-/* 候选菜单（学校字典用）：旧的绝对定位组合框 .ep-combo 已无引用，随同下线。 */
-.ep-menu {
-  position: absolute;
-  top: calc(100% + 2px);
-  left: 0;
-  right: 0;
-  z-index: 30;
-  max-height: 190px;
-  margin: 0;
-  padding: 4px;
-  overflow-y: auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  background: var(--card);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
-}
-
-.ep-menu[hidden] {
-  display: none;
-}
-
-.ep-menu-item {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  cursor: pointer;
-}
-
-.ep-menu-item:hover {
-  background: var(--accent-soft);
-}
-
-/* 幽灵胶囊的候选：回车默认取第一条，所以第一条必须自己看得出来是被选中的。 */
-.ep-menu-item[data-active="true"] {
-  background: var(--accent-soft);
-  box-shadow: inset 2px 0 0 var(--accent);
-}
-
-.ep-menu-text {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ep-menu-hint {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--ink-soft);
-  font-size: 10.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 「新学校确认」那套 .ep-school-confirm* 已整块下线（2026-12-05：改成浮动表单，
-   样式在 panel_school_create.css），死样式删掉给月份后缀腾位置。 */
-.ep-error {
-  margin: 0;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: #fdecec;
-  color: var(--danger, #d33);
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1.5;
-}
-
-.ep-error[hidden] {
-  display: none;
-}
-
-
-
-.ep-seg {
-  display: inline-flex;
-  flex: 0 0 auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  overflow: hidden;
-  background: var(--card);
-}
-
-.ep-seg-btn {
-  min-height: 44px;
-  padding: 0 8px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--ink-soft);
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-}
-
-.ep-seg-btn + .ep-seg-btn { border-left: 1px solid var(--line-strong); }
-
-.ep-seg-btn.is-on {
-  background: var(--accent);
-  color: #fff;
-  font-weight: 700;
-}
-
-.ep-swap-btn[aria-pressed="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 700;
-}
-
-
-.ep-badge {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  border: 1px solid var(--line-strong);
-  color: var(--ink-soft);
-  /* 无论辅助栏多窄，「● 待审核」「· 有改动」都必须一行站住，不许被挤断。 */
-  white-space: nowrap;
-  flex: 0 0 auto;
-}
-
-.ep-badge[data-status="stored"] {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.ep-badge[data-dirty="true"]::after {
-  content: " · 有改动";
-  font-size: 11px;
-}
-
-.ep-confidence {
-  font-size: 11.5px;
-  color: var(--ink-soft);
-}
-
-.ep-btn {
-  min-height: 44px;
-  padding: 8px 12px;
-  font: inherit;
-  font-size: 12.5px;
-  color: var(--ink);
-  background: var(--paper);
-  border: 1px solid var(--line-strong);
-  border-radius: 6px;
-  cursor: pointer;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.ep-btn:hover {
-  border-color: var(--accent);
-}
-
-.ep-btn[disabled] {
-  cursor: not-allowed;
-  color: var(--ink-soft);
-  background: var(--void);
-  border-style: dashed;
-}
-
-.ep-btn-primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-  font-weight: 700;
-}
-
-.ep-btn-danger {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #fff;
-  font-weight: 700;
-}
-
-.ep-btn[aria-busy="true"] { opacity: 0.7; }
-
-/* 极矮钮：排在 .ep-btn 之后才压得住它的 44px（同特异度，后写的作数）。 */
-.ep-mini-btn {
-  min-height: 24px;
-  padding: 2px 8px;
-  font-size: 12px;
-  line-height: 18px;
-  position: relative;
-  white-space: nowrap;
-}
-
-.ep-mini-btn::after {
-  content: "";
-  position: absolute;
-  inset: -10px 0;
-}
-
-.ep-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-/* ---------- 参考地区「省 → 市」级联（2026-12-04） ----------
-   两根输入框并排：左省右市；省没选或该省没有下级（全国 / 东三省）时，市锁死并清空。 */
-.ep-cascade {
-  display: flex;
-  gap: 6px;
-  min-width: 0;
-}
-
-/* 选择器刻意只用元素名：契约判据取整包 CSS 里第一条输入框类规则，
-   这里若抢先命中，44px 触控高度的判据就会读错一条。 */
-.ep-cascade input {
-  flex: 1 1 50%;
-  min-width: 0;
-  /* 三格各只有 ~65px：横向内边距从基础输入框的 9px 收到 4px，把宽度还给文字。
-     触控高度仍由 44px 那条管，这条只动左右。 */
-  padding-left: 4px;
-  padding-right: 4px;
-}
-
-/* 三格各只有 ~65px：「选择省份 / 选择市/州 / 选择区县」必须整句站住，
-   不许被浏览器拿省略号截成「选择省…」。占位比正文小两档（10px），值本身仍按 13px。 */
-.ep-cascade input::placeholder {
-  font-size: 10px;
-}
-
-.ep-field input[hidden] {
-  display: none;
-}
-
-/* 级联被上游锁住的下一级：灰掉但占位，看得出「这里还有一级」。 */
-.ep-pick:disabled {
-  color: var(--ink-soft);
-  background: var(--void);
-  border-bottom-style: dashed;
-  cursor: not-allowed;
-}
-
-/* ---------- 学年 / 年份 / 月份：同一行三等分（2026-12-05 用户拍板） ----------
-   选择器压在 panel_dialog.css 的 .ep-field-narrow（flex: 1 1 84px）之上：
-   .ep-row-thirds 是这一行专属的类，别处吃不到这条规则。
-   flex-basis 取 0 才是真正的三等分——84px 那种基准在窄面板里几格宽度会不等；
-   月份按类型收起时，剩下两格照样各占一半，不会留一块空洞。 */
-.ep-row.ep-row-thirds > .ep-field {
-  flex: 1 1 0;
-  min-width: 0;
-}
-
-/* 学年由年份 + 学期推导；窄面板三等分格子只有 65px，2024-2025 九个字符
-   必须整串站得住（不被截成「2024-2…」），所以这一格字号与横向内边距单独收一档，
-   数字用等宽字形，宽度可算。 */
-#epMetaAcademicYear {
-  font-variant-numeric: tabular-nums;
-  font-size: 11.5px;
-  letter-spacing: -0.01em;
-  padding-left: 2px;
-  padding-right: 2px;
-}
-
-/* 三等分格子一共 65px：横向内边距统一收到 6px，省下来的都给值本身。
-   选择器只用元素名，与 .ep-cascade input 同一写法——契约判据取整包 CSS 里
-   第一条「输入框类」规则，这条若带上那个类名就会把它抢先命中，44px 判据读错一条。 */
-.ep-row.ep-row-thirds > .ep-field > input {
-  padding-left: 6px;
-  padding-right: 6px;
-}
-
-/* ---------- 月份：值显示成「9月」，格子里只存数字（2026-12-05 用户拍板） ----------
-   「月」是纯显示后缀，不是值的一部分：输入框里永远只有老师敲的数字（落库仍是整数 9），
-   所以不能用 JS 把 "9月" 写进 value。空着时后缀整枚收走（:placeholder-shown），
-   空格子里只留「月份」这一个占位，不会串成「月份月」。 */
-#epMonthField {
-  position: relative;
-}
-
-#epMonthField > input {
-  /* 给右边那枚「月」让出位置：三等分格子窄，不能靠内边距慢慢挤。 */
-  padding-right: 20px;
-  /* 数字靠右收，才与右边那枚「月」贴成「9月」，而不是隔着一整格遥遥相望。 */
-  text-align: right;
-}
-
-/* 空着时占位「月份」照旧靠左，跟上一行三格同一根线。 */
-#epMonthField > input:placeholder-shown {
-  text-align: left;
-}
-
-#epMonthField > input:placeholder-shown + .ep-month-unit {
-  display: none;
-}
-
-.ep-month-unit {
-  position: absolute;
-  top: 50%;
-  right: 7px;
-  transform: translateY(-50%);
-  font-size: 11.5px;
-  line-height: 1;
-  color: var(--ink-soft);
-  pointer-events: none;
-}
-
-/* 必填星号：层级是 7 条字典行之一，空着不许保存。 */
-.ep-req {
-  margin-left: 2px;
-  font-style: normal;
-  font-weight: 700;
-  color: var(--danger, #d33);
-}
-
-/* ---------- 学校入库轻提示（2026-12-05） ----------
-   右下角、2 秒淡出、pointer-events: none：不遮输入框、不抢焦点，可被下一次提示直接覆盖。
-   位置抬到全局 #edToast 上方，避免两条话同时出现时叠在一起。 */
-.ep-school-toast {
-  position: fixed;
-  right: 22px;
-  bottom: 96px;
-  max-width: min(320px, 90vw);
-  padding: 8px 14px;
-  border-radius: 6px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 12.5px;
-  line-height: 1.5;
-  opacity: 0;
-  transform: translateY(10px);
-  pointer-events: none;
-  user-select: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  z-index: 1200;
-}
-
-.ep-school-toast[data-show="true"] {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.ep-school-toast[data-tone="error"] {
-  background: var(--danger);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ep-school-toast { transition: none; }
-}
+.ep-top {display: flex; flex-direction: column; gap: 4px; padding: 0;}
+.ep-src-label {font-size: 11px; font-weight: 700; color: var(--ink-soft); letter-spacing: 0.02em;}
+.ep-src-input {display: block; box-sizing: border-box; width: 100%; min-width: 0; min-height: 28px; margin: 0; padding: 2px 0 3px; font: inherit; font-size: 15px; font-weight: 700; line-height: 1.5; color: var(--ink); background: transparent; border: 0; border-bottom: 1px solid transparent; border-radius: 0; box-shadow: none; outline: none; overflow: hidden; resize: none; white-space: pre-wrap; overflow-wrap: anywhere; transition: border-color 0.15s ease, background-color 0.15s ease;}
+.ep-src-input::placeholder {color: var(--ink-soft); font-weight: 400;}
+.ep-src-input:hover {border-bottom-color: var(--line-strong);}
+.ep-src-input:focus {border-bottom-color: var(--accent); background: color-mix(in srgb, var(--accent) 4%, transparent); outline: none; box-shadow: none;}
+.ep-field[hidden] {display: none;}
+.ep-row-slim {margin-top: 2px;}
+.ep-pick {min-height: 30px; padding: 3px 0; background: transparent; border: 0; border-bottom: 1px solid var(--line); border-radius: 0;}
+.ep-pick:hover, .ep-pick:focus {border-bottom-color: var(--accent); outline: none;}
+.ep-pick.is-invalid, .ep-pick[aria-invalid="true"] {border-bottom-color: var(--danger); background: #fdf2f2; color: var(--danger);}
+.ep-pick-menu {position: fixed; z-index: 900; max-height: 224px; margin: 0; padding: 4px; overflow-y: auto; list-style: none; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card, #fff); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.16);}
+.ep-pick-menu[hidden] {display: none;}
+.ep-pick-item {display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 7px 9px; border-radius: 6px; font-size: 12px; color: var(--ink); cursor: pointer;}
+.ep-pick-item:hover, .ep-pick-item[data-active="true"] {background: var(--accent-soft);}
+.ep-pick-name {flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.ep-pick-hint {flex: 0 0 auto; color: var(--ink-soft); font-size: 10.5px;}
+.ep-pick-empty {padding: 7px 9px; color: var(--ink-soft); font-size: 11.5px;}
+.ep-pick-more {margin-top: 2px; padding: 6px 9px 4px; border-top: 1px dashed var(--line); color: var(--ink-soft); font-size: 10.5px; line-height: 1.4;}
+.ep-school {display: inline-flex; align-items: center; gap: 2px; padding: 2px 4px 2px 7px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--paper); font-size: 11.5px; color: var(--ink);}
+.ep-school-name {max-width: 92px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;}
+.ep-school-x {width: 18px; height: 18px; padding: 0; font: inherit; line-height: 1; color: var(--ink-soft); background: transparent; border: 0; border-radius: 999px; cursor: pointer;}
+.ep-school-x:hover {color: var(--danger);}
+.ep-menu {position: absolute; top: calc(100% + 2px); left: 0; right: 0; z-index: 30; max-height: 190px; margin: 0; padding: 4px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--card); box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);}
+.ep-menu[hidden] {display: none;}
+.ep-menu-item {display: flex; align-items: baseline; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--ink); font: inherit; font-size: 12px; text-align: left; cursor: pointer;}
+.ep-menu-item:hover {background: var(--accent-soft);}
+.ep-menu-item[data-active="true"] {background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent);}
+.ep-menu-text {flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.ep-menu-hint {flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--ink-soft); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap;}
+.ep-error {margin: 0; padding: 5px 8px; border-radius: 6px; background: #fdecec; color: var(--danger, #d33); font-size: 11.5px; font-weight: 700; line-height: 1.5;}
+.ep-error[hidden] {display: none;}
+.ep-seg {display: inline-flex; flex: 0 0 auto; border: 1px solid var(--line-strong); border-radius: 7px; overflow: hidden; background: var(--card);}
+.ep-seg-btn {min-height: 44px; padding: 0 8px; font: inherit; font-size: 13px; color: var(--ink-soft); background: transparent; border: 0; cursor: pointer;}
+.ep-seg-btn + .ep-seg-btn {border-left: 1px solid var(--line-strong);}
+.ep-seg-btn.is-on {background: var(--accent); color: #fff; font-weight: 700;}
+.ep-swap-btn[aria-pressed="true"] {background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700;}
+.ep-badge {padding: 2px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line-strong); color: var(--ink-soft); white-space: nowrap; flex: 0 0 auto;}
+.ep-badge[data-status="stored"] {color: var(--accent); border-color: var(--accent); background: var(--accent-soft);}
+.ep-badge[data-dirty="true"]::after {content:" · 有改动"; font-size: 11px;}
+.ep-confidence {font-size: 11.5px; color: var(--ink-soft);}
+.ep-btn {min-height: 44px; padding: 8px 12px; font: inherit; font-size: 12.5px; color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong); border-radius: 6px; cursor: pointer; flex: 1 1 auto; min-width: 0;}
+.ep-btn:hover {border-color: var(--accent);}
+.ep-btn[disabled] {cursor: not-allowed; color: var(--ink-soft); background: var(--void); border-style: dashed;}
+.ep-btn-primary {background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700;}
+.ep-btn-danger {background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 700;}
+.ep-btn[aria-busy="true"] {opacity: 0.7;}
+.ep-mini-btn {min-height: 24px; padding: 2px 8px; font-size: 12px; line-height: 18px; position: relative; white-space: nowrap;}
+.ep-mini-btn::after {content:""; position: absolute; inset: -10px 0;}
+.ep-actions {display: flex; flex-wrap: wrap; gap: 6px;}
+.ep-cascade {display: flex; gap: 6px; min-width: 0;}
+.ep-cascade input {flex: 1 1 50%; min-width: 0; padding-left: 4px; padding-right: 4px;}
+.ep-cascade input::placeholder {font-size: 10px;}
+.ep-field input[hidden] {display: none;}
+.ep-pick:disabled {color: var(--ink-soft); background: var(--void); border-bottom-style: dashed; cursor: not-allowed;}
+.ep-row.ep-row-thirds > .ep-field {flex: 1 1 0; min-width: 0;}
+#epMetaAcademicYear {font-variant-numeric: tabular-nums; font-size: 11.5px; letter-spacing: -0.01em; padding-left: 2px; padding-right: 2px;}
+.ep-row.ep-row-thirds > .ep-field > input {padding-left: 6px; padding-right: 6px;}
+#epMonthField {position: relative;}
+#epMonthField > input {padding-right: 20px; text-align: right;}
+#epMonthField > input:placeholder-shown {text-align: left;}
+#epMonthField > input:placeholder-shown + .ep-month-unit {display: none;}
+.ep-month-unit {position: absolute; top: 50%; right: 7px; transform: translateY(-50%); font-size: 11.5px; line-height: 1; color: var(--ink-soft); pointer-events: none;}
+.ep-req {margin-left: 2px; font-style: normal; font-weight: 700; color: var(--danger, #d33);}
+.ep-school-toast {position: fixed; right: 22px; bottom: 96px; max-width: min(320px, 90vw); padding: 8px 14px; border-radius: 6px; background: var(--accent); color: #fff; font-size: 12.5px; line-height: 1.5; opacity: 0; transform: translateY(10px); pointer-events: none; user-select: none; transition: opacity 0.18s ease, transform 0.18s ease; z-index: 1200;}
+.ep-school-toast[data-show="true"] {opacity: 1; transform: translateY(0);}
+.ep-school-toast[data-tone="error"] {background: var(--danger);}
+@media (prefers-reduced-motion: reduce) {.ep-school-toast {transition: none;}}

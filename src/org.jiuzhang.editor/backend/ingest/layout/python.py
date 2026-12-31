@@ -1,15 +1,6 @@
-"""纯本地版面探路：文本层坐标 → 单栏 / 双栏题块。
-
-这是矩阵里永远排第一的一级——不联网、不加载模型、没有密钥也能跑。
-标准单栏直接沿用 ``render.service`` 算好的题块，只把阅读顺序按坐标校正；
-双栏卷则按栏切开，先左栏从上到下、再右栏从上到下重排，避免 PDF 内容流
-把左右两栏的题号串成一条假链。
-"""
-
+'纯本地版面探路：文本层坐标 → 单栏 / 双栏题块。'
 from __future__ import annotations
-
 from typing import Any
-
 from ..render import furniture as page_furniture
 from ..render import service as page_render
 from ..render.regions import (
@@ -24,12 +15,9 @@ from ..render.regions import (
     _question_regions,
     _split_mixed_lines,
 )
-
 _DEFAULT_DPI = 200.0
 _EDGE_PAD_PT = 4.0
 _GUTTER_MIN_PT = 8.0
-
-
 def detect(request: dict[str, Any]) -> dict[str, Any]:
     """请求 → 每页题块；本地文本层读不出就如实交失败。"""
     entries = request.get("pages") or []
@@ -70,8 +58,6 @@ def detect(request: dict[str, Any]) -> dict[str, Any]:
         "detail": (f"本地文本层探出 {len(pages)} 页题块" if ok
                    else "本地文本层没有探出题块"),
     }
-
-
 def _cross_page_lines(layout_pages: list[dict[str, Any]]
                       ) -> dict[int, list[dict[str, Any]]]:
     """跨页续接用的行清单：剔重复页眉页脚、拆开同 block 的题号，仍留 PDF 点。"""
@@ -88,8 +74,6 @@ def _cross_page_lines(layout_pages: list[dict[str, Any]]
                                                       float(item["height_pt"]))]
         for item, lines in zip(layout_pages, kept)
     }
-
-
 def _pixel_lines(lines: list[dict[str, Any]], info: dict[str, Any],
                  entry: dict[str, Any]) -> list[dict[str, Any]]:
     """PDF 点坐标 → 页图像素 y 向下；跨页/尾段判定和裁图用同一坐标系。"""
@@ -115,8 +99,6 @@ def _pixel_lines(lines: list[dict[str, Any]], info: dict[str, Any],
             "head": bool(line.get("head")),
         })
     return out
-
-
 def _arrange(info: dict[str, Any], entry: dict[str, Any],
              existing: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
     """一页的行清单 → (题块, 栏数)；双栏切不开就退回单栏老路。"""
@@ -133,16 +115,9 @@ def _arrange(info: dict[str, Any], entry: dict[str, Any],
     if existing:
         return _trim_regions_above_footer(info, entry, _ordered(existing)), 1
     return _fallback_regions(info, entry, first_page), 1
-
-
 def _trim_regions_above_footer(info: dict[str, Any], entry: dict[str, Any],
                                regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """沿用既有题块框时把页脚剔除出框底（B-011 第 9 题跨页裁图带出「第1页/共3页」）。
-
-    ``_question_regions`` 自己知道止于页脚上沿，但 ``_arrange`` 对已有 regions
-    直接按顺序沿用、不重算框；已有框底若压到页脚，裁出来的题图就会把页码夹在
-    题目中间。这里按同一份页脚判定把框底收到页脚上沿之前，逐字不动正文。
-    """
+    '沿用既有题块框时把页脚剔除出框底（B-011 第 9 题跨页裁图带出「第1页/共3页」）。'
     lines = info.get("lines") or []
     height = float(info.get("height_pt") or 0)
     if not lines or height <= 0 or not regions:
@@ -170,14 +145,10 @@ def _trim_regions_above_footer(info: dict[str, Any], entry: dict[str, Any],
             item["h"] = round(max(8.0, cutoff - y), 1)
         trimmed.append(item)
     return trimmed
-
-
 def _content_lines(info: dict[str, Any]) -> list[dict[str, Any]]:
     height = float(info.get("height_pt") or 0)
     return [line for line in info.get("lines") or []
             if not _is_furniture_line(line, height)]
-
-
 def _column_split(info: dict[str, Any],
                   gutter_ratio: float = 0.02,
                   min_heads: int = 2) -> float | None:
@@ -200,8 +171,6 @@ def _column_split(info: dict[str, Any],
     if right_edge - left_edge < max(_GUTTER_MIN_PT, width * gutter_ratio):
         return None
     return (left_edge + right_edge) / 2
-
-
 def _increasing_heads(heads: list[tuple[int, dict[str, Any]]]
                       ) -> list[tuple[int, dict[str, Any]]]:
     """栏内题号自上而下单调递增：OCR 把分数碎片认成题号（如 1.1）时在此滤掉。"""
@@ -210,8 +179,6 @@ def _increasing_heads(heads: list[tuple[int, dict[str, Any]]]
         if not kept or number > kept[-1][0]:
             kept.append((number, line))
     return kept
-
-
 def _column_regions(info: dict[str, Any], entry: dict[str, Any],
                     split: float, increasing: bool = False) -> list[dict[str, Any]]:
     """按栏切题：先左栏后右栏，栏内按纵向坐标从上到下。"""
@@ -261,8 +228,6 @@ def _column_regions(info: dict[str, Any], entry: dict[str, Any],
                 "text": text.strip()[:_REGION_TEXT_LIMIT],
             })
     return regions
-
-
 def _pixels(entry: dict[str, Any], width: float, height: float) -> tuple[float, float]:
     pixel_w = float(entry.get("width") or 0)
     pixel_h = float(entry.get("height") or 0)
@@ -271,20 +236,14 @@ def _pixels(entry: dict[str, Any], width: float, height: float) -> tuple[float, 
     if pixel_h <= 0:
         pixel_h = height * _DEFAULT_DPI / 72.0
     return pixel_w, pixel_h
-
-
 def _fallback_regions(info: dict[str, Any],
                       entry: dict[str, Any],
                       first_page: bool = False) -> list[dict[str, Any]]:
     width = float(info["width_pt"])
     height = float(info["height_pt"])
     pixel_w, pixel_h = _pixels(entry, width, height)
-    # 首页必须带 first_page：先定位「一、单项选择题…」这类大节标题再找题号；
-    # 否则卷首「注意事项 1.…5.」的五条编号会被当成题号链（B-013 首页实测）。
     return _question_regions(_content_lines(info), width, height, int(pixel_w), int(pixel_h),
                              first_page=first_page)
-
-
 def _ordered(regions: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """单栏只校正阅读顺序：从上到下；同一高度按从左到右。"""
     return sorted(regions, key=lambda item: (float(item.get("y") or 0),

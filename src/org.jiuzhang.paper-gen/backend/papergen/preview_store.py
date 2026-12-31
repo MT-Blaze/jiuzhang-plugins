@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import subprocess
@@ -21,9 +22,16 @@ from . import latex_compile
 
 _MAX_DOCUMENTS = 6
 _MAX_BYTES = 128 * 1024 * 1024
+_MAX_PAGES = 48
 _documents: OrderedDict[str, bytes] = OrderedDict()
+_info_cache: OrderedDict[str, list[list[float]]] = OrderedDict()
+_page_cache: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
 _lock = threading.Lock()
 _render_lock = threading.Lock()
+
+
+def _pdf_digest(pdf: bytes) -> str:
+    return hashlib.sha1(pdf).hexdigest()
 
 
 def _pdfinfo() -> str | None:
@@ -65,7 +73,19 @@ def _page_info(pdf: bytes, target: str = "student") -> list[list[float]]:
 def publish(pdf: bytes, target: str = "student") -> dict[str, Any]:
     if len(pdf) > _MAX_BYTES:
         raise ValueError("PDF 体积过大，无法建立成品预览")
-    pages = _page_info(pdf, target)
+    digest = _pdf_digest(pdf)
+    with _lock:
+        cached = _info_cache.get(digest)
+        if cached is not None:
+            _info_cache.move_to_end(digest)
+            pages = [list(item) for item in cached]
+    if cached is None:
+        pages = _page_info(pdf, target)
+        with _lock:
+            _info_cache[digest] = [list(item) for item in pages]
+            _info_cache.move_to_end(digest)
+            while len(_info_cache) > 32:
+                _info_cache.popitem(last=False)
     preview_id = uuid4().hex
     with _lock:
         _documents[preview_id] = pdf
@@ -84,6 +104,12 @@ def get_pdf(preview_id: str) -> bytes:
 
 def render_page(preview_id: str, number: int, dpi: int = 110) -> bytes:
     pdf = get_pdf(preview_id)
+    cache_key = (_pdf_digest(pdf), int(number), int(dpi))
+    with _lock:
+        cached = _page_cache.get(cache_key)
+        if cached is not None:
+            _page_cache.move_to_end(cache_key)
+            return cached
     tool = _pdftoppm()
     if not tool:
         raise RuntimeError("未检测到 pdftoppm，无法渲染预览页面；可直接导出 PDF")
@@ -102,12 +128,20 @@ def render_page(preview_id: str, number: int, dpi: int = 110) -> bytes:
         if proc.returncode != 0 or not image_path.is_file():
             message = ((proc.stderr or "") + (proc.stdout or "")).strip()[:300]
             raise RuntimeError("预览页面渲染失败：" + (message or "pdftoppm 没有产出图片"))
-        return image_path.read_bytes()
+        image = image_path.read_bytes()
+    with _lock:
+        _page_cache[cache_key] = image
+        _page_cache.move_to_end(cache_key)
+        while len(_page_cache) > _MAX_PAGES:
+            _page_cache.popitem(last=False)
+    return image
 
 
 def clear() -> None:
     with _lock:
         _documents.clear()
+        _info_cache.clear()
+        _page_cache.clear()
 
 
 __all__ = ["clear", "get_pdf", "publish", "render_page"]

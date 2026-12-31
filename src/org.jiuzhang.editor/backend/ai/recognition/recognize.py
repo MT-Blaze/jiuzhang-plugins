@@ -1,15 +1,5 @@
-"""单题 AI 识别（人机共驾 · 方案 A）。
-
-模型只负责「看题图，吐结构化正文」，环境骨架由 :mod:`app.core.ai.recognition.exam_source`
-统一套壳。任何失败都收敛成 ``{ok: false, detail}``，绝不抛给前端弹窗——
-按钮点红点、详细现场进报错诊断即可。
-
-出网前必须已有任务指派（OCR / 解题 / 元数据），且只读本地工作区里的图片；
-前端交来的路径一律按白名单前缀解析，绝不认绝对路径与 ``..``。
-"""
-
+'单题 AI 识别（人机共驾 · 方案 A）。'
 from __future__ import annotations
-
 import base64
 import logging
 import re
@@ -18,32 +8,25 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-
 from jzo_plugin_sdk import wire
 from ..platform import center as ai_center
 from ..platform.client import OpenAICompatibleProvider
 from .exam_source import OPTION_KEYS, build_exam_source
 from jzo_plugin_sdk.config import settings
-from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_text
+from jzo_plugin_sdk.content import latex_norm, latex_style_dict, question_parser, question_rules, question_text
 from ...ingest.intake import tables
 from . import catalog as meta_catalog, fields, figures, type_guard
-
 logger = logging.getLogger(__name__)
-
 MAX_IMAGES = 3
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 MAX_CONTEXT_CHARS = 12000
 QUESTION_TYPES = set(type_guard.QUESTION_TYPES)
-# 契约 3.0 起难度是 L1–L5（dict_difficulties 五行）；识别端不许只认前四档。
 DIFFICULTIES = {"L1", "L2", "L3", "L4", "L5"}
-# 单题识别与解析不传 max_tokens：输出上限交给模型/厂商默认，避免思考耗尽预算导致空内容。
-# 服务端各家写法不一，能表示「撞上限被截断」的都算。
 TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
 SOLVE_RETRY_SUFFIX = (
     "\n注意：上一轮输出被截断了。这次只输出一个 JSON 对象：solution 省略到 300 字以内，"
     "末尾仍写「答案：<答案>」；figures 留空数组。"
 )
-# 解析末尾的答案行：容忍 Markdown 粗体/引用符号与全角冒号。
 _ANSWER_LINE_RE = re.compile(r"^[\s>*#_\-]*答案\s*[:：]\s*(.*?)\s*$")
 IMAGE_SUFFIX_MIME = {
     ".png": "image/png",
@@ -51,7 +34,6 @@ IMAGE_SUFFIX_MIME = {
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
 }
-
 _SYSTEM_PROMPT_TEMPLATE = (
     r"""你是数学试卷录题助手。看题图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
@@ -97,7 +79,6 @@ __DIFFICULTY_RULES__
 标点：照抄原卷标点；原卷有顿号/逗号就保留，原卷没有并列标点就直接输出变量，不要自行添加。
 """
 )
-
 _SOLVE_SYSTEM_PROMPT_TEMPLATE = r"""你是数学解题助手。老师已经录好一道题，你只负责判定题型、补答案与解析；不改题干、不改选项。
 先判题型、再按题型解题并复核答案；只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
@@ -146,32 +127,22 @@ __DIFFICULTY_RULES__
 4. 选择题严禁循环论证：多选只在每个选中项都被独立证明成立、其余项都能给出反例时才选；
    同一道题里若既像单选又像多选，先按题干文字与选项结构定题型；拿不准就把 type 留空串让系统交人工复核。
 """
-
-
 _SOLUTION_OCR_SYSTEM_PROMPT = r"""你是数学试卷解析/答案区域的 OCR 转写助手。看输入图片，只转写图片里真实看得见的文字，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段：
 - "answer": 图片里印出的最终答案（选择题照抄字母如 "A"/"AB"；填空/解答照抄最终结果或结论）；图里没有单独答案就留空串
 - "solution": 图片里印出的解析/解答/推导原文，用 Markdown 与 LaTeX 转写；行内公式用 $...$，独立公式用 $$...$$；保持原有换行与段落；表格用 HTML 表格；看不清的字标成 [看不清]
 铁律：只转写框选区域里看得见的内容，绝不计算、推导、补写或编造；图片里没有的答案或解析就留空串；不要用文字描述替代图片内容，不要输出图片路径、base64 或原创内容。
 多张图按发送顺序视为同一块区域的连续内容一并转写。"""
-
-
 SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace(
     "__DIFFICULTY_RULES__", meta_catalog.difficulty_block({}))
 SOLVE_SYSTEM_PROMPT = _SOLVE_SYSTEM_PROMPT_TEMPLATE.replace(
     "__DIFFICULTY_RULES__", meta_catalog.difficulty_block({}))
-
-
 def _system_prompt(catalog_data: dict[str, Any] | None = None) -> str:
     return _SYSTEM_PROMPT_TEMPLATE.replace(
         "__DIFFICULTY_RULES__", meta_catalog.difficulty_block(catalog_data))
-
-
 def _solve_system_prompt(catalog_data: dict[str, Any] | None = None) -> str:
     return _SOLVE_SYSTEM_PROMPT_TEMPLATE.replace(
         "__DIFFICULTY_RULES__", meta_catalog.difficulty_block(catalog_data))
-
-
 def _module_brief(value: Any) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -185,8 +156,6 @@ def _module_brief(value: Any) -> list[dict[str, str]]:
         seen.add(code.casefold())
         rows.append({"code": code, "name": _raw_text(item.get("name"), 80)})
     return rows
-
-
 def _knowledge_brief(value: Any) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -209,8 +178,6 @@ def _knowledge_brief(value: Any) -> list[dict[str, str]]:
             row["module_codes"] = module_codes
         rows.append(row)
     return rows
-
-
 def _model_knowledge_candidates(rows: Any) -> list[dict[str, str]]:
     """发给模型的候选只留 id/code/name（module_codes 只在后端归一用）。"""
     out: list[dict[str, str]] = []
@@ -221,8 +188,6 @@ def _model_knowledge_candidates(rows: Any) -> list[dict[str, str]]:
                     "code": str(item.get("code") or ""),
                     "name": str(item.get("name") or "")})
     return out
-
-
 def _candidates_of(context: dict[str, Any] | None) -> dict[str, Any]:
     ctx = context if isinstance(context, dict) else {}
     modules = _module_brief(ctx.get("modules") or ctx.get("module_options"))
@@ -234,8 +199,6 @@ def _candidates_of(context: dict[str, Any] | None) -> dict[str, Any]:
     if points:
         result["knowledge_points"] = points
     return result
-
-
 def _candidate_context(context: dict[str, Any] | None) -> dict[str, Any]:
     """字段归一用的上下文：只带候选字典，不混入旧题目答案/题型。"""
     ctx = context if isinstance(context, dict) else {}
@@ -244,13 +207,9 @@ def _candidate_context(context: dict[str, Any] | None) -> dict[str, Any]:
     if difficulty:
         result["difficulty"] = difficulty
     return result
-
-
 _KNOWLEDGE_RETRY_PROMPT = r"""你是数学题目知识点标注助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 字段："knowledge_points"：从输入 knowledge_candidates 中选 1–4 个最贴切的知识点（写候选的 id/code/名称）。
 候选全部是末级知识点；只选与本题考点真正对应的条目，不要选二级标签/章节名，也不要为了凑数选只沾字的无关项；都不贴切就给空数组 []。"""
-
-
 async def _fill_missing_knowledge(
     *,
     client: OpenAICompatibleProvider,
@@ -262,12 +221,7 @@ async def _fill_missing_knowledge(
     module_code: str,
     reasoning_difficulty: str,
 ) -> tuple[list[str], dict[str, str], int]:
-    """首轮没选中末级知识点时，按已选模块补问一次（只发表该模块的末级知识点）。
-
-    题干字面往往不含知识点名称（如集合题只写 A⊆B、A∪B），词面 top30 候选里
-    不会有「集合间的基本关系」这类末级点；模型首轮会留空或只挑大标签。模块
-    由模型自己判定（通常准确），按模块把该模块的末级点全给出来再选一次即可。
-    """
+    '首轮没选中末级知识点时，按已选模块补问一次（只发表该模块的末级知识点）。'
     catalog_points = catalog_data.get("knowledge_points") if isinstance(catalog_data, dict) else None
     ctx_points = context.get("knowledge_points") if isinstance(context, dict) else None
     raw_points = catalog_points if isinstance(catalog_points, list) and catalog_points else (
@@ -348,24 +302,13 @@ async def _fill_missing_knowledge(
         {"knowledge_points": raw}, {"knowledge_points": scoped}, [])
     return (list(normalized.get("knowledge_point_ids") or []),
             dict(normalized.get("knowledge_names") or {}), tokens)
-
-
 def _mark_answer(question: dict[str, Any], task: str) -> dict[str, Any]:
-    """产出了答案就按任务类型挂来源标记；没答案就一个字都不加。
-
-    识别/转写（`ocr`）只是把图上印着的答案读下来，来源仍是原卷 → `original`；
-    解题（`solve`）是模型自己推导 → `ai_solved`。分流规则住在
-    `ingest.answer_extract.source_for_task`，认不出的任务保守按 `ai_solved`。
-    延迟 import：识别模块与录题后端互不依赖顶层加载顺序。
-    """
+    '产出了答案就按任务类型挂来源标记；没答案就一个字都不加。'
     from ...ingest import answer_extract
-
     if isinstance(question, dict) and str(question.get("answer") or "").strip():
         answer_extract.mark_answer_source(
             question, answer_extract.source_for_task(task))
     return question
-
-
 def _resolve_image(uri: str) -> tuple[str, str]:
     """同源图片路径 → data URL。返回 ``(data_url, 失败原因)``。"""
     text = str(uri or "").strip()
@@ -403,8 +346,6 @@ def _resolve_image(uri: str) -> tuple[str, str]:
             return "", "题图为空或超过 8 MiB"
         return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii"), ""
     return "", "只接受 /static/pending、/static/uploads、/static/pool 下的图片"
-
-
 def _strip_fences(content: str) -> str:
     text = str(content or "").strip()
     fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", text, re.I)
@@ -414,46 +355,25 @@ def _strip_fences(content: str) -> str:
     if start >= 0 and end > start:
         text = text[start:end + 1]
     return text
-
-
 def _raw_text(value: Any, limit: int) -> str:
     return unicodedata.normalize("NFC", str(value or "")).strip()[:limit]
-
-
 def _clean_text(value: Any, limit: int) -> str:
-    """模型给的正文先过写库清洗：``\\(`` / ``\\[`` 归一成 ``$`` / ``$$``，
-    再按写法字典补显式脚本与相邻变量的细空格。不合规的公式语法绝不落库。
-
-    表格必须在清洗最开头就换成 tabular：Markdown 竖线表一旦被
-    ``clean_recognized_text`` 的折行合并并成一行，就再也认不出是表格了。
-    """
+    '模型给的正文先过写库清洗：``\\(`` / ``\\[`` 归一成 ``$`` / ``$$``，'
     text = unicodedata.normalize("NFC", str(value or "")).strip()
     text = tables.convert_tables(text)
     text = question_parser.normalize_latex(text)
     text = latex_norm.clean(text)["text"]
     return text[:limit]
-
-
 def _normalize_type(raw: Any, options: list[dict[str, str]], answer: Any) -> str:
     kind, reason = type_guard.resolve_type(raw, options=options, answer=answer)
     if kind is None:
         raise type_guard.TypeUnresolved(reason, raw)
     return kind
-
-
 def normalize_question(document: dict[str, Any], context: dict[str, Any],
                        warnings: list[str] | None = None,
                        images: list[str] | None = None,
                        figure_assets: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """模型输出 → 契约口径的结构化题；缺什么就老实留空，不猜。
-
-    折行/记号/作答位统一走 ``question_text.clean_recognized_text``（军令 #52）；
-    合并时的「短数字碎片」警告经 ``warnings`` 交回调用方，不吞掉。
-
-    ``images`` 是本次实际送给模型的图片 data URL（按发送顺序）；模型给的
-    ``figures`` 由 :mod:`figures` 按千分比 bbox 从原始分辨率裁切，裁图资产追加
-    到 ``figure_assets``，由调用方随 ``save_draft`` 落盘。
-    """
+    '模型输出 → 契约口径的结构化题；缺什么就老实留空，不猜。'
     warnings = warnings if warnings is not None else []
     raw_figures = document.get("figures")
     figure_list = raw_figures if isinstance(raw_figures, list) else []
@@ -467,7 +387,6 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         fid = _raw_text(item.get("id"), 32).upper()
         if key and fid and key not in figure_keys_by_option:
             figure_keys_by_option[key] = fid
-
     stem = _clean_text(document.get("stem"), 8000)
     stem = re.sub(r"\\begin\{(question|problem)\}", "", stem)
     stem = re.sub(r"\\end\{(question|problem)\}", "", stem)
@@ -485,20 +404,17 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
                 key = ""
             if not key:
                 key = OPTION_KEYS[index]
-                # 纯图选项最容易丢标号：不再静默按数组顺序补，补了也如实说一声。
                 warnings.append("第 %d 个选项没有标号，暂按 %s 记，请核对"
                                 % (index + 1, key))
             if key in used_keys:
                 warnings.append("选项标号 %s 重复，后一条仍保留，请核对" % key)
             used_keys.add(key)
             if not content and key in figure_keys_by_option:
-                # 模型把纯图选项的 content 留空时，用对应配图占位，保住这一项。
                 content = "{{fig:%s}}" % figure_keys_by_option[key]
             if content:
                 options.append({"key": key, "content": content})
             else:
                 warnings.append("第 %d 个选项没有正文也没有配图，已忽略" % (index + 1))
-
     answer = document.get("answer")
     if isinstance(answer, list):
         answer_text = "".join(str(item) for item in answer)
@@ -507,20 +423,17 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
     else:
         answer_text = str(answer or "")
     kind = _normalize_type(document.get("type"), options, answer_text)
-
     solution = document.get("solution")
     if solution is None:
         solution = document.get("analysis")
     if isinstance(solution, dict):
         solution = solution.get("content") or solution.get("final") or ""
-
     question_no = _raw_text(document.get("question_no") or context.get("question_no"), 20)
     normalized_fields = fields.normalize_ai_fields(document, context, warnings)
     difficulty = normalized_fields["difficulty"]
     module_code = normalized_fields["module_code"]
     knowledge_ids = normalized_fields["knowledge_point_ids"]
     knowledge_names = normalized_fields["knowledge_names"]
-
     cleaned = question_text.clean_recognized_text(stem, kind, "题干")
     warnings.extend(cleaned["warnings"])
     stem = cleaned["text"]
@@ -532,7 +445,6 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
     polished_solution = question_text.clean_recognized_text(
         _clean_text(solution, 8000), "", "解析")
     warnings.extend(polished_solution["warnings"])
-
     question: dict[str, Any] = {
         "type": kind,
         "stem": stem,
@@ -549,11 +461,9 @@ def normalize_question(document: dict[str, Any], context: dict[str, Any],
         question["knowledge_names"] = knowledge_names
     if figure_list:
         figures.apply(question, figure_list, images or [], warnings, figure_assets)
-    # 兜底：题干/选项/解析里的表格一律落地成 tabular（幂等，前一步已换过的不变）。
     tables.convert_fields(question)
+    question_rules.apply_document_rules(question)
     return question
-
-
 def _context_question(context: dict[str, Any]) -> dict[str, Any]:
     """前端交来的现有题目 → 可回传的契约题；只认已知字段，不猜。"""
     raw_type = str((context or {}).get("type") or "").strip()
@@ -571,7 +481,6 @@ def _context_question(context: dict[str, Any]) -> dict[str, Any]:
         if isinstance(image_ids, list) and image_ids:
             item["image_ids"] = [str(value) for value in image_ids if str(value or "").strip()]
         options.append(item)
-    # 旧题型可能把选择题误录成 solution：选项是解题时判题型的证据，不能因旧题型丢掉。
     if len(options) < 2:
         options = []
     difficulty = fields.valid_difficulty((context or {}).get("difficulty"))
@@ -584,8 +493,6 @@ def _context_question(context: dict[str, Any]) -> dict[str, Any]:
         "question_no": _raw_text((context or {}).get("question_no"), 20),
         "difficulty": difficulty or fields.NEUTRAL_DIFFICULTY,
     }
-
-
 def _split_answer_line(text: str) -> tuple[str, str]:
     """解析正文 → (正文, 末尾「答案：…」行的答案)；没有答案行时答案为空串。"""
     lines = str(text or "").replace("\r\n", "\n").split("\n")
@@ -599,8 +506,6 @@ def _split_answer_line(text: str) -> tuple[str, str]:
         body = "\n".join(lines[:index] + lines[index + 1:]).strip()
         return body, answer
     return str(text or "").strip(), ""
-
-
 def _solve_document_of(content: str) -> dict[str, Any] | None:
     """解题输出 → 原始字段对象；非 JSON 文本套进旧契约，缺 type 由门禁交人工。"""
     text = str(content or "").strip()
@@ -614,15 +519,10 @@ def _solve_document_of(content: str) -> dict[str, Any] | None:
     body, from_tail = _split_answer_line(text)
     return {"solution": body, "answer": from_tail,
             "_answer_from_tail": bool(from_tail)}
-
-
-# AI 解析开头的「题型判断：…」只是模型自用的题型判定说明，不写进解析正文。
 _TYPE_JUDGMENT_HEAD = re.compile(
     r"^\s*(?:【\s*(?:题型判断|题型分析|题型判定)\s*】|"
     r"(?:题型判断|题型分析|题型判定|先判题型|判断题型|题型)\s*[:：])"
     r"[^\n]*?(?:。|\.(?=\s|$)|$)\s*", re.M)
-
-
 def _strip_type_judgment(text: Any) -> str:
     """删掉解析开头的题型判断句（如「题型判断：……属于解答题。」），正文一个字不动。"""
     out = str(text or "")
@@ -631,8 +531,6 @@ def _strip_type_judgment(text: Any) -> str:
         if not match:
             return out.lstrip("\n")
         out = out[match.end():]
-
-
 def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any]]:
     solution = document.get("solution")
     if solution is None:
@@ -650,8 +548,6 @@ def _solve_parts(document: dict[str, Any]) -> tuple[str, str, str, str, list[Any
     if document.get("_answer_from_tail") and answer_field:
         return _strip_type_judgment(str(solution or "")).strip(), answer_field, "solution", note, figures_list
     return _strip_type_judgment(str(solution or "")).strip(), answer_field, "fallback", note, figures_list
-
-
 def _solve_retry_prompt(code: str, detail: str) -> str:
     label = "题型判定" if code == "TYPE_NEEDS_REVIEW" else "答案复核"
     return (
@@ -661,16 +557,9 @@ def _solve_retry_prompt(code: str, detail: str) -> str:
         "solution 末尾写「答案：<答案>」。"
         % (label, detail)
     )
-
-
 async def solve(context: dict[str, Any] | None = None,
                 images: list[str] | None = None) -> dict[str, Any]:
-    """【解析本题】：先判题型，再按题型补答案与解析，题干与选项原样保留。
-
-    不把旧题型和旧答案交给模型，避免照着旧结论自圆其说；模型输出必须过题型
-    白名单与选择题逐项复核门禁（单选恰 1 项、多选至少 2 项且答案字母与
-    verdict=true 集合完全一致），不通过先纠错重试一次，仍不通过就交人工复核。
-    """
+    '【解析本题】：先判题型，再按题型补答案与解析，题干与选项原样保留。'
     catalog_data = meta_catalog.catalog()
     context = meta_catalog.enrich_context(context or {}, catalog_data)
     question = _context_question(context)
@@ -774,7 +663,6 @@ async def solve(context: dict[str, Any] | None = None,
                 "usage": usage,
                 "attempts": attempts,
             }
-
         document = _solve_document_of(content)
         gate_code = ""
         gate_detail = ""
@@ -829,7 +717,6 @@ async def solve(context: dict[str, Any] | None = None,
             "attempts": attempts,
             "elapsed_ms": elapsed_ms,
         }
-
     if document is None or not kind:
         return {"ok": False, "detail": "模型没给出可用的解题结果。"}
     elapsed_ms = int((time.monotonic() - started) * 1000)
@@ -850,7 +737,6 @@ async def solve(context: dict[str, Any] | None = None,
             normalized["knowledge_point_ids"],
             (context or {}).get("knowledge_points") if isinstance(context, dict) else [],
             module_code):
-        # 模型选了模块，却挑了候选里别的模块的点（词面 top30 的无关项）：当没选，按模块补问。
         normalized["knowledge_point_ids"] = []
         normalized["knowledge_names"] = {}
     if not normalized["knowledge_point_ids"]:
@@ -883,7 +769,6 @@ async def solve(context: dict[str, Any] | None = None,
     if normalized["knowledge_point_ids"]:
         question["knowledge_point_ids"] = normalized["knowledge_point_ids"]
         question["knowledge_names"] = normalized["knowledge_names"]
-    # 解析表格兜底成 tabular：题干/选项照原样，重复转换无害。
     tables.convert_fields(question)
     _mark_answer(question, "solve")
     note = _raw_text(note_text, 200)
@@ -914,8 +799,6 @@ async def solve(context: dict[str, Any] | None = None,
         "attempts": attempts,
         "elapsed_ms": elapsed_ms,
     }
-
-
 def _solution_ocr_text(value: Any, limit: int) -> str:
     """截图 OCR 字段清洗：只统一换行/定界符，保留 Markdown 段落与公式。"""
     if isinstance(value, list):
@@ -927,8 +810,6 @@ def _solution_ocr_text(value: Any, limit: int) -> str:
     if not text:
         return ""
     return question_parser.normalize_latex(text)[:limit]
-
-
 def _solution_ocr_document(content: str) -> dict[str, Any] | None:
     """模型输出 → JSON 对象；容忍 Markdown 代码块与对象前后的说明文字。"""
     text = str(content or "").strip()
@@ -939,8 +820,6 @@ def _solution_ocr_document(content: str) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         return None
     return document if isinstance(document, dict) else None
-
-
 def _solution_ocr_fields(document: dict[str, Any]) -> tuple[str, str, str]:
     """从 JSON 对象取 answer/solution/note；answer 允许为空。"""
     answer_raw = document.get("answer")
@@ -959,15 +838,10 @@ def _solution_ocr_fields(document: dict[str, Any]) -> tuple[str, str, str]:
     solution = _solution_ocr_text(solution_raw, 20000)
     note = _raw_text(document.get("note"), 200)
     return answer, solution, note
-
-
 async def solution_ocr(context: dict[str, Any] | None = None,
                        images: list[str] | None = None,
                        spot: str = "") -> dict[str, Any]:
-    """【截图解析】：只做答案/解析区域 OCR 转写，使用「视觉识别(OCR)」任务绑定。
-
-    不走题型判定、不补知识点、不计算推导；只回 ``{answer, solution}``。
-    """
+    '【截图解析】：只做答案/解析区域 OCR 转写，使用「视觉识别(OCR)」任务绑定。'
     binding = ai_center.resolve_task("ocr")
     if not binding.is_configured:
         label = ai_center.TASK_LABELS.get(binding.task, "视觉识别(OCR)")
@@ -1066,17 +940,11 @@ async def solution_ocr(context: dict[str, Any] | None = None,
     if len(split_entries) > 1:
         result_payload["solutions"] = split_entries
     return result_payload
-
-
 async def recognize(
     images: list[str], context: dict[str, Any] | None = None, task: str = "ocr",
     spot: str = "",
 ) -> dict[str, Any]:
-    """识别一道题。配置缺失、图片读不出、模型输出坏掉都返回结构化失败。
-
-    ``spot`` 是这道题在运行日志里的定位（「第 5 题」），原样递给 AI 客户端；
-    不传就是老样子，日志行不受影响。``task="solution_ocr"`` 只做截图 OCR 转写。
-    """
+    '识别一道题。配置缺失、图片读不出、模型输出坏掉都返回结构化失败。'
     if task == "solve":
         return await solve(context, images)
     if task == "solution_ocr":
@@ -1088,7 +956,6 @@ async def recognize(
             "ok": False,
             "detail": f"「{label}」还没指派可用的模型：先在【API 配置】里填账号、指派任务并保存。",
         }
-
     source_images: list[str] = []
     for uri in (images or [])[:MAX_IMAGES]:
         data_url, reason = _resolve_image(uri)
@@ -1097,12 +964,10 @@ async def recognize(
         source_images.append(data_url)
     if not source_images:
         return {"ok": False, "detail": "这道题没有题图可识别：先框选切题或挂上原卷页图。"}
-
     catalog_data = meta_catalog.catalog()
     raw_context = meta_catalog.enrich_context(
         context if isinstance(context, dict) else {}, catalog_data)
     candidate_ctx = _candidates_of(raw_context)
-    # 旧题型/旧答案/旧难度不进模型上下文，避免先入为主；只给题干、选项、题号与候选字典。
     payload: dict[str, Any] = {}
     for key in ("stem", "options", "question_no"):
         if raw_context.get(key) not in (None, "", []):
@@ -1129,7 +994,6 @@ async def recognize(
           % len(source_images)
         + "\n请只输出一个 JSON 对象。"
     )
-
     client = OpenAICompatibleProvider(
         api_key=binding.api_key,
         base_url=binding.base_url,
@@ -1152,7 +1016,6 @@ async def recognize(
             )
         except Exception as exc:  # noqa: BLE001 - 出网失败只回结构化错误，不抛栈
             return {"ok": False, "detail": f"模型调用失败：{exc}"}
-
         content = str(result.get("content") or "")
         if not content.strip():
             if attempt == 0:
@@ -1173,7 +1036,6 @@ async def recognize(
             return {"ok": False, "detail": "模型返回的 JSON 不是对象"}
         if not str(document.get("stem") or "").strip():
             return {"ok": False, "detail": "模型没认出题干；题图可能太糊或不是题目。"}
-
         warnings: list[str] = []
         figure_assets: list[dict[str, Any]] = []
         try:
@@ -1223,7 +1085,6 @@ async def recognize(
             "figure_assets": figure_assets,
             "mock": bool(result.get("mock")),
             "model": binding.model,
-            # 截断与用量一并回传：前端与日志能看出这次是不是被 max_tokens 砍断的。
             "finish_reason": str(result.get("finish_reason") or "").strip().lower(),
             "usage": {
                 "prompt_tokens": int((result.get("usage") or {}).get("prompt_tokens") or 0),

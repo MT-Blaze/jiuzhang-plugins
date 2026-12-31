@@ -1,1038 +1,162 @@
 /* ---------- 两栏 ---------- */
-
-.ed-cols {
-  flex: 1 1 auto;
-  min-height: 0;
-  /* 高度锁死：源码/卡片会重排中栏的 DOM，外框高度不许跟着内容塌陷或被撑破 */
-  height: 100%;
-  max-height: 100%;
-  display: grid;
-  /* 不锁行高的话，这一条隐式行会被最高的那栏撑到几千像素，三栏全都变成"内容多高就多高"，
-     pane-body 的 overflow-y:auto 永远不触发，滚动跟题与拖栏定位也就全成了死代码。 */
-  grid-template-rows: minmax(0, 1fr);
-  /* 2026-12-13 原图栏下架：画布只剩源码 / 渲染两栏，整体容器独吃一行。 */
-  grid-template-columns: minmax(0, 1fr);
-  overflow: hidden;
-}
-
-.ed-col {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  /* 栏内只许 pane-body 自己滚：子内容再多也不许把栏撑高、把底边推走 */
-  overflow: hidden;
-  background: var(--void);
-}
-
-/* 源码 / 渲染两栏的整体高度容器：上下边框只画这一条，两栏底边永远平齐。 */
-.ed-workbench {
-  grid-column: 1;
-  grid-row: 1;
-  min-width: 0;
-  min-height: 0;
-  /* 高度锁死在网格行里：底边框的像素位置只由 .ed-cols 的可用高度决定，
-     滚动条出现、格式切换重排都改不动它。 */
-  height: 100%;
-  max-height: 100%;
-  display: flex;
-  flex-direction: column;
-  border-top: 1px solid var(--line-strong);
-  border-bottom: 1px solid var(--line-strong);
-  overflow: hidden;
-}
-
-.ed-workbench-panes {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
-  height: 100%;
-  max-height: 100%;
-  display: flex;
-  /* 两栏里的内容再长也只能在各自 pane-body 里滚动，不许溢出改写整体高度 */
-  overflow: hidden;
-}
-
-.ed-workbench-panes > .ed-col { flex: 1 1 0; }
-
-/* 源码栏按比例取宽（拖出来的比例），窄过一条极窄缝就按极窄缝算 */
-.ed-workbench-panes > .ed-col-source {
-  order: 1;
-  flex: 0 0 max(var(--pane-min), var(--w-source));
-  min-width: 0;
-}
-
-.ed-workbench-panes > #edSplitSource {
-  order: 2;
-  flex: 0 0 var(--split-w);
-}
-
-/* 渲染栏：吃剩下的那份，但有下限——画布再窄也不许把它挤成一条缝 */
-.ed-workbench-panes > .ed-col-render {
-  order: 3;
-  flex: 1 1 0;
-  min-width: var(--pane-render-min);
-}
-
-/* 互换只改视觉顺序：DOM 一个节点都不挪，焦点、选区与滚动进度全留在原节点上。
-   左槽恒为源码栏的比例宽，换到左边的那栏接管这只槽，拖手手感不变。 */
-.ed-cols[data-swap="true"] .ed-workbench-panes > .ed-col-render {
-  order: 1;
-  flex: 0 0 max(var(--pane-min), var(--w-source));
-  min-width: 0;
-}
-
-.ed-cols[data-swap="true"] .ed-workbench-panes > .ed-col-source {
-  order: 3;
-  flex: 1 1 0;
-  min-width: var(--pane-render-min);
-}
-
-.ed-col-source { position: relative; background: var(--card); }
-.ed-col-render { background: var(--void); }
-
-/* 源码栏工具条：取代原来 32px 的头部行，悬浮在代码区右上角（2026-12-13 布局压缩）。
-   容器本身不吃点击，只有按钮/标签可点；右侧 16px 让开稳定滚动条槽，不压字。 */
-.ed-src-floattools {
-  position: absolute;
-  top: 6px;
-  right: 16px;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  pointer-events: none;
-}
-
-.ed-src-floattools > * {
-  pointer-events: auto;
-}
-
-/* 查重对比时这里显示「新题源码（可编辑）」：给一枚纸底小签，叠在正文上也读得清。 */
-.ed-src-floattools .ed-cmp-label {
-  min-width: 0;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: var(--paper);
-  box-shadow: 0 1px 3px rgba(31, 28, 24, 0.12);
-}
-
-.ed-pane-body {
-  /* 定位父：跳转与跟题都拿 cell.offsetTop 当滚动线，父级不站住的话读到的是整篇文档的坐标，
-     头部工具条的高度会被当成滚动距离，跳题会多滚、跟题会认错行。 */
-  position: relative;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  /* 槽位永远预留：滚动条出现/消失只改内容宽度，不改容器高度，中右底边不会跟着跳 */
-  scrollbar-gutter: stable;
-  /* 输入时 refreshRow 会把聚焦的 textarea 临时折成 auto 再撑开，Chrome 的滚动锚定
-     会趁这次重排把整栏 scrollTop 拽走（表现为打字页面上下跳）。这里关掉浏览器的
-     自动锚定，阅读位置由 refreshRow 自己保存/还原，跨栏跟随由 syncScroll 负责。 */
-  overflow-anchor: none;
-  overscroll-behavior: contain;
-}
-
-.ed-split {
-  position: relative;
-  background: var(--line);
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.ed-split:hover,
-.ed-split[data-drag="true"] {
-  background: var(--accent);
-}
-
-/* ---------- 原图栏 ---------- */
-
-.ed-img-cell {
-  position: relative;
-  padding: 10px;
-  border-bottom: 1px dashed var(--line);
-}
-
-.ed-img-frame {
-  position: relative;
-  display: block;
-  width: 100%;
-  max-width: 100%;
-}
-
-/* 原图必须撑满左栏：width:100% + height:auto，绝不缩在中间留白。
-   裁切图与原卷页同一条规矩——老师看不清细节，框选就没有意义。 */
-.ed-img-frame img {
-  display: block;
-  width: 100%;
-  height: auto;
-  max-width: 100%;
-  border: 1px solid var(--line-strong);
-  background: #fff;
-}
-
-.ed-img-missing {
-  padding: 18px 12px;
-  color: var(--ink-soft);
-  border: 1px dashed var(--line-strong);
-  background: var(--card);
-  font-size: 12px;
-}
-
-.ed-img-box {
-  position: absolute;
-  inset: 0;
-  border: 2px solid var(--accent);
-  background: rgba(47, 107, 79, 0.06);
-  pointer-events: none;
-}
-
-.ed-img-caption {
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--ink-soft);
-}
-
-/* ---------- 左栏切图台：圆形放大镜 + 中心十字准星 ---------- */
-
-.ed-img-tools {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.ed-img-crop-btn {
-  padding: 3px 10px;
-  font-size: 11.5px;
-  color: var(--accent);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent);
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-.ed-img-crop-btn:hover {
-  background: #d5e8db;
-}
-
-.ed-crop-hint {
-  margin: 8px 0 0;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ink-soft);
-}
-
-.ed-crop-canvas {
-  display: block;
-  /* 边框走 outline：border 会把画布的盒子撑大两像素，切图坐标就整体偏了。
-     outline 不占布局，量出来的框就是画布本身，一个像素都不差。 */
-  outline: 1px solid var(--line-strong);
-  outline-offset: -1px;
-  background: #fff;
-  cursor: crosshair;
-  touch-action: none;
-}
-
-/* 框选后的动作条：松开左键先别切，让老师选「配给本题」还是「切分新题」。
-   绝对定位在框下方，放不下就翻到框上方；位置由 ui_crop.js 按框算。 */
-.ed-crop-actions {
-  position: absolute;
-  z-index: 4;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px;
-  background: var(--card);
-  border: 1px solid var(--line-strong);
-  border-radius: 4px;
-  box-shadow: 0 4px 14px rgba(29, 26, 22, 0.18);
-}
-
-.ed-crop-action {
-  min-height: 44px;
-  padding: 0 14px;
-  font-size: 12px;
-  color: var(--ink);
-  background: var(--card);
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  cursor: pointer;
-}
-
-.ed-crop-action:hover,
-.ed-crop-action:focus-visible {
-  border-color: var(--accent);
-}
-
-.ed-crop-action.is-primary {
-  color: #fff;
-  background: var(--accent);
-  border-color: var(--accent);
-}
-
-.ed-img-guide-hint {
-  margin: 6px 0 0;
-  padding: 6px 8px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: var(--ink);
-  background: #f6efdd;
-  border-left: 3px solid #b8860b;
-}
-
-/* 放大镜层：整屏一块画布，鼠标穿过它不挡事。 */
-.ed-crop-lens {
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 2147483000;
-}
-
-/* ---------- 源码栏 ---------- */
-
-.ed-src-cell {
-  position: relative;
-  padding: 8px 10px;
-  border-bottom: 1px dashed var(--line);
-}
-
-.ed-src-area {
-  display: block;
-  width: 100%;
-  min-height: 120px;
-  padding: 8px 10px;
-  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink);
-  caret-color: var(--ink);
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  resize: none;
-  overflow: hidden;
-  white-space: pre-wrap;
-  word-break: break-word;
-  tab-size: 2;
-}
-
-/* 四块编辑层：无文本框外框；左侧标签列 + 竖虚线分隔，块与块之间用淡虚线隔开。
-   整体只像一张分栏稿纸：题干 / 选项 / 答案 / 解析 四行依次叠放。 */
-.ed-src-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  border-top: 1px dashed rgba(29, 28, 25, 0.2);
-}
-
-.ed-src-block {
-  display: flex;
-  align-items: stretch;
-  gap: 0;
-  min-width: 0;
-  padding: 5px 0;
-  border-bottom: 1px dashed rgba(29, 28, 25, 0.2);
-}
-
-.ed-src-block:last-child {
-  border-bottom: 0;
-}
-
-.ed-src-label {
-  flex: 0 0 42px;
-  align-self: stretch;
-  min-height: 0;
-  padding: 1px 8px 1px 2px;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.55;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-right: 1px dashed rgba(29, 28, 25, 0.26);
-  border-radius: 0;
-  user-select: none;
-}
-
-.ed-src-content {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding-left: 10px;
-}
-
-.ed-src-fields .ed-src-area {
-  min-height: 24px;
-  padding: 1px 0;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  outline: none;
-  line-height: 1.55;
-}
-
-.ed-src-fields .ed-src-area:focus {
-  outline: none;
-  background: transparent;
-}
-
-/* 空题干/答案/解析折叠成一行高度；非空时按内容自动长高。 */
-.ed-src-fields .ed-src-area[data-empty="true"] { min-height: 24px; }
-
-/* 「选项」整块按题型显隐：非单选/多选题直接隐藏行，不留占位。 */
-.ed-src-block[hidden] { display: none; }
-
-.ed-src-options {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.ed-src-option {
-  display: flex;
-  align-items: flex-start;
-  gap: 4px;
-  min-width: 0;
-}
-
-.ed-src-option-key {
-  flex: 0 0 16px;
-  min-height: 0;
-  padding: 1px 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.55;
-  color: var(--ink);
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  user-select: none;
-}
-
-.ed-src-option .ed-src-wrap {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.ed-src-option .ed-src-area {
-  min-height: 24px;
-}
-
-.ed-src-options-empty {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
-/* 公式高亮覆盖层：同字体同排版铺在 textarea 背后，只画底色；
-   textarea 保持透明背景与不透明文字，输入、选区、光标、滚动全不受影响。 */
-.ed-src-wrap {
-  position: relative;
-  background: transparent;
-  border-radius: 0;
-}
-
-.ed-src-wrap > .ed-src-area {
-  position: relative;
-  z-index: 1;
-  background: transparent;
-}
-
-.ed-src-highlight {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  margin: 0;
-  padding: 1px 0;
-  border: 0;
-  border-radius: 0;
-  overflow: hidden;
-  pointer-events: none;
-  font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: transparent;
-  white-space: pre-wrap;
-  word-break: break-word;
-  tab-size: 2;
-}
-
-.ed-src-math {
-  background: #fff59d;
-  border-radius: 2px;
-}
-
-.ed-src-math-block {
-  background: #fff176;
-}
-
-/* ---------- 卡片框框视图已下线：源码视图是唯一编辑视图 ---------- */
-
-/* ---------- 渲染栏 ---------- */
-
-.ed-q-block {
-  position: relative;
-  padding: 14px 18px 18px;
-  border-bottom: 1px dashed var(--line);
-  background: var(--card);
-}
-
-.ed-q-stem {
-  margin: 0 0 8px;
-  font-size: 15px;
-}
-
-/* 题干（与查重对比共用 appendBody）按行切块：一行一块 .ed-line。
-   行首 (1) （1） 一、 起头的一级小问挂 .ed-subitem：首行缩进半个汉字（0.5em）；
-   行首圈数字（①-⑳ 等）的二级小问挂 .ed-subitem2：首行再多两个字符（0.5em + 2em）。
-   两类续行都回到正文左缘、不额外缩进（2026-12-14 用户口径）。 */
-.ed-q-stem > .ed-line:last-child {
-  margin-bottom: 0;
-}
-
-.ed-line.ed-subitem {
-  text-indent: 0.5em;
-}
-
-.ed-line.ed-subitem2 {
-  text-indent: calc(0.5em + 2em);
-}
-
-/* 整题对照图已下线：正文内嵌配图仍按 .ed-inline-img 显示。 */
-
-/* 选项区按「放不放得下」分档：4 列一排 → 2×2 → 1×4（各占一行）。
-   两把尺子都写成变量：--ed-choice-gap（选项间最小间距 2em）与
-   --ed-choice-indent（选项区悬挂缩进 2em＝2 个字符，主公口径）。
-   判据里的 W_avail = W − indent，
-   由 ui_columns.js 读这两个变量算出来的像素值，不写死任何 px 断点。
-   没有 data-cols 时按 1 列排：JS 没跑或量不出来也只是一列到底，不会溢出。
-   列宽用 minmax(0, max-content)：放得下就按内容撑开、放不下就收，绝不顶破容器。 */
-.ed-choices {
-  --ed-choice-gap: 2em;    /* 选项盒与盒之间：2 个字符 */
-  /* 选项区整体缩进：2 个字符。改回 2em 前是 4em（14px 字号下 56px +
-     题卡内边距 18px = 从题卡左边缘到 A. 共 74px，看上去像 6 个字符，
-     2026-12-07 用户指认超宽；实测见 .system_generated/option_indent/）。 */
-  --ed-choice-indent: 2em;
-  list-style: none;
-  margin: 0 0 10px;
-  padding: 0 0 0 var(--ed-choice-indent);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 2px var(--ed-choice-gap);
-  /* 同一行的选项按首基线对齐：与正文里的行内公式同一口径——四项共享一条数学
-     基线，带 \dfrac 的项向上向下各伸一点，行盒被最高的公式撑高，不额外留白。
-     网格若按默认 stretch，li 会齐高，短项内容被顶在行首，反而上下不齐。 */
-  align-items: baseline;
-}
-
-.ed-choices[data-cols="2"] {
-  grid-template-columns: repeat(2, minmax(0, max-content));
-}
-
-.ed-choices[data-cols="4"] {
-  grid-template-columns: repeat(4, minmax(0, max-content));
-}
-
-/* 标签与公式内容也坐在同一条基线上（2026-12-04 实测）：li 是 flex 容器，
-   align-items: baseline 让「A.」与公式里的「tan α =」落在同一行基线上。
-   四列 / 两列 / 一列都成立；三层 \cfrac 只把那一行撑高，基线不动。 */
-.ed-choices li {
-  display: flex;
-  gap: 8px;
-  padding: 2px 0;
-  align-items: baseline;
-  /* 网格项默认 min-width:auto 会被长公式顶出格子；钉 0 让内容在格子里自己收 */
-  min-width: 0;
-}
-
-/* 1×4 时单个选项仍超宽：在选项内部折行，续行对齐到内容首字（flex 的第二格），
-   不回顶格；真折不开的公式（cfrac 这类整块 SVG）在自己格内横向滚动，不顶破整行。 */
-.ed-choice-text {
-  min-width: 0;
-  overflow-wrap: anywhere;
-  overflow-x: auto;
-}
-
-/* 窄屏（≤768px）只许 1~2 列，与 JS 的同一断点同口径：一边四列一边两列会来回跳。 */
-@media (max-width: 768px) {
-  .ed-choices[data-cols="4"] {
-    grid-template-columns: repeat(2, minmax(0, max-content));
-  }
-}
-
-.ed-choice-key {
-  flex: none;
-  font-weight: 700;
-  color: var(--ink-soft);
-  min-width: 1.6em;
-}
-
-.ed-choice-key.is-answer {
-  color: var(--accent);
-}
-
-/* 答案与解析各自成块（2026-12-08）：小灰字标题只交代这一块是什么，正文仍是克制的黑字。
-   不加边框、不上底色；两块之间靠上边距分开，空块由 ui_answer_blocks.js 整块拦掉。 */
-.ed-q-answer,
-.ed-q-analysis {
-  margin: 10px 0 0;
-  color: var(--ink);
-}
-
-.ed-q-label {
-  margin: 0 0 3px;
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--ink-soft);
-}
-
-/* 答案高亮只包文字（2026-12-12）：标签与值同一行，蓝底宽度贴内容，
-   不再用块级 width:auto 铺满整栏。max-width 兜住长答案，避免溢出。 */
-.ed-q-answer-line {
-  display: inline-block;
-  width: fit-content;
-  max-width: 100%;
-  padding: 4px 8px;
-  background: #87CEEB;
-  border-radius: 4px;
-}
-
-.ed-q-answer-line .ed-q-label {
-  margin: 0;
-  color: var(--ink);
-}
-
-/* 解析标签：与答案标签同一套字形（.ed-q-label 的字号/字重照旧），
-   只换青黛色，并明确独占一行；解析正文从下一行开始。 */
-.ed-q-analysis-label {
-  display: block;
-  margin: 0 0 3px;
-  color: var(--ink-dai);
-}
-
-/* 答案来源角标（2026-12-08 三档口径）：只给「解析抽」与「AI 推算」两档。
-   原件印的答案最可信，默认不添噪；无标记（历史数据）也不画。
-   细字、无边框、跟在小灰标题右边，绝不抢正文。 */
-.ed-q-tag {
-  display: inline-block;
-  margin-left: 6px;
-  font-size: 11px;
-  font-weight: 400;
-  letter-spacing: 0;
-  line-height: 1.2;
-  vertical-align: 1px;
-}
-
-.ed-q-tag[data-from="solution"] {
-  color: var(--ink-soft);
-  opacity: 0.72;
-}
-
-/* AI 推算：暖琥珀（--amber），警示但克制；红只留给「重题裁决」，这里一颗都不用。 */
-.ed-q-tag[data-from="ai_solved"] {
-  color: var(--amber);
-  border-bottom: 1px dotted currentColor;
-  cursor: help;
-}
-
-.ed-q-tag:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-/* 可核对：悬停或键盘聚焦才浮出解析里的结论句；没有结论句时不带 data-hint，什么都不弹。 */
-.ed-q-tag[data-hint] {
-  position: relative;
-}
-
-.ed-q-tag[data-hint]::after {
-  content: attr(data-hint);
-  position: absolute;
-  /* 挂在角标右侧：不压住答案正文那一行，老师核对的正是那颗答案。 */
-  left: calc(100% + 6px);
-  top: -3px;
-  z-index: 4;
-  display: none;
-  max-width: 320px;
-  padding: 4px 8px;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-  letter-spacing: var(--ed-letter-spacing);
-  color: var(--ink);
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  box-shadow: 0 2px 8px rgba(42, 36, 29, 0.12);
-  white-space: normal;
-  pointer-events: none;
-}
-
-.ed-q-tag[data-hint]:hover::after,
-.ed-q-tag[data-hint]:focus-visible::after {
-  display: block;
-}
-
-@media (max-width: 768px) {
-  .ed-q-tag[data-hint]::after {
-    max-width: 260px;
-  }
-}
-
-/* 正文最后一行不再留 4px 下边距：块间距只由 .ed-q-answer / .ed-q-analysis 的上边距给。 */
-.ed-q-answer > .ed-line:last-child,
-.ed-q-analysis > .ed-line:last-child {
-  margin-bottom: 0;
-}
-
-/* 正文字距（2026-12-04 用户拍板）：题干、答案、解析三族同用一套，值只在
-   layout.css 的 --ed-letter-spacing（0.03em；15px 正文下 = 0.45px）。
-   公式容器在下面归零：MathJax 的 SVG 不受影响，公式里的中文也不跟着加宽。 */
-.ed-q-stem,
-.ed-q-answer,
-.ed-q-analysis {
-  letter-spacing: var(--ed-letter-spacing);
-}
-
-.ed-raw {
-  margin: 0;
-  padding: 8px;
-  font-family: Consolas, monospace;
-  font-size: 12px;
-  white-space: pre-wrap;
-  background: var(--paper-deep);
-  border: 1px dashed var(--line-strong);
-}
-
-.ed-fillin {
-  display: inline-block;
-  min-width: 5em;
-  border-bottom: 1px solid var(--ink);
-  margin: 0 2px;
-  text-align: center;
-  color: var(--ink-soft);
-}
-
-.ed-math,
-.ed-math-block {
-  max-width: 100%;
-  background: #fff59d; /* 公式黄色高亮，删这一行即回滚 */
-  /* 字距归零：正文的 --ed-letter-spacing 不许渗进公式，公式里的中文保持原宽。 */
-  letter-spacing: 0;
-  /* 行首缩进会继承进块容器，在公式左侧凭空撑出空白（2026-12-18 B-021）。 */
-  text-indent: 0;
-  /* 公式原子节点允许拖选/复制；单键 Backspace/Delete 由 ui_render_edit 接管整块删除。 */
-  -webkit-user-select: text;
-  user-select: text;
-}
-
-/* 行内公式：inline-block + overflow:visible，MathJax SVG 伸到基线下方的部分
-   （\subseteq 底横线、\dfrac 分母等）不再被裁；横向滚动只留给块级公式。 */
-.ed-math {
-  display: inline-block; overflow: visible; vertical-align: baseline; text-indent: 0;
-}
-
-.ed-math-block {
-  display: block; overflow-x: auto; margin: 6px 0;
-}
-
-/* 双击公式后的原地源码输入框：保留公式黄色高亮语境，随内容自适应宽度。 */
-.ed-math-editor {
-  min-width: 6ch;
-  max-width: 100%;
-  padding: 0 3px;
-  border: 1px solid var(--accent);
-  border-radius: 2px;
-  background: #fffbe0;
-  color: var(--ink);
-  font: 13px Consolas, "Cascadia Mono", monospace;
-  line-height: 1.5;
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-  vertical-align: baseline;
-}
-
-/* 行内公式与相邻文字/字母/数字之间的显示间距（2026-12-19 统一口径）：
-   core_rich.js 在公式紧贴汉字/字母/数字时挂 .ed-math-gap-l / .ed-math-gap-r，
-   不管源码里 $ 两侧有没有空格渲染后都统一 0.3em（源码空格在渲染副本里吃掉）；
-   公式紧挨标点（，。；：、！？括号等）时不挂，标点保持紧贴。
-   题干、选项、答案解析、查重对比共用这一档。删这两条即回滚。 */
-.ed-math.ed-math-gap-l {
-  margin-left: 0.3em;
-}
-
-.ed-math.ed-math-gap-r {
-  margin-right: 0.3em;
-}
-
-.ed-line {
-  margin: 0 0 4px;
-}
-
-/* 表格（入库时 MinerU 的 <table> 已换成 tabular）：口径与 paper-gen 的
-   .pg-table 一致，边框、内边距与表头底色都在这里；删这一块即回滚。 */
-.ed-table {
-  border-collapse: collapse;
-  margin: 4px 0;
-  font-size: 0.94em;
-  max-width: 100%;
-}
-
-.ed-table th,
-.ed-table td {
-  border: 0.8px solid #b9ae9c;
-  padding: 2px 8px;
-  text-align: center;
-  vertical-align: middle;
-}
-
-.ed-table th {
-  background: #f5f0e7;
-  font-weight: 600;
-}
-
-/* 选项图/解析图默认高度按同一把尺子：图内轴数字高 22px，正文数字高 11px，
-   缩放 0.5；Q4 选项图 329×298 → 约 165×149，取 150px 上限。图内数字与正文
-   数字同高，原图与数据都不动。 */
-.ed-inline-img {
-  width: auto;
-  max-width: 100%;
-  max-height: 150px;
-  height: auto;
-  vertical-align: middle;
-  border: 1px solid var(--line);
-}
-
-/* ---------- 配图浮动工具条（ui_image_tools.js，整块可下架） ----------
-   单击图片在题块内浮出 2×2 按钮：上排缩放、下排拉黑/删除。
-   缩放只改图片显示上限，不写回任何文件；选中图片给一圈强调描边。 */
-.ed-inline-img {
-  cursor: pointer;
-}
-
-.ed-inline-img.ed-img-pick {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.ed-q-img-tools {
-  position: absolute;
-  z-index: 30;
-  display: grid;
-  grid-template-columns: repeat(2, 28px);
-  gap: 4px;
-  padding: 4px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgba(42, 36, 29, 0.18);
-}
-
-.ed-img-tool {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: #3A3A3A;
-  cursor: pointer;
-}
-
-.ed-img-tool:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-/* 重新切图：整行宽按钮，图标 + 文字标签，和上排四颗图标区分开。 */
-.ed-img-tool.is-wide {
-  grid-column: 1 / -1; width: auto; padding: 0 10px; gap: 5px; font-size: 11.5px;
-  color: var(--accent); border-color: var(--line); background: var(--card);
-}
-.ed-img-tool.is-wide:hover { border-color: var(--accent); }
-.ed-img-tool-label { line-height: 1; white-space: nowrap; }
-
-.ed-img-tool[data-action="delete"]:hover {
-  background: #fbeeec;
-  color: var(--danger);
-}
-
-/* 【移到】下拉菜单：紧贴工具条下方，按本题实际字段列目标；当前所在位置置灰。 */
-.ed-img-move-menu {
-  position: absolute;
-  right: 0;
-  top: 100%;
-  margin-top: 4px;
-  z-index: 31;
-  display: flex;
-  flex-direction: column;
-  min-width: 96px;
-  padding: 4px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: 0 6px 18px rgba(42, 36, 29, 0.18);
-}
-
-.ed-img-move-item {
-  display: block;
-  width: 100%;
-  padding: 5px 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12px;
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.ed-img-move-item:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.ed-img-move-item[disabled] {
-  opacity: 0.45;
-  cursor: default;
-  background: transparent;
-  color: var(--ink-soft);
-}
-
-.ed-img-tool.is-off {
-  opacity: 0.35;
-  cursor: default;
-  background: transparent;
-  color: var(--ink-soft);
-}
-
-.ed-img-icon {
-  display: block;
-}
-
-.ed-img-glyph {
-  font-size: 14px;
-  line-height: 1;
-}
-
-.ed-opt-img {
-  color: var(--ink-soft);
-  font-size: 12px;
-}
-
-/* ---------- 提示 ---------- */
-
-.ed-toast {
-  position: fixed;
-  right: 22px;
-  bottom: 22px;
-  transform: translateY(12px);
-  max-width: min(420px, 90vw);
-  padding: 9px 16px;
-  border-radius: 6px;
-  background: var(--ink);
-  color: #fff;
-  font-size: 13px;
-  opacity: 0;
-  cursor: default;
-  user-select: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  z-index: 40;
-}
-
-.ed-toast[data-show="true"] {
-  opacity: 1;
-  transform: translateY(0);
-}
-
-.ed-toast[data-tone="error"] { background: var(--danger); }
-.ed-toast[data-tone="ok"] { background: var(--accent); }
-
-/* ---------- 查重裁决窗（军令 #31） ----------
-   左右两栏都是**渲染**结果，不是源码：同一句话两种 LaTeX 打法、选项字母顺序不同，
-   只有渲染出来才看得出是不是同一道题。窄屏自动落成一列，绝不横向溢出。 */
-.ed-modal {
-  position: absolute;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(30, 26, 20, 0.42);
-}
-
-.ed-modal[hidden] { display: none; }
-
-.ed-modal-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  width: min(760px, 100%);
-  max-height: 100%;
-  padding: 16px;
-  overflow: auto;
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: 0 12px 32px rgba(42, 36, 29, 0.22);
-}
-
-.ed-modal-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--danger, #d33);
-}
-
-.ed-modal-note {
-  margin: 0;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--ink-soft);
-  overflow-wrap: anywhere;
-}
-
-/* ---------- 渲染栏直接编辑文字（ui_render_edit.js） ---------- */
-[data-ed-field="stem"],
-[data-ed-field="choice"],
-[data-ed-field="answer"],
-[data-ed-field="analysis"] {
-  cursor: text;
-  outline: none;
-}
-
-[data-ed-field="stem"]:focus,
-[data-ed-field="choice"]:focus,
-[data-ed-field="answer"]:focus,
-[data-ed-field="analysis"]:focus {
-  outline: 1px dashed var(--focus);
-  outline-offset: 3px;
-  border-radius: 2px;
-}
-
-/* 大题答案为空时也画一行可点击的答案占位，让老师能直接在渲染栏填。 */
-.ed-q-answer-value:empty {
-  display: inline-block;
-  min-width: 8em;
-  color: var(--ink-soft);
-}
-
-.ed-q-answer-value:empty::before {
-  content: attr(data-placeholder);
-  color: var(--ink-soft);
-  opacity: 0.72;
-}
+.ed-cols {flex: 1 1 auto; min-height: 0; height: 100%; max-height: 100%; display: grid; grid-template-rows: minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); overflow: hidden;}
+.ed-col {min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; background: var(--void);}
+.ed-workbench {grid-column: 1; grid-row: 1; min-width: 0; min-height: 0; height: 100%; max-height: 100%; display: flex; flex-direction: column; border-top: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); overflow: hidden;}
+.ed-workbench-panes {flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; max-height: 100%; display: flex; overflow: hidden;}
+.ed-workbench-panes > .ed-col {flex: 1 1 0;}
+.ed-workbench-panes > .ed-col-source {order: 1; flex: 0 0 max(var(--pane-min), var(--w-source)); min-width: 0;}
+.ed-workbench-panes > #edSplitSource {order: 2; flex: 0 0 var(--split-w);}
+.ed-workbench-panes > .ed-col-render {order: 3; flex: 1 1 0; min-width: var(--pane-render-min);}
+.ed-cols[data-swap="true"] .ed-workbench-panes > .ed-col-render {order: 1; flex: 0 0 max(var(--pane-min), var(--w-source)); min-width: 0;}
+.ed-cols[data-swap="true"] .ed-workbench-panes > .ed-col-source {order: 3; flex: 1 1 0; min-width: var(--pane-render-min);}
+.ed-col-source {position: relative; background: var(--card);}
+.ed-col-render {background: var(--void);}
+.ed-src-floattools {position: absolute; top: 6px; right: 16px; z-index: 6; display: flex; align-items: center; gap: 6px; max-width: calc(100% - 24px); pointer-events: none;}
+.ed-src-floattools > * {pointer-events: auto;}
+.ed-src-floattools .ed-cmp-label {min-width: 0; padding: 2px 7px; border-radius: 4px; background: var(--paper); box-shadow: 0 1px 3px rgba(31, 28, 24, 0.12);}
+.ed-pane-body {position: relative; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; overflow-anchor: none; overscroll-behavior: contain;}
+.ed-split {position: relative; background: var(--line); cursor: col-resize; touch-action: none;}
+.ed-split:hover, .ed-split[data-drag="true"] {background: var(--accent);}
+.ed-img-cell {position: relative; padding: 10px; border-bottom: 1px dashed var(--line);}
+.ed-img-frame {position: relative; display: block; width: 100%; max-width: 100%;}
+.ed-img-frame img {display: block; width: 100%; height: auto; max-width: 100%; border: 1px solid var(--line-strong); background: #fff;}
+.ed-img-missing {padding: 18px 12px; color: var(--ink-soft); border: 1px dashed var(--line-strong); background: var(--card); font-size: 12px;}
+.ed-img-box {position: absolute; inset: 0; border: 2px solid var(--accent); background: rgba(47, 107, 79, 0.06); pointer-events: none;}
+.ed-img-caption {margin-top: 6px; font-size: 11px; color: var(--ink-soft);}
+.ed-img-tools {display: flex; align-items: center; gap: 6px; margin-top: 8px;}
+.ed-img-crop-btn {padding: 3px 10px; font-size: 11.5px; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 3px; cursor: pointer;}
+.ed-img-crop-btn:hover {background: #d5e8db;}
+.ed-crop-hint {margin: 8px 0 0; font-size: 11.5px; line-height: 1.5; color: var(--ink-soft);}
+.ed-crop-canvas {display: block; outline: 1px solid var(--line-strong); outline-offset: -1px; background: #fff; cursor: crosshair; touch-action: none;}
+.ed-crop-actions {position: absolute; z-index: 4; display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: var(--card); border: 1px solid var(--line-strong); border-radius: 4px; box-shadow: 0 4px 14px rgba(29, 26, 22, 0.18);}
+.ed-crop-action {min-height: 44px; padding: 0 14px; font-size: 12px; color: var(--ink); background: var(--card); border: 1px solid var(--line-strong); border-radius: 3px; cursor: pointer;}
+.ed-crop-action:hover, .ed-crop-action:focus-visible {border-color: var(--accent);}
+.ed-crop-action.is-primary {color: #fff; background: var(--accent); border-color: var(--accent);}
+.ed-img-guide-hint {margin: 6px 0 0; padding: 6px 8px; font-size: 11.5px; line-height: 1.5; color: var(--ink); background: #f6efdd; border-left: 3px solid #b8860b;}
+.ed-crop-lens {position: fixed; inset: 0; pointer-events: none; z-index: 2147483000;}
+.ed-src-cell {position: relative; padding: 8px 10px; border-bottom: 1px dashed var(--line);}
+.ed-src-area {display: block; width: 100%; min-height: 120px; padding: 8px 10px; font-family:"Cascadia Mono", Consolas,"Courier New", monospace; font-size: 12.5px; line-height: 1.5; color: var(--ink); caret-color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 4px; resize: none; overflow: hidden; white-space: pre-wrap; word-break: break-word; tab-size: 2;}
+.ed-src-fields {display: flex; flex-direction: column; gap: 0; border-top: 1px dashed rgba(29, 28, 25, 0.2);}
+.ed-src-block {display: flex; align-items: stretch; gap: 0; min-width: 0; padding: 5px 0; border-bottom: 1px dashed rgba(29, 28, 25, 0.2);}
+.ed-src-block:last-child {border-bottom: 0;}
+.ed-src-label {flex: 0 0 42px; align-self: stretch; min-height: 0; padding: 1px 8px 1px 2px; display: flex; align-items: flex-start; justify-content: flex-start; font-size: 12.5px; font-weight: 500; line-height: 1.55; color: var(--ink); background: transparent; border: 0; border-right: 1px dashed rgba(29, 28, 25, 0.26); border-radius: 0; user-select: none;}
+.ed-src-content {flex: 1 1 auto; min-width: 0; padding-left: 10px;}
+.ed-src-fields .ed-src-area {min-height: 24px; padding: 1px 0; background: transparent; border: 0; border-radius: 0; box-shadow: none; outline: none; line-height: 1.55;}
+.ed-src-fields .ed-src-area:focus {outline: none; background: transparent;}
+.ed-src-fields .ed-src-area[data-empty="true"] {min-height: 24px;}
+.ed-src-block[hidden] {display: none;}
+.ed-src-options {display: flex; flex-direction: column; gap: 0;}
+.ed-src-option {display: flex; align-items: flex-start; gap: 4px; min-width: 0;}
+.ed-src-option-key {flex: 0 0 16px; min-height: 0; padding: 1px 0; display: flex; align-items: flex-start; justify-content: flex-start; font-size: 12.5px; font-weight: 500; line-height: 1.55; color: var(--ink); background: transparent; border: 0; border-radius: 0; user-select: none;}
+.ed-src-option .ed-src-wrap {flex: 1 1 auto; min-width: 0;}
+.ed-src-option .ed-src-area {min-height: 24px;}
+.ed-src-options-empty {opacity: 0.55; cursor: not-allowed;}
+.ed-src-wrap {position: relative; background: transparent; border-radius: 0;}
+.ed-src-wrap > .ed-src-area {position: relative; z-index: 1; background: transparent;}
+/* 源码栏纯文本覆盖层：textarea 文字透明，内容由背后 pre 按「纯文本 + 红 $」显示；
+   输入、选区、复制粘贴、撤销仍全归 textarea。选区用半透明底，避免盖住覆盖层文字。 */
+.ed-src-wrap.has-overlay > .ed-src-area {color: transparent;}
+.ed-src-wrap.has-overlay > .ed-src-area::placeholder {color: var(--ink-soft); opacity: 0.7;}
+.ed-src-wrap.has-overlay > .ed-src-area::selection {background: rgba(47, 107, 79, 0.24); color: transparent;}
+.ed-src-wrap.is-composing > .ed-src-area {color: var(--ink);}
+.ed-src-wrap.is-composing > .ed-src-highlight {visibility: hidden;}
+.ed-src-highlight {position: absolute; inset: 0; z-index: 0; margin: 0; padding: 8px 10px; border: 1px solid transparent; border-radius: 4px; overflow: hidden; pointer-events: none; user-select: none; font-family:"Cascadia Mono", Consolas,"Courier New", monospace; font-size: 12.5px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; word-break: break-word; tab-size: 2;}
+/* 四块编辑层的 textarea 无边框、行高 1.55：覆盖层必须逐项对齐，否则红 $ 会错行。 */
+.ed-src-fields .ed-src-highlight {padding: 1px 0; border: 0; border-radius: 0; line-height: 1.55;}
+.ed-src-dollar {color: var(--ed-dollar, #d92d20);}
+.ed-q-block {position: relative; padding: 14px 18px 18px; border-bottom: 1px dashed var(--line); background: var(--card);}
+.ed-q-stem {margin: 0 0 8px; font-size: 15px;}
+.ed-q-stem > .ed-line:last-child {margin-bottom: 0;}
+.ed-line.ed-subitem {text-indent: 0.5em;}
+.ed-line.ed-subitem2 {text-indent: calc(0.5em + 2em);}
+/* 题干图片独立成行：单独一张图的行块级居中，前后不夹正文。 */
+.ed-line.ed-figure-line {text-align: center; margin: 6px 0;}
+.ed-line.ed-figure-line img {display: block; margin: 0 auto;}
+.ed-choices {--ed-choice-gap: 4pt; --ed-choice-indent: 2em; list-style: none; margin: 0 0 10px; padding: 0 0 0 var(--ed-choice-indent); display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px var(--ed-choice-gap); align-items: baseline;}
+.ed-choices[data-cols="2"] {grid-template-columns: repeat(2, minmax(0, 1fr));}
+.ed-choices[data-cols="3"] {grid-template-columns: repeat(3, minmax(0, 1fr));}
+.ed-choices[data-cols="4"] {grid-template-columns: repeat(4, minmax(0, 1fr));}
+.ed-choices li {display: flex; gap: 8px; padding: 2px 0; align-items: baseline; min-width: 0;}
+.ed-choice-text {min-width: 0; overflow-wrap: anywhere; overflow-x: auto;}
+@media (max-width: 768px) {.ed-choices[data-cols="4"] {grid-template-columns: repeat(2, minmax(0, 1fr));}}
+.ed-choice-key {flex: none; font-weight: 700; color: var(--ink-soft); min-width: 1.6em;}
+.ed-choice-key.is-answer {color: var(--accent);}
+.ed-q-answer, .ed-q-analysis {margin: 10px 0 0; color: var(--ink);}
+.ed-q-label {margin: 0 0 3px; font-size: 12px; font-weight: 700; color: var(--ink-soft);}
+.ed-q-answer-line {display: inline-block; width: fit-content; max-width: 100%; padding: 4px 8px; background: #87CEEB; border-radius: 4px;}
+.ed-q-answer-line .ed-q-label {margin: 0; color: var(--ink);}
+.ed-q-analysis-label {display: block; margin: 0 0 3px; color: var(--ink-dai);}
+.ed-q-tag {display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 400; letter-spacing: 0; line-height: 1.2; vertical-align: 1px;}
+.ed-q-tag[data-from="solution"] {color: var(--ink-soft); opacity: 0.72;}
+.ed-q-tag[data-from="ai_solved"] {color: var(--amber); border-bottom: 1px dotted currentColor; cursor: help;}
+.ed-q-tag:focus-visible {outline: 2px solid var(--focus); outline-offset: 2px;}
+.ed-q-tag[data-hint] {position: relative;}
+.ed-q-tag[data-hint]::after {content: attr(data-hint); position: absolute; left: calc(100% + 6px); top: -3px; z-index: 4; display: none; max-width: 320px; padding: 4px 8px; font-size: 12px; font-weight: 400; line-height: 1.5; letter-spacing: var(--ed-letter-spacing); color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 4px; box-shadow: 0 2px 8px rgba(42, 36, 29, 0.12); white-space: normal; pointer-events: none;}
+.ed-q-tag[data-hint]:hover::after, .ed-q-tag[data-hint]:focus-visible::after {display: block;}
+@media (max-width: 768px) {.ed-q-tag[data-hint]::after {max-width: 260px;}}
+.ed-q-answer > .ed-line:last-child, .ed-q-analysis > .ed-line:last-child {margin-bottom: 0;}
+.ed-q-stem, .ed-q-answer, .ed-q-analysis {letter-spacing: var(--ed-letter-spacing);}
+.ed-raw {margin: 0; padding: 8px; font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; background: var(--paper-deep); border: 1px dashed var(--line-strong);}
+.ed-fillin {display: inline-block; min-width: 5em; border-bottom: 1px solid var(--ink); margin: 0 2px; text-align: center; color: var(--ink-soft);}
+.ed-math, .ed-math-block {max-width: 100%; background: #fff59d; letter-spacing: 0; text-indent: 0; -webkit-user-select: text; user-select: text;}
+.ed-math {display: inline-block; overflow: visible; vertical-align: baseline; text-indent: 0;}
+/* 超长行内公式：外层退成 inline，内部按顶层运算符切成若干段，段间零宽断点随栏宽折行；每段保留黄色底。 */
+.ed-math.ed-math-wrapped {display: inline; max-width: none; overflow: visible; background: transparent; white-space: normal;}
+.ed-math-block.ed-math-wrapped {display: block; max-width: 100%; overflow: visible; background: transparent; white-space: normal;}
+.ed-math.ed-math-wrapped > .ed-math-seg,
+.ed-math-block.ed-math-wrapped > .ed-math-seg {display: inline-block; max-width: 100%; vertical-align: baseline; background: #fff59d;}
+.ed-math.ed-math-wrapped > .ed-math-seg > mjx-container,
+.ed-math.ed-math-wrapped > .ed-math-seg > mjx-container > svg,
+.ed-math-block.ed-math-wrapped > .ed-math-seg > mjx-container,
+.ed-math-block.ed-math-wrapped > .ed-math-seg > mjx-container > svg {max-width: 100%;}
+.ed-math.ed-math-wrapped > .ed-math-seg svg,
+.ed-math-block.ed-math-wrapped > .ed-math-seg svg {height: auto;}
+/* 顶层没有任何安全断点（整块矩阵/巨型分式）的兜底：按栏宽等比缩到不溢出。 */
+.ed-math.ed-math-oversize,
+.ed-math-block.ed-math-oversize {overflow: visible;}
+.ed-math.ed-math-oversize > mjx-container,
+.ed-math.ed-math-oversize > mjx-container > svg,
+.ed-math-block.ed-math-oversize > mjx-container,
+.ed-math-block.ed-math-oversize > mjx-container > svg {max-width: 100%;}
+.ed-math.ed-math-oversize svg,
+.ed-math-block.ed-math-oversize svg {height: auto;}
+.ed-math-block {display: block; overflow-x: auto; margin: 6px 0;}
+.ed-math-editor {min-width: 6ch; max-width: 100%; padding: 0 3px; border: 1px solid var(--accent); border-radius: 2px; background: #fffbe0; color: var(--ink); font: 13px Consolas,"Cascadia Mono", monospace; line-height: 1.5; outline: 2px solid var(--focus); outline-offset: 1px; vertical-align: baseline;}
+.ed-math.ed-math-gap-l {margin-left: 0.3em;}
+.ed-math.ed-math-gap-r {margin-right: 0.3em;}
+.ed-math.ed-math-gap-p {margin-right: 0.15em;}
+.ed-line {margin: 0 0 4px;}
+.ed-table {border-collapse: collapse; margin: 4px 0; font-size: 0.94em; max-width: 100%;}
+.ed-table th, .ed-table td {border: 0.8px solid #b9ae9c; padding: 2px 8px; text-align: center; vertical-align: middle;}
+.ed-table th {background: #f5f0e7; font-weight: 600;}
+.ed-inline-img {width: auto; max-width: 100%; max-height: 150px; height: auto; vertical-align: middle; border: 1px solid var(--line);}
+.ed-inline-img {cursor: pointer;}
+.ed-inline-img.ed-img-pick {outline: 2px solid var(--accent); outline-offset: 2px;}
+.ed-q-img-tools {position: absolute; z-index: 30; display: grid; grid-template-columns: repeat(2, 28px); gap: 4px; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(42, 36, 29, 0.18);}
+.ed-img-tool {display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 6px; background: transparent; color: #3A3A3A; cursor: pointer;}
+.ed-img-tool:hover {background: var(--accent-soft); color: var(--accent);}
+.ed-img-tool.is-wide {grid-column: 1 / -1; width: auto; padding: 0 10px; gap: 5px; font-size: 11.5px; color: var(--accent); border-color: var(--line); background: var(--card);}
+.ed-img-tool.is-wide:hover {border-color: var(--accent);}
+.ed-img-tool-label {line-height: 1; white-space: nowrap;}
+.ed-img-tool[data-action="delete"]:hover {background: #fbeeec; color: var(--danger);}
+.ed-img-move-menu {position: absolute; right: 0; top: 100%; margin-top: 4px; z-index: 31; display: flex; flex-direction: column; min-width: 96px; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 18px rgba(42, 36, 29, 0.18);}
+.ed-img-move-item {display: block; width: 100%; padding: 5px 10px; border: 0; border-radius: 5px; background: transparent; color: var(--ink); font: inherit; font-size: 12px; text-align: left; white-space: nowrap; cursor: pointer;}
+.ed-img-move-item:hover {background: var(--accent-soft); color: var(--accent);}
+.ed-img-move-item[disabled] {opacity: 0.45; cursor: default; background: transparent; color: var(--ink-soft);}
+.ed-img-tool.is-off {opacity: 0.35; cursor: default; background: transparent; color: var(--ink-soft);}
+.ed-img-icon {display: block;}
+.ed-img-glyph {font-size: 14px; line-height: 1;}
+.ed-opt-img {color: var(--ink-soft); font-size: 12px;}
+.ed-toast {position: fixed; right: 22px; bottom: 22px; transform: translateY(12px); max-width: min(420px, 90vw); padding: 9px 16px; border-radius: 6px; background: var(--ink); color: #fff; font-size: 13px; opacity: 0; cursor: default; user-select: none; transition: opacity 0.18s ease, transform 0.18s ease; z-index: 40;}
+.ed-toast[data-show="true"] {opacity: 1; transform: translateY(0);}
+.ed-toast[data-tone="error"] {background: var(--danger);}
+.ed-toast[data-tone="ok"] {background: var(--accent);}
+.ed-modal {position: absolute; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(30, 26, 20, 0.42);}
+.ed-modal[hidden] {display: none;}
+.ed-modal-card {display: flex; flex-direction: column; gap: 10px; width: min(760px, 100%); max-height: 100%; padding: 16px; overflow: auto; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--card); box-shadow: 0 12px 32px rgba(42, 36, 29, 0.22);}
+.ed-modal-title {margin: 0; font-size: 15px; font-weight: 700; color: var(--danger, #d33);}
+.ed-modal-note {margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-soft); overflow-wrap: anywhere;}
+[data-ed-field="stem"], [data-ed-field="choice"], [data-ed-field="answer"], [data-ed-field="analysis"] {cursor: text; outline: none;}
+[data-ed-field="stem"]:focus, [data-ed-field="choice"]:focus, [data-ed-field="answer"]:focus, [data-ed-field="analysis"]:focus {outline: 1px dashed var(--focus); outline-offset: 3px; border-radius: 2px;}
+.ed-q-answer-value:empty {display: inline-block; min-width: 8em; color: var(--ink-soft);}
+.ed-q-answer-value:empty::before {content: attr(data-placeholder); color: var(--ink-soft); opacity: 0.72;}

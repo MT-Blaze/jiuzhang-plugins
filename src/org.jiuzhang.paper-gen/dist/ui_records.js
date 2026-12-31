@@ -1,23 +1,5 @@
-/**
- * ui_records.js —— 组卷插件内二级页面「试卷记录」：搜索、类型筛选、排序、载入、删除、直接导出。
- */
-(function (global) {
-  "use strict";
-
-  function create(ctx) {
-    var store = ctx.store;
-    var state = store.state;
-    var R = global.JzoPaperRender;
-    var doc = global.document;
-    var page = doc.getElementById("pgRecords");
-    var esc = R.escapeHtml;
-    var built = false;
-
-    var TYPE_LABELS = { exam_19: "高考试卷（19题）", exam: "常规试卷", quiz: "小测", practice: "练习题" };
-
-    function buildSkeleton() {
-      if (!page || built) return;
-      built = true;
+(function (global) { "use strict"; function create(ctx) { var store = ctx.store; var state = store.state; var R = global.JzoPaperRender; var doc = global.document; var page = doc.getElementById("pgRecords"); var esc = R.escapeHtml; var built = false;
+var TYPE_LABELS = { exam_19: "高考试卷（19题）", exam: "常规试卷", quiz: "小测", practice: "练习题" }; function buildSkeleton() { if (!page || built) return; built = true;
       page.innerHTML = `
         <header class="pg-records-head">
           <div>
@@ -50,100 +32,27 @@
           <span id="pgRecordsResultCount" class="pg-help" role="status"></span>
         </div>
         <div id="pgRecordsList" class="pg-records-list"></div>`;
-      page.addEventListener("click", function (event) {
-        var target = event.target;
-        if (!target) return;
-        var action = target.closest("[data-records-action]");
-        if (action) {
-          var name = action.getAttribute("data-records-action");
-          if (name === "back") ctx.showWorkspace();
-          else if (name === "refresh") store.loadRecords();
-          return;
-        }
-        var card = target.closest("[data-record-id]");
-        if (!card) return;
-        var id = card.getAttribute("data-record-id");
-        var loadBtn = target.closest("[data-record-load]");
-        if (loadBtn) { store.openRecord(id); return; }
-        var delBtn = target.closest("[data-record-delete]");
-        if (delBtn) {
-          ctx.modal.open({
-            title: "删除试卷记录",
-            message: "确定删除这份试卷记录吗？只删除记录本身，不会改动题库题目，也不可恢复。",
-            confirmText: "删除记录",
-            danger: true,
-            input: false,
-            onConfirm: function () { store.deleteRecord(id); }
-          });
-          return;
-        }
-        var exportBtn = target.closest("[data-record-export]");
-        if (exportBtn) store.exportRecord(id, exportBtn.getAttribute("data-record-export"));
-      });
-      page.addEventListener("input", function (event) {
-        if (event.target && event.target.id === "pgRecordsSearch") {
-          state.records.search = event.target.value.slice(0, 100);
-          renderList();
-        }
-      });
-      page.addEventListener("change", function (event) {
-        if (!event.target) return;
-        if (event.target.id === "pgRecordsType") {
-          state.records.type = event.target.value;
-          renderList();
-        } else if (event.target.id === "pgRecordsSort") {
-          state.records.sort = event.target.value;
-          renderList();
-        }
-      });
-    }
-
-    function filteredItems() {
-      var rows = (state.records.items || []).slice();
-      var search = String(state.records.search || "").trim().toLowerCase();
-      if (search) {
-        rows = rows.filter(function (row) {
-          return String(row.title || "").toLowerCase().indexOf(search) >= 0
-            || String(row.subtitle || "").toLowerCase().indexOf(search) >= 0;
-        });
-      }
-      if (state.records.type) {
-        rows = rows.filter(function (row) { return row.paper_type === state.records.type; });
-      }
-      if (state.records.sort === "oldest") {
-        rows.sort(function (a, b) { return String(a.updated_at).localeCompare(String(b.updated_at)); });
-      } else if (state.records.sort === "title") {
-        rows.sort(function (a, b) { return String(a.title).localeCompare(String(b.title), "zh-CN"); });
-      } else {
-        rows.sort(function (a, b) { return String(b.updated_at).localeCompare(String(a.updated_at)); });
-      }
-      return rows;
-    }
-
-    function renderList() {
-      var listEl = doc.getElementById("pgRecordsList");
-      if (!listEl) return;
-      var totalEl = doc.getElementById("pgRecordsTotal");
-      if (totalEl) totalEl.textContent = String((state.records.items || []).length);
-      var resultEl = doc.getElementById("pgRecordsResultCount");
-      var rows = filteredItems();
-      if (resultEl) resultEl.textContent = "筛选结果 " + rows.length + " 份";
-      if (state.records.loading) {
-        listEl.innerHTML = '<div class="pg-empty" role="status">正在读取试卷记录…</div>';
-        return;
-      }
-      if (state.records.error) {
-        listEl.innerHTML = '<div class="pg-alert pg-alert-warn" role="alert">' + esc(state.records.error)
-          + ' <button type="button" class="pg-btn pg-btn-mini" data-records-action="refresh">重试</button></div>';
-        return;
-      }
-      if (!rows.length) {
-        listEl.innerHTML = '<div class="pg-empty">' + ((state.records.items || []).length ? "没有匹配的试卷记录。" : "还没有保存过试卷。回到工作台点击【保存试卷】即可留下记录。") + "</div>";
-        return;
-      }
-      var busy = state.ui.exporting;
-      listEl.innerHTML = rows.map(function (row) {
-        var typeLabel = TYPE_LABELS[row.paper_type] || row.paper_type || "试卷";
+page.addEventListener("click", function (event) { var target = event.target; if (!target) return; var action = target.closest("[data-records-action]"); if (action) { var name = action.getAttribute("data-records-action"); if (name === "back") ctx.showWorkspace();
+else if (name === "refresh") store.loadRecords(); return; }
+var card = target.closest("[data-record-id]"); if (!card) return; var id = card.getAttribute("data-record-id"); var loadBtn = target.closest("[data-record-load]"); if (loadBtn) { store.openRecord(id); return; }
+var delBtn = target.closest("[data-record-delete]"); if (delBtn) { ctx.modal.open({ title: "删除试卷记录", message: "确定删除这份试卷记录吗？只删除记录本身，不会改动题库题目，也不可恢复。", confirmText: "删除记录", danger: true, input: false, onConfirm: function () { store.deleteRecord(id); }
+}); return; }
+var exportBtn = target.closest("[data-record-export]"); if (exportBtn) store.exportRecord(id, exportBtn.getAttribute("data-record-export")); }); page.addEventListener("input", function (event) { if (event.target && event.target.id === "pgRecordsSearch") {
+state.records.search = event.target.value.slice(0, 100); renderList(); }
+}); page.addEventListener("change", function (event) { if (!event.target) return; if (event.target.id === "pgRecordsType") { state.records.type = event.target.value; renderList(); } else if (event.target.id === "pgRecordsSort") { state.records.sort = event.target.value; renderList(); }
+}); }
+function filteredItems() { var rows = (state.records.items || []).slice(); var search = String(state.records.search || "").trim().toLowerCase(); if (search) { rows = rows.filter(function (row) { return String(row.title || "").toLowerCase().indexOf(search) >= 0
+|| String(row.subtitle || "").toLowerCase().indexOf(search) >= 0; }); }
+if (state.records.type) { rows = rows.filter(function (row) { return row.paper_type === state.records.type; }); }
+if (state.records.sort === "oldest") { rows.sort(function (a, b) { return String(a.updated_at).localeCompare(String(b.updated_at)); }); } else if (state.records.sort === "title") { rows.sort(function (a, b) { return String(a.title).localeCompare(String(b.title), "zh-CN"); }); } else {
+rows.sort(function (a, b) { return String(b.updated_at).localeCompare(String(a.updated_at)); }); }
+return rows; }
+function renderList() { var listEl = doc.getElementById("pgRecordsList"); if (!listEl) return; var totalEl = doc.getElementById("pgRecordsTotal"); if (totalEl) totalEl.textContent = String((state.records.items || []).length); var resultEl = doc.getElementById("pgRecordsResultCount");
+var rows = filteredItems(); if (resultEl) resultEl.textContent = "筛选结果 " + rows.length + " 份"; if (state.records.loading) { listEl.innerHTML = '<div class="pg-empty" role="status">正在读取试卷记录…</div>'; return; }
+if (state.records.error) { listEl.innerHTML = '<div class="pg-alert pg-alert-warn" role="alert">' + esc(state.records.error)
++ ' <button type="button" class="pg-btn pg-btn-mini" data-records-action="refresh">重试</button></div>'; return; }
+if (!rows.length) { listEl.innerHTML = '<div class="pg-empty">' + ((state.records.items || []).length ? "没有匹配的试卷记录。" : "还没有保存过试卷。回到工作台点击【保存试卷】即可留下记录。") + "</div>"; return; }
+var busy = state.ui.exporting; listEl.innerHTML = rows.map(function (row) { var typeLabel = TYPE_LABELS[row.paper_type] || row.paper_type || "试卷";
         return `<article class="pg-record-card" data-record-id="${esc(row.id)}">
           <div class="pg-record-main">
             <h3>${esc(row.title || "未命名试卷")}</h3>
@@ -163,30 +72,9 @@
             <button type="button" class="pg-btn pg-btn-mini pg-btn-danger-ghost" data-record-delete>删除</button>
           </div>
         </article>`;
-      }).join("");
-    }
-
-    function render() {
-      if (!page) return;
-      page.hidden = !state.ui.recordsOpen;
-      if (!state.ui.recordsOpen) return;
-      buildSkeleton();
-      var searchEl = doc.getElementById("pgRecordsSearch");
-      if (searchEl && doc.activeElement !== searchEl) searchEl.value = state.records.search || "";
-      var typeEl = doc.getElementById("pgRecordsType");
-      if (typeEl) typeEl.value = state.records.type || "";
-      var sortEl = doc.getElementById("pgRecordsSort");
-      if (sortEl) sortEl.value = state.records.sort || "newest";
-      renderList();
-    }
-
-    function bind() {
-      if (!page) return;
-      if (!state.ui.recordsOpen && !built) render();
-    }
-
-    return { render: render, bind: bind };
-  }
-
-  global.JzoPaperRecordsUi = { create: create };
-})(window);
+}).join(""); }
+function render() { if (!page) return; page.hidden = !state.ui.recordsOpen; if (!state.ui.recordsOpen) return; buildSkeleton(); var searchEl = doc.getElementById("pgRecordsSearch"); if (searchEl && doc.activeElement !== searchEl) searchEl.value = state.records.search || "";
+var typeEl = doc.getElementById("pgRecordsType"); if (typeEl) typeEl.value = state.records.type || ""; var sortEl = doc.getElementById("pgRecordsSort"); if (sortEl) sortEl.value = state.records.sort || "newest"; renderList(); }
+function bind() { if (!page) return; if (!state.ui.recordsOpen && !built) render(); }
+return { render: render, bind: bind }; }
+global.JzoPaperRecordsUi = { create: create }; })(window);

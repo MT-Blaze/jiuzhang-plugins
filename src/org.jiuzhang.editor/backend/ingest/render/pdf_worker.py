@@ -1,21 +1,11 @@
-"""PDFium 子进程入口：只干一件事，把结果写成 JSON，崩了就让进程死。
-
-由 `pdf_isolation.run_pdf_job` 以 `python pdf_worker.py <包名> <backend目录> <job.json>`
-启动。这里刻意**不 import 插件包的 __init__**（那会把整条 API 路由都拉起来）：
-只装配一个同名的空包，按正常 import 规则加载 `ingest.render.pdf_jobs`，
-子进程启动快，崩溃面也小。
-"""
-
+'PDFium 子进程入口：只干一件事，把结果写成 JSON，崩了就让进程死。'
 from __future__ import annotations
-
 import importlib
 import json
 import sys
 import types
 from pathlib import Path
 from typing import Any
-
-
 def _install_package(name: str, root: str) -> None:
     """按动态包名装配空包：后端在运行时叫 jzo_plugin_backend_<id>，不能写死。"""
     package = types.ModuleType(name)
@@ -23,22 +13,16 @@ def _install_package(name: str, root: str) -> None:
     package.__package__ = name
     package.__file__ = str(Path(root) / "__init__.py")
     sys.modules[name] = package
-
-
 def _marker(path: str):
     """把「现在在哪一页、哪一步」写进进度文件：崩了主进程好报页码。"""
     target = Path(path)
-
     def mark(page: int, phase: str) -> None:
         try:
             target.write_text(json.dumps({"page": int(page), "phase": str(phase)}),
                               encoding="utf-8")
         except OSError:
             pass
-
     return mark
-
-
 def main(argv: list[str]) -> int:
     if len(argv) < 4:
         sys.stderr.write("用法：pdf_worker.py <包名> <backend目录> <job.json>\n")
@@ -52,7 +36,8 @@ def main(argv: list[str]) -> int:
     jobs = importlib.import_module(package_name + ".ingest.render.pdf_jobs")
     operation = str(job.get("op") or "")
     if operation == "pages":
-        payload = jobs.render_pages_raw(data, out_dir, progress)
+        payload = jobs.render_pages_raw(data, out_dir, progress,
+                                        bool(job.get("include_regions", True)))
     elif operation == "text_health":
         payload = jobs.text_health_raw(data)
     elif operation == "page_lines":
@@ -86,7 +71,5 @@ def main(argv: list[str]) -> int:
     Path(job["result"]).write_text(
         json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return 0
-
-
 if __name__ == "__main__":
     sys.exit(main(sys.argv))

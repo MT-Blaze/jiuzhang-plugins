@@ -15,7 +15,7 @@ from jzo_plugin_sdk import documents as sdk_docs
 from jzo_plugin_sdk.contract import normalize_difficulty
 from jzo_plugin_sdk.errors import BankConflict, BankImportError
 
-from . import compat_doc, compat_ext, writer
+from . import compat_cache, compat_doc, compat_ext, paths, writer
 from .compat_store import _clean, _prepare, _session, _status, _store_snapshots
 
 MAX_PAGE_SIZE = 200
@@ -45,11 +45,17 @@ def _resolve_dim_ids(conn: sqlite3.Connection, table: str, value: str,
         return set()
     if raw.isdigit():
         return {int(raw)}
-    for column in columns:
-        rows = _fetch_all(conn, f"SELECT id FROM {table} WHERE {column} = ?", (raw,))
-        if rows:
-            return {int(row[0]) for row in rows}
-    return set()
+    sig = compat_cache.signature(conn)
+
+    def build() -> set[int]:
+        for column in columns:
+            rows = _fetch_all(conn, f"SELECT id FROM {table} WHERE {column} = ?", (raw,))
+            if rows:
+                return {int(row[0]) for row in rows}
+        return set()
+
+    return compat_cache.cached(
+        "resolve_dim", (sig, table, raw, columns), build, max_entries=512)
 
 
 def _fetch_all(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) -> list:
@@ -59,13 +65,28 @@ def _fetch_all(conn: sqlite3.Connection, sql: str, params: tuple | list = ()) ->
         return []
 
 
+def _chapter_children(conn: sqlite3.Connection) -> dict[int, list[int]]:
+    sig = compat_cache.signature(conn)
+
+    def build() -> dict[int, list[int]]:
+        rows = _fetch_all(conn, "SELECT id, parent_id FROM dim_textbook_chapters")
+        children: dict[int, list[int]] = {}
+        for row in rows:
+            parent = int(row[1]) if row[1] is not None else None
+            if parent is not None:
+                children.setdefault(parent, []).append(int(row[0]))
+        return children
+
+    return compat_cache.cached("chapter_children", (sig,), build)
+
+
 def _chapter_subtree(conn: sqlite3.Connection, seeds: set[int]) -> set[int]:
-    rows = _fetch_all(conn, "SELECT id, parent_id FROM dim_textbook_chapters")
-    children: dict[int, list[int]] = {}
-    for row in rows:
-        parent = int(row[1]) if row[1] is not None else None
-        if parent is not None:
-            children.setdefault(parent, []).append(int(row[0]))
+    sig = compat_cache.signature(conn)
+    key = (sig, tuple(sorted(seeds)))
+    cached = compat_cache.get("chapter_subtree", key)
+    if cached is not None:
+        return set(cached)
+    children = _chapter_children(conn)
     found = set(seeds)
     stack = list(seeds)
     while stack:
@@ -74,6 +95,42 @@ def _chapter_subtree(conn: sqlite3.Connection, seeds: set[int]) -> set[int]:
             if child not in found:
                 found.add(child)
                 stack.append(child)
+    compat_cache.put("chapter_subtree", key, frozenset(found))
+    return found
+
+
+def _knowledge_children(conn: sqlite3.Connection) -> dict[int, list[int]]:
+    sig = compat_cache.signature(conn)
+
+    def build() -> dict[int, list[int]]:
+        rows = _fetch_all(conn, "SELECT id, parent_id FROM dim_knowledge_points")
+        children: dict[int, list[int]] = {}
+        for row in rows:
+            parent = int(row[1]) if row[1] is not None else None
+            if parent is not None:
+                children.setdefault(parent, []).append(int(row[0]))
+        return children
+
+    return compat_cache.cached("knowledge_children", (sig,), build)
+
+
+def _knowledge_subtree(conn: sqlite3.Connection, seeds: set[int]) -> set[int]:
+    """知识点父节点命中时连带其下所有子节点（任一层级可选、父级包含子级）。"""
+    sig = compat_cache.signature(conn)
+    key = (sig, tuple(sorted(seeds)))
+    cached = compat_cache.get("knowledge_subtree", key)
+    if cached is not None:
+        return set(cached)
+    children = _knowledge_children(conn)
+    found = set(seeds)
+    stack = list(seeds)
+    while stack:
+        current = stack.pop()
+        for child in children.get(current, ()):
+            if child not in found:
+                found.add(child)
+                stack.append(child)
+    compat_cache.put("knowledge_subtree", key, frozenset(found))
     return found
 
 
@@ -104,17 +161,38 @@ def _resolve_chapters(conn: sqlite3.Connection, value: str,
 def _points_of_chapters(conn: sqlite3.Connection, chapter_ids: set[int]) -> set[int]:
     if not chapter_ids:
         return set()
-    rows = _fetch_all(
-        conn,
-        "SELECT knowledge_point_id FROM chapter_knowledge_map WHERE chapter_id IN ("
-        + ",".join("?" for _ in chapter_ids) + ")",
-        tuple(sorted(chapter_ids)),
-    )
-    return {int(row[0]) for row in rows}
+    sig = compat_cache.signature(conn)
+    ordered = tuple(sorted(chapter_ids))
+
+    def build() -> set[int]:
+        rows = _fetch_all(
+            conn,
+            "SELECT knowledge_point_id FROM chapter_knowledge_map WHERE chapter_id IN ("
+            + ",".join("?" for _ in ordered) + ")",
+            ordered,
+        )
+        return {int(row[0]) for row in rows}
+
+    return compat_cache.cached(
+        "chapter_points", (sig, ordered), build, max_entries=256)
 
 
 def _knowledge_scope(conn: sqlite3.Connection, *, topic: str, chapter: str,
                      textbook: str) -> set[int] | None:
+    if not (topic or chapter or textbook):
+        return None
+    sig = compat_cache.signature(conn)
+    key = (sig, str(topic or "").strip()[:100], str(chapter or "").strip()[:100],
+           str(textbook or "").strip()[:100])
+    return compat_cache.cached(
+        "knowledge_scope", key,
+        lambda: _knowledge_scope_uncached(conn, topic=topic, chapter=chapter,
+                                          textbook=textbook),
+        max_entries=256)
+
+
+def _knowledge_scope_uncached(conn: sqlite3.Connection, *, topic: str, chapter: str,
+                              textbook: str) -> set[int] | None:
     """教材册次 / 章节 / 知识点 → 命中的知识点 id 集合（交集）。
 
     知识点即考点：任一关联命中即算，没有主 / 辅角色之分。
@@ -153,7 +231,7 @@ def _knowledge_scope(conn: sqlite3.Connection, *, topic: str, chapter: str,
             conn, "dim_knowledge_points", topic, ("code", "name"))
         if not point_ids:
             return set()
-        scopes.append(point_ids)
+        scopes.append(_knowledge_subtree(conn, point_ids))
     if not scopes:
         return None
     return set.intersection(*scopes)
@@ -169,13 +247,34 @@ def _module_filter(conn: sqlite3.Connection, module: str, module_id: Any) -> int
     name = str(module or "").strip()
     if not name:
         return None
-    row = _one(conn, "SELECT id FROM dim_modules WHERE name = ? OR code = ? LIMIT 1",
-               (name[:64], name[:64]))
-    return int(row[0]) if row is not None else -1
+    sig = compat_cache.signature(conn)
+
+    def build() -> int:
+        row = _one(conn, "SELECT id FROM dim_modules WHERE name = ? OR code = ? LIMIT 1",
+                   (name[:64], name[:64]))
+        return int(row[0]) if row is not None else -1
+
+    return compat_cache.cached("module_filter", (sig, name[:64]), build, max_entries=256)
 
 
 def _term_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[Any]]:
-    """单个关键词：``#题号`` 只查题号 / 题目 id，其余查题干、解析、来源、标签等。"""
+    raw = term.strip()
+    sig = compat_cache.signature(conn)
+    key = (sig, raw[:MAX_SEARCH])
+    hit = compat_cache.get("term_clauses", key)
+    if hit is not None:
+        return list(hit[0]), list(hit[1])
+    clauses, params = _term_clauses_uncached(conn, term)
+    compat_cache.put("term_clauses", key, (tuple(clauses), tuple(params)), max_entries=512)
+    return clauses, params
+
+
+def _term_clauses_uncached(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[Any]]:
+    """单个关键词：``#题号`` 只查题号 / 题目 id，其余查题干、解析、来源、标签等。
+
+    用非相关 ``IN (SELECT ...)`` 代替逐行 EXISTS：子查询只算一次，SQLite 可走
+    ``(namespace, ext_key, ext_value)`` 等索引，避免对每个候选题目重复探测从表。
+    """
     raw = term.strip()
     if raw.startswith("#") and len(raw) > 1:
         number = raw[1:][:20]
@@ -191,19 +290,19 @@ def _term_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[
     parts = [
         "s.stem LIKE ? ESCAPE '\\'",
         "q.id = ?",
-        "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-        " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')",
-        "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-        " AND e.namespace = ? AND e.ext_key = 'paper_title'"
-        " AND e.ext_value LIKE ? ESCAPE '\\')",
-        "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-        " AND e.namespace = ? AND e.ext_key LIKE 'school_ids.%'"
-        " AND e.ext_value IN (SELECT code FROM dim_schools"
+        "q.id IN (SELECT question_id FROM question_extensions"
+        " WHERE namespace = ? AND ext_value LIKE ? ESCAPE '\\')",
+        "q.id IN (SELECT question_id FROM question_extensions"
+        " WHERE namespace = ? AND ext_key = 'paper_title'"
+        " AND ext_value LIKE ? ESCAPE '\\')",
+        "q.id IN (SELECT question_id FROM question_extensions"
+        " WHERE namespace = ? AND ext_key LIKE 'school_ids.%'"
+        " AND ext_value IN (SELECT code FROM dim_schools"
         " WHERE name LIKE ? ESCAPE '\\' OR short_name LIKE ? ESCAPE '\\'))",
-        "EXISTS (SELECT 1 FROM question_answers qa WHERE qa.question_id = q.id"
-        " AND qa.answer_content LIKE ? ESCAPE '\\')",
-        "EXISTS (SELECT 1 FROM question_solutions qs WHERE qs.question_id = q.id"
-        " AND qs.content LIKE ? ESCAPE '\\')",
+        "q.id IN (SELECT question_id FROM question_answers"
+        " WHERE answer_content LIKE ? ESCAPE '\\')",
+        "q.id IN (SELECT question_id FROM question_solutions"
+        " WHERE content LIKE ? ESCAPE '\\')",
     ]
     params: list[Any] = [like, raw[:80], compat_ext.EXT_TAGS_KEY, like,
                          compat_ext.SOURCE_NS, like, compat_ext.SOURCE_NS, like, like,
@@ -231,8 +330,8 @@ def _term_clauses(conn: sqlite3.Connection, term: str) -> tuple[list[str], list[
             school_ids))
     if exam_ids:
         marks = ",".join("?" for _ in exam_ids)
-        parts.append("EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
-                     " AND se.exam_id IN (" + marks + "))")
+        parts.append("s.id IN (SELECT stem_id FROM stem_exams"
+                     " WHERE exam_id IN (" + marks + "))")
         params.extend(sorted(exam_ids))
     return ["(" + " OR ".join(parts) + ")"], params
 
@@ -249,6 +348,18 @@ def _search_clauses(conn: sqlite3.Connection, search: str) -> tuple[list[str], l
         clauses.extend(part_clauses)
         params.extend(part_params)
     return clauses, params
+
+
+def _code_id(conn: sqlite3.Connection, table: str, code: str) -> int:
+    """字典 code → id：整表映射按库指纹缓存，避免每次筛选题都点查。"""
+    sig = compat_cache.signature(conn)
+
+    def build() -> dict[str, int]:
+        return {str(row[0]): int(row[1])
+                for row in _fetch_all(conn, "SELECT code, id FROM " + table)}
+
+    mapping = compat_cache.cached("code_ids", (sig, table), build)
+    return mapping.get(str(code), -1)
 
 
 RULE_FIELDS = ("all", "stem", "answer", "solution", "source", "tags")
@@ -293,37 +404,37 @@ def _rule_clauses(conn: sqlite3.Connection, raw_rules: Any) -> tuple[list[str], 
             inner, inner_params = ["s.stem LIKE ? ESCAPE '\\'"], [like]
         elif field == "answer":
             inner = [
-                "(EXISTS (SELECT 1 FROM question_answers qa WHERE qa.question_id = q.id"
-                " AND qa.answer_content LIKE ? ESCAPE '\\')"
-                " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\'))"
+                "(q.id IN (SELECT question_id FROM question_answers"
+                " WHERE answer_content LIKE ? ESCAPE '\\')"
+                " OR q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_value LIKE ? ESCAPE '\\'))"
             ]
             inner_params = [like, compat_ext.ANSWER_NS, like]
         elif field == "solution":
             inner = [
-                "(EXISTS (SELECT 1 FROM question_solutions qs WHERE qs.question_id = q.id"
-                " AND qs.content LIKE ? ESCAPE '\\')"
-                " OR EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\'))"
+                "(q.id IN (SELECT question_id FROM question_solutions"
+                " WHERE content LIKE ? ESCAPE '\\')"
+                " OR q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_value LIKE ? ESCAPE '\\'))"
             ]
             inner_params = [like, compat_ext.ANSWER_NS, like]
         elif field == "source":
             inner = [
-                "(EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
-                " OR EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
-                " AND se.exam_id IN (SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'"
+                "(q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_value LIKE ? ESCAPE '\\')"
+                " OR s.id IN (SELECT stem_id FROM stem_exams WHERE exam_id IN"
+                " (SELECT id FROM exams WHERE name LIKE ? ESCAPE '\\'"
                 " OR file_name LIKE ? ESCAPE '\\'))"
-                " OR EXISTS (SELECT 1 FROM stem_exams se WHERE se.stem_id = s.id"
-                " AND se.exam_id IN (SELECT em.exam_id FROM exam_school_map em"
-                " WHERE em.school_id IN (SELECT id FROM dim_schools WHERE name LIKE ? ESCAPE '\\'"
+                " OR s.id IN (SELECT stem_id FROM stem_exams WHERE exam_id IN"
+                " (SELECT em.exam_id FROM exam_school_map em WHERE em.school_id IN"
+                " (SELECT id FROM dim_schools WHERE name LIKE ? ESCAPE '\\'"
                 " OR short_name LIKE ? ESCAPE '\\'))))"
             ]
             inner_params = [compat_ext.SOURCE_NS, like, like, like, like, like]
         else:  # tags
             inner = [
-                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_value LIKE ? ESCAPE '\\')"
+                "q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_value LIKE ? ESCAPE '\\')"
             ]
             inner_params = [compat_ext.EXT_TAGS_KEY, like]
         condition = "(" + " AND ".join(inner) + ")"
@@ -348,40 +459,40 @@ def _build_where(
     search: str,
     flag: str = "",
     rules: Any = "",
+    scope: set[int] | None = None,
+    scope_ready: bool = False,
+    embed_scope: bool = False,
 ) -> tuple[list[str], list[Any]]:
     where = ["q.deleted_at IS NULL", "s.deleted_at IS NULL"]
     params: list[Any] = []
     if difficulty and difficulty != "全部":
         code = str(normalize_difficulty(difficulty) or difficulty)[:8]
-        row = _one(conn, "SELECT id FROM dict_difficulties WHERE code = ?", (code,))
         where.append("q.difficulty_id = ?")
-        params.append(int(row[0]) if row is not None else -1)
+        params.append(_code_id(conn, "dict_difficulties", code))
     if question_type and question_type != "全部":
-        row = _one(conn, "SELECT id FROM dict_question_types WHERE code = ?",
-                   (question_type[:32],))
         where.append("s.format_id = ?")
-        params.append(int(row[0]) if row is not None else -1)
+        params.append(_code_id(conn, "dict_question_types", question_type[:32]))
     module_value = _module_filter(conn, module, module_id)
     if module_value is not None:
         where.append("s.module_id = ?")
         params.append(module_value)
     if grade and grade != "全部":
         where.append(
-            "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-            " AND e.namespace = ? AND e.ext_key = 'grade' AND e.ext_value = ?)"
+            "q.id IN (SELECT question_id FROM question_extensions"
+            " WHERE namespace = ? AND ext_key = 'grade' AND ext_value = ?)"
         )
         params.extend([compat_ext.EXT_GRADE_KEY, grade[:20]])
-    scope = _knowledge_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
+    if not scope_ready:
+        scope = _knowledge_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
     if scope is not None:
         if not scope:
             where.append("0")
-        else:
+        elif not embed_scope:
             ordered = sorted(scope)[:800]
             marks = ",".join("?" for _ in ordered)
             where.append(
-                "EXISTS (SELECT 1 FROM question_knowledge_map qkm"
-                " WHERE qkm.question_id = q.id AND qkm.knowledge_point_id IN ("
-                + marks + "))"
+                "q.id IN (SELECT question_id FROM question_knowledge_map"
+                " WHERE knowledge_point_id IN (" + marks + "))"
             )
             params.extend(ordered)
     term = _clean(search, MAX_SEARCH)
@@ -395,20 +506,54 @@ def _build_where(
     if flag:
         if flag == "any":
             where.append(
-                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_key LIKE 'flags.%')"
+                "q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_key LIKE 'flags.%')"
             )
             params.append(compat_ext.EXT_MIGRATION_KEY)
         elif flag in compat_ext.REVIEW_FLAGS:
             where.append(
-                "EXISTS (SELECT 1 FROM question_extensions e WHERE e.question_id = q.id"
-                " AND e.namespace = ? AND e.ext_key LIKE 'flags.%' AND e.ext_value = ?)"
+                "q.id IN (SELECT question_id FROM question_extensions"
+                " WHERE namespace = ? AND ext_key LIKE 'flags.%' AND ext_value = ?)"
             )
             params.extend([compat_ext.EXT_MIGRATION_KEY, flag])
         else:
             raise BankConflict(
                 f"未知审核标记 {flag!r}，只认 any/{'/'.join(compat_ext.REVIEW_FLAGS)}")
     return where, params
+
+
+def _is_unfiltered(grade: str, difficulty: str, question_type: str, module: str,
+                   module_id: Any, chapter: str, textbook: str, topic: str,
+                   search: str, parsed_rules: list, flag: str) -> bool:
+    return not (
+        (grade and grade != "全部")
+        or (difficulty and difficulty != "全部")
+        or (question_type and question_type != "全部")
+        or module or module_id or chapter or textbook or topic
+        or str(search or "").strip() or parsed_rules or flag
+    )
+
+
+def _active_total(conn: sqlite3.Connection, sig: tuple) -> int:
+    """未筛选题量：先数活题，再减去题干已软删的活题（后者走 partial index）。"""
+    def build() -> int:
+        total = int(conn.execute(
+            "SELECT COUNT(*) FROM questions WHERE deleted_at IS NULL").fetchone()[0])
+        hidden = int(conn.execute(
+            "SELECT COUNT(*) FROM questions q WHERE q.deleted_at IS NULL"
+            " AND q.stem_id IN (SELECT id FROM stems WHERE deleted_at IS NOT NULL)"
+        ).fetchone()[0])
+        return total - hidden
+    return compat_cache.cached("active_total", (sig,), build)
+
+
+def _list_count(conn: sqlite3.Connection, sig: tuple, clause: str,
+                params: list[Any], *, join_sql: str = JOIN) -> int:
+    key = (sig, join_sql, clause, tuple(params))
+    def build() -> int:
+        return int(conn.execute(
+            "SELECT COUNT(*) FROM " + join_sql + clause, params).fetchone()[0])
+    return compat_cache.cached("list_count", key, build, max_entries=512)
 
 
 def list_questions(
@@ -429,24 +574,85 @@ def list_questions(
 ) -> tuple[list[dict[str, Any]], int]:
     page = max(1, int(page))
     page_size = max(1, min(int(page_size), MAX_PAGE_SIZE))
+    parsed_rules = parse_rules(rules)
+    sig = compat_cache.file_signature(paths.engine_db_path())
+    cache_key = (
+        sig, grade, difficulty, question_type, module, repr(module_id), chapter,
+        textbook, topic, str(search or ""), tuple(parsed_rules), flag, page, page_size,
+    )
+    hit = compat_cache.get("list_result", cache_key)
+    if hit is not None:
+        items, total = hit
+        return list(items), total
     with _session() as conn:
         if not compat_doc.has_stems(conn):
             return [], 0
+        offset = (page - 1) * page_size
+        if _is_unfiltered(grade, difficulty, question_type, module, module_id,
+                          chapter, textbook, topic, search, parsed_rules, flag):
+            total = _active_total(conn, compat_cache.signature(conn))
+            try:
+                rows = conn.execute(
+                    "SELECT q.* FROM questions q INDEXED BY ix_questions_active_id"
+                    " JOIN stems s ON s.id = q.stem_id"
+                    " WHERE q.deleted_at IS NULL AND s.deleted_at IS NULL"
+                    " ORDER BY q.id LIMIT ? OFFSET ?",
+                    [page_size, offset],
+                ).fetchall()
+            except sqlite3.Error:
+                rows = conn.execute(
+                    "SELECT q.* FROM " + JOIN +
+                    " WHERE q.deleted_at IS NULL AND s.deleted_at IS NULL"
+                    " ORDER BY q.id LIMIT ? OFFSET ?",
+                    [page_size, offset],
+                ).fetchall()
+            snapshot = compat_cache.get("snapshot_docs", (compat_cache.signature(conn),))
+            if snapshot is not None:
+                items = list(snapshot[offset:offset + page_size])
+            else:
+                items = compat_doc.assemble(conn, rows)
+            compat_cache.put("list_result", cache_key, (items, total))
+            return items, total
+        scope = _knowledge_scope(conn, topic=topic, chapter=chapter, textbook=textbook)
+        embed_scope = bool(scope) and len(scope) <= 800
         where, params = _build_where(
             conn, grade=grade, difficulty=difficulty, question_type=question_type,
             module=module, module_id=module_id,
             chapter=chapter, textbook=textbook, topic=topic, search=search,
-            rules=rules, flag=flag,
+            rules=rules, flag=flag, scope=scope, scope_ready=True,
+            embed_scope=embed_scope,
         )
+        join_sql = JOIN
+        if embed_scope:
+            ordered = sorted(scope)
+            marks = ",".join("?" for _ in ordered)
+            join_sql = (
+                "(SELECT DISTINCT question_id AS qid FROM question_knowledge_map"
+                " WHERE knowledge_point_id IN (" + marks + ")) k"
+                " CROSS JOIN questions q ON q.id = k.qid"
+                " CROSS JOIN stems s ON s.id = q.stem_id"
+            )
+            params = [*ordered, *params]
         clause = " WHERE " + " AND ".join(where)
-        total = int(conn.execute(
-            "SELECT COUNT(*) FROM " + JOIN + clause, params
-        ).fetchone()[0])
-        rows = conn.execute(
-            "SELECT q.* FROM " + JOIN + clause + " ORDER BY q.id LIMIT ? OFFSET ?",
-            [*params, page_size, (page - 1) * page_size],
-        ).fetchall()
-        return compat_doc.assemble(conn, rows), total
+        inner_sig = compat_cache.signature(conn)
+        terms = [item for item in re.split(r"\s+", str(search or "").strip()) if item]
+        if parsed_rules or len(terms) > 1:
+            rows = conn.execute(
+                "SELECT q.*, COUNT(*) OVER() AS _total FROM " + join_sql + clause
+                + " ORDER BY q.id LIMIT ? OFFSET ?",
+                [*params, page_size, offset],
+            ).fetchall()
+            total = int(rows[0]["_total"]) if rows else _list_count(
+                conn, inner_sig, clause, params, join_sql=join_sql)
+        else:
+            total = _list_count(conn, inner_sig, clause, params, join_sql=join_sql)
+            rows = conn.execute(
+                "SELECT q.* FROM " + join_sql + clause + " ORDER BY q.id LIMIT ? OFFSET ?",
+                [*params, page_size, offset],
+            ).fetchall()
+        items = compat_doc.assemble(conn, rows)
+        compat_cache.put("list_result", cache_key, (items, total))
+        return items, total
 
 
 def export_documents() -> list[dict[str, Any]]:

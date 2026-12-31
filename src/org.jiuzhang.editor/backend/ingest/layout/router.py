@@ -1,32 +1,13 @@
-"""版面引擎总调度：自动走瀑布，选了谁就只走谁（2026-11-18 主公拍板）。
-
-- 自动：图片卷 OCR 主路优先（D7），不达标退回 python → yolo → cloud 瀑布；
-- 具体档：引擎名单与要走的步骤全由插件 catalog 声明（plan_layout／
-  aliases_layout），底座只认步骤实现名、不认模型；目录缺失一律归自动。
-
-具体档失败 ok=False 显性化，不级联、不偷换；旧引擎名经 catalog 别名兼容映射。
-每一级都返回同一个 JSON 结构：``{ok, engine, pages, columns, detail}``；
-``pages`` 是 ``{页码: [题块]}``，题块字段与 ``render.service`` 完全一致。
-各级实现由调用方注入，测试不必真的起 YOLO 或云端。
-"""
-
+'版面引擎总调度：自动走瀑布，选了谁就只走谁（2026-11-18 主公拍板）。'
 from __future__ import annotations
-
 import inspect
 from typing import Any, Callable
-
 LAYOUT_AUTO = "auto"
-# 自动永远从 python 起；具体档队列由 catalog 的 plan_layout 数据声明。
 _AUTO_PLAN = ("python", "cloud")
-
-
 def _layout_entries() -> list[dict[str, Any]]:
     from .. import registry
-
     return [item for item in registry.catalog()
             if str(item.get("capability") or "") in ("layout", "both")]
-
-
 def normalize_engine(value: Any) -> str:
     """前端交来的引擎名 → 目录内的一个；认不出就当自动，绝不猜。"""
     text = str(value or "").strip().lower()
@@ -39,8 +20,6 @@ def normalize_engine(value: Any) -> str:
         if text in [str(alias).lower() for alias in item.get("aliases_layout") or []]:
             return entry_id
     return LAYOUT_AUTO
-
-
 def plan(engine: Any) -> tuple[str, ...]:
     """本次选择要依次尝试的引擎队列；具体档队列来自 catalog 数据。"""
     picked = normalize_engine(engine)
@@ -50,33 +29,21 @@ def plan(engine: Any) -> tuple[str, ...]:
         if str(item["id"]) == picked:
             return tuple(str(step) for step in item.get("plan_layout") or [])
     return ()
-
-
 def default_providers() -> dict[str, Callable[[dict[str, Any]], Any]]:
     """默认实现按需导入：各子模块共用同一份请求结构，互不依赖。"""
     from . import cloud as layout_cloud, python as layout_python
-
     return {
         "python": layout_python.detect,
         "cloud": layout_cloud.detect,
     }
-
-
 async def run_scan(name: str, data: bytes, pages: list[dict[str, Any]],
                    engine: str = LAYOUT_AUTO,
                    health: dict[str, Any] | None = None,
                    providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None,
                    on_crash: Any = None) -> dict[str, Any]:
-    """自动档：图片型卷 OCR 主路优先（决策台账 D7），不达标才退回原版面瀑布。
-
-    具体档：跳过主路判断，只跑选中的那一级，失败显性化。
-    on_crash 一路透传给 OCR 页图渲染与各引擎：PDFium 子进程崩了记 pdf_crash，
-    版面降级到下一级，别的文件照跑。
-    """
+    '自动档：图片型卷 OCR 主路优先（决策台账 D7），不达标才退回原版面瀑布。'
     picked = normalize_engine(engine)
     return await run(name, data, pages, picked, providers, on_crash=on_crash)
-
-
 async def run(name: str, data: bytes, pages: list[dict[str, Any]],
               engine: str = LAYOUT_AUTO,
               providers: dict[str, Callable[[dict[str, Any]], Any]] | None = None,

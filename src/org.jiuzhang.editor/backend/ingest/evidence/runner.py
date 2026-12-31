@@ -1,22 +1,11 @@
-"""原页证据复核编排：本地发现疑点 → 准备原页裁剪 → 独立 VLM 复核 → 落库回填。
-
-原则（参考 mathbank/import_review.py）：证据是**诊断，不是入库门禁**。
-- 题目先照常进池可审；后台线程复核完毕只回填 ``evidence_reviews`` 与 route 诊断；
-- 无视觉模型/未配置账号/页图缺失/超时/超预算/取消一律优雅跳过并记 warning，不阻断批次；
-- 上限：单题最多 ``MAX_PER_ITEM`` 项、单批 ``MAX_PER_BATCH`` 项、单批最多
-  ``MAX_CALLS`` 次模型调用与 ``MAX_IMAGES`` 张图、总墙钟 ``BUDGET_SECONDS`` 秒；
-- 模型只给证据与建议，**绝不自动覆盖题目正文**；老师采用/忽略走独立 decision 字段。
-"""
-
+'原页证据复核编排：本地发现疑点 → 准备原页裁剪 → 独立 VLM 复核 → 落库回填。'
 from __future__ import annotations
-
 import asyncio
 import logging
 import os
 import threading
 import time
 from typing import Any
-
 from ...ai.platform import center as ai_center
 from ...pending import service as pending_service
 from ...pending.db import PendingNotFound, BATCH_ID_RE, PENDING_ID_RE
@@ -24,9 +13,7 @@ from . import crops as evidence_crops
 from . import findings as evidence_findings
 from . import reviewer as evidence_reviewer
 from . import store as evidence_store
-
 logger = logging.getLogger(__name__)
-
 ENABLED_ENV = "JZO_EVIDENCE_REVIEW"
 MAX_PER_ITEM = 5
 MAX_PER_BATCH = 20
@@ -35,50 +22,36 @@ MAX_IMAGES = 16
 BUDGET_SECONDS = 120.0
 CALL_TIMEOUT = 90.0
 MAX_OUTPUT_EXCERPT = 4000
-
 _TOKENS: dict[str, "CancelToken"] = {}
 _TOKENS_LOCK = threading.Lock()
-
-
 class CancelToken:
     def __init__(self) -> None:
         self.cancelled = False
         self.reason = ""
-
     def cancel(self, reason: str = "cancelled") -> None:
         self.cancelled = True
         self.reason = reason or "cancelled"
-
-
 def _env_int(name: str, default: int, low: int, high: int) -> int:
     try:
         value = int(str(os.environ.get(name) or "").strip())
     except (TypeError, ValueError):
         return default
     return min(max(value, low), high)
-
-
 def _env_float(name: str, default: float, low: float, high: float) -> float:
     try:
         value = float(str(os.environ.get(name) or "").strip())
     except (TypeError, ValueError):
         return default
     return min(max(value, low), high)
-
-
 def enabled() -> bool:
     raw = str(os.environ.get(ENABLED_ENV, "1") or "1").strip().lower()
     return raw not in ("0", "false", "off", "no")
-
-
 def _resolve_binding() -> Any | None:
     try:
         binding = ai_center.resolve_task("ocr")
     except Exception:  # noqa: BLE001 - 配置损坏按未配置处理
         return None
     return binding if getattr(binding, "is_configured", False) else None
-
-
 def _token_for(batch_id: str) -> CancelToken:
     with _TOKENS_LOCK:
         token = _TOKENS.get(batch_id)
@@ -86,14 +59,10 @@ def _token_for(batch_id: str) -> CancelToken:
             token = CancelToken()
             _TOKENS[batch_id] = token
         return token
-
-
 def _release_token(batch_id: str, token: CancelToken) -> None:
     with _TOKENS_LOCK:
         if _TOKENS.get(batch_id) is token:
             _TOKENS.pop(batch_id, None)
-
-
 def cancel_batch(batch_id: str) -> dict[str, Any]:
     """取消该批次在途复核；还未被消费的 pending 行一并标成 cancelled。"""
     target = str(batch_id or "").strip()
@@ -114,8 +83,6 @@ def cancel_batch(batch_id: str) -> dict[str, Any]:
     except Exception:  # noqa: BLE001
         logger.exception("取消原页复核时标记 pending 行失败：%s", target)
     return {"batch_id": target, "cancelled": bool(active or marked), "marked": marked}
-
-
 def _write_route(batch_id: str, summary: dict[str, Any]) -> None:
     try:
         route = pending_service.read_batch_route(batch_id)
@@ -123,12 +90,8 @@ def _write_route(batch_id: str, summary: dict[str, Any]) -> None:
         pending_service.set_batch_route(batch_id, route)
     except Exception:  # noqa: BLE001 - 诊断写不进去只记日志，不拦复核
         logger.warning("原页复核诊断写进批次 route 失败：%s", batch_id, exc_info=True)
-
-
 def _empty_summary(run_id: str = "", reason: str = "", status: str = "done") -> dict[str, Any]:
     return evidence_store.summarize_rows([], run_id=run_id, reason=reason, status=status)
-
-
 def _skip_summary_without_model(batch_id: str, reason: str) -> dict[str, Any]:
     """未配置视觉模型：本地规则仍发现疑点，但只留跳过诊断，不写模型调用。"""
     data = pending_service.list_batch_questions(batch_id)
@@ -145,8 +108,6 @@ def _skip_summary_without_model(batch_id: str, reason: str) -> dict[str, Any]:
     _write_route(batch_id, summary)
     logger.warning("原页证据复核跳过：%s（批次 %s，疑点 %d）", reason, batch_id, len(picked))
     return summary
-
-
 def _crop_page_images(batch_id: str, items: list[dict[str, Any]],
                       page_images: list[dict[str, Any]], finding: dict[str, Any],
                       *, require_pending: bool) -> dict[str, Any]:
@@ -166,13 +127,9 @@ def _crop_page_images(batch_id: str, items: list[dict[str, Any]],
         prepared = evidence_crops.prepare_crops(
             page_images, dict(finding, page_no=page_no), pending_id=pending_id)
     return prepared
-
-
 def _route_page_images(data: dict[str, Any]) -> list[dict[str, Any]]:
     pages = data.get("page_images")
     return pages if isinstance(pages, list) else []
-
-
 def _summary_reason(results: list[dict[str, Any]], *, binding_ok: bool,
                     cancelled: bool) -> tuple[str, str]:
     statuses = [row.get("status") for row in results]
@@ -194,8 +151,6 @@ def _summary_reason(results: list[dict[str, Any]], *, binding_ok: bool,
         if reasons:
             return "skipped", reasons[0]
     return "done", ""
-
-
 def _apply_result(row_id: str, finding: dict[str, Any], result: dict[str, Any],
                   crops: list[dict[str, Any]], model: str) -> dict[str, Any]:
     parsed = result.get("parsed") if isinstance(result, dict) else None
@@ -213,8 +168,6 @@ def _apply_result(row_id: str, finding: dict[str, Any], result: dict[str, Any],
         reason=str(parsed.get("reason") or ""),
         crops=crops, model=model,
         meta={"observed": str(parsed.get("observed") or "")[:4000]}) or {}
-
-
 def _row(finding: dict[str, Any], review_id: str, status: str, *,
          reason: str = "", crops: list[dict[str, Any]] | None = None,
          suggestion: str = "", evidence: str = "", model: str = "") -> dict[str, Any]:
@@ -224,8 +177,6 @@ def _row(finding: dict[str, Any], review_id: str, status: str, *,
         "model": model, "pending_id": str(finding.get("pending_id") or ""),
         "kind": str(finding.get("kind") or ""),
     }
-
-
 async def _review_loop(selected: list[dict[str, Any]], ids: list[str], *,
                        items: list[dict[str, Any]], page_images: list[dict[str, Any]],
                        binding: Any, client: Any, token: CancelToken,
@@ -308,8 +259,6 @@ async def _review_loop(selected: list[dict[str, Any]], ids: list[str], *,
                                        reason=str(result.get("error") or "复核失败"),
                                        crops=crops, model=model_name))
     return results
-
-
 def _run_review(batch_id: str, items: list[dict[str, Any]], page_images: list[dict[str, Any]],
                 route: dict[str, Any], selected: list[dict[str, Any]], *,
                 binding: Any, client: Any, token: CancelToken, run_id: str,
@@ -337,8 +286,6 @@ def _run_review(batch_id: str, items: list[dict[str, Any]], page_images: list[di
     if status in ("skipped", "cancelled"):
         logger.warning("原页证据复核未全部完成（%s）：批次 %s，%s", status, batch_id, reason)
     return summary, results
-
-
 def review_batch(batch_id: str, *, binding: Any = None, client: Any = None,
                  run_id: str = "", token: CancelToken | None = None,
                  reason: str = "") -> dict[str, Any]:
@@ -375,9 +322,6 @@ def review_batch(batch_id: str, *, binding: Any = None, client: Any = None,
     finally:
         if token is _TOKENS.get(text):
             _release_token(text, token)
-            # 未在注册表里的 token 由调用方持有，不在此摘除
-
-
 def review_item(pending_id: str, *, binding: Any = None, client: Any = None) -> dict[str, Any]:
     """手工改后重核：只重跑一道题的证据复核（不动其它题记录）。"""
     text = str(pending_id or "").strip()
@@ -419,14 +363,8 @@ def review_item(pending_id: str, *, binding: Any = None, client: Any = None) -> 
                 "summary": summary, "batch_summary": batch_summary, "items": rows}
     finally:
         _release_token("item:" + text, token)
-
-
 def queue_batch(batch_id: str) -> bool:
-    """录题主流程收口后的异步挂接：不阻塞、不抛异常、失败只记日志。
-
-    只在配置了视觉模型时起后台线程；未配置时同步记一条 skipped 诊断（有疑点才写），
-    让老师能在批次卡片 route 里看到「有 N 项疑点因未配视觉模型已跳过」。
-    """
+    '录题主流程收口后的异步挂接：不阻塞、不抛异常、失败只记日志。'
     if not enabled():
         return False
     target = str(batch_id or "").strip()
@@ -440,13 +378,11 @@ def queue_batch(batch_id: str) -> bool:
         except Exception:  # noqa: BLE001 - 排诊断失败不许影响录题
             logger.debug("原页复核自动跳过诊断未写入：%s", target, exc_info=True)
         return False
-
     def _thread_main() -> None:
         try:
             review_batch(target, binding=binding)
         except Exception:  # noqa: BLE001 - 后台复核失败只记日志，不拦录题
             logger.exception("原页证据复核后台线程失败：批次 %s", target)
-
     try:
         threading.Thread(target=_thread_main, name="jzo-evidence-review",
                          daemon=True).start()
@@ -454,8 +390,6 @@ def queue_batch(batch_id: str) -> bool:
     except Exception:  # noqa: BLE001
         logger.exception("原页证据复核线程起不来：批次 %s", target)
         return False
-
-
 def batch_payload(batch_id: str) -> dict[str, Any]:
     """读接口：批次全部复核记录 + 摘要（不抛 HTTP 异常，由 API 层转）。"""
     text = str(batch_id or "").strip()
@@ -475,8 +409,6 @@ def batch_payload(batch_id: str) -> dict[str, Any]:
     return {"batch_id": text, "summary": summary, "items": rows,
             "route_summary": route_summary,
             "total_items": len(data.get("items") or [])}
-
-
 def item_payload(pending_id: str) -> dict[str, Any]:
     text = str(pending_id or "").strip()
     if not PENDING_ID_RE.match(text):

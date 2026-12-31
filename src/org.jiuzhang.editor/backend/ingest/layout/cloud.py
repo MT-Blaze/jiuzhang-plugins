@@ -1,26 +1,16 @@
-"""云端版面兜底：把页图交给视觉模型，只换回题块坐标。
-
-它是瀑布流的最后一级，只在本地文本层与 YOLO 都探不出题块时才该被调用。
-模型只许回答「框在哪」，不许替代识别引擎写题干；没有可用账号时直接失败，
-绝不空跑一次出网。
-"""
-
+'云端版面兜底：把页图交给视觉模型，只换回题块坐标。'
 from __future__ import annotations
-
 import asyncio
 import base64
 import re
 from typing import Any
-
 from jzo_plugin_sdk import wire
 from ...pending import assets
 from ...ai.platform import center as ai_center
 from ...ai.platform.client import OpenAICompatibleProvider
-
 MAX_PAGES = 20
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 REQUEST_TIMEOUT = 120
-
 SYSTEM_PROMPT = r"""你是试卷版面分析器。看一张试卷页图，只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。
 格式：{"regions":[{"no":1,"x":0,"y":0,"w":100,"h":80}]}
 - 每道题一个框，按卷面阅读顺序编号（先左栏后右栏，栏内从上到下）。
@@ -28,12 +18,9 @@ SYSTEM_PROMPT = r"""你是试卷版面分析器。看一张试卷页图，只输
 - 框要覆盖题干、选项、答案与解析，但不许把相邻两题框进同一个框。
 - 看不清是否是一道题时就不要框；宁缺毋滥，绝不编造题块。
 """
-
 _FENCE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 _MIME = {".png": "image/png", ".jpg": "image/jpeg",
          ".jpeg": "image/jpeg", ".webp": "image/webp"}
-
-
 async def detect(request: dict[str, Any]) -> dict[str, Any]:
     """整卷 PDF 逐页交云端视觉模型探题块坐标（千分比）。"""
     binding = ai_center.resolve_task("ocr")
@@ -59,7 +46,6 @@ async def detect(request: dict[str, Any]) -> dict[str, Any]:
                 system_prompt=SYSTEM_PROMPT,
                 user_message="请只输出这一页的题块 JSON。",
                 temperature=0.0, max_tokens=2000, images=[image],
-                # 三种解析调用各用各的 task 与定位：版面探块带页号，日志里一眼认得出。
                 task="layout", spot="第 %d 页" % page_no,
                 reasoning_effort=str(getattr(binding, "reasoning_effort", "") or ""))
             content = _unwrap(str(result.get("content") or ""))
@@ -79,8 +65,6 @@ async def detect(request: dict[str, Any]) -> dict[str, Any]:
         "detail": (f"云端探出 {len(pages)} 页题块" if ok
                    else "云端没探出题块" + (("：" + "；".join(notes[:2])) if notes else "")),
     }
-
-
 def _unwrap(content: str) -> str:
     text = content.strip()
     fence = _FENCE.search(text)
@@ -88,8 +72,6 @@ def _unwrap(content: str) -> str:
         text = fence.group(1).strip()
     start, end = text.find("{"), text.rfind("}")
     return text[start:end + 1] if start >= 0 and end > start else text
-
-
 def _image_data_url(entry: dict[str, Any]) -> str:
     name = str(entry.get("name") or "").strip()
     if not name:
@@ -103,8 +85,6 @@ def _image_data_url(entry: dict[str, Any]) -> str:
     suffix = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else ""
     mime = _MIME.get(suffix, "image/png")
     return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
-
-
 def _regions_of(document: Any, width: float, height: float) -> list[dict[str, Any]]:
     raw = document.get("regions") if isinstance(document, dict) else None
     boxes: list[tuple[float, float, float, float]] = []
@@ -121,7 +101,6 @@ def _regions_of(document: Any, width: float, height: float) -> list[dict[str, An
         boxes.append((x, y, w, h))
     if not boxes:
         return []
-    # 千分比与像素两种口径都认：最大值不超过 1000 且存在小数/边界外的才按千分比换算。
     scaled = max(max(box[0] + box[2], box[1] + box[3]) for box in boxes) <= 1000.0
     regions: list[dict[str, Any]] = []
     for order, (x, y, w, h) in enumerate(boxes, start=1):
@@ -142,8 +121,6 @@ def _regions_of(document: Any, width: float, height: float) -> list[dict[str, An
     for order, region in enumerate(regions, start=1):
         region["no"] = order
     return regions
-
-
 def _fail(detail: str) -> dict[str, Any]:
     return {"ok": False, "engine": "cloud", "pages": {}, "columns": {},
             "detail": detail}

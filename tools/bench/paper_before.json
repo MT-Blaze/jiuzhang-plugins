@@ -1,0 +1,59 @@
+{
+  "host": "Windows-10-10.0.19045-SP0",
+  "xelatex": "E:\\texlive\\2026\\bin\\windows\\xelatex.EXE",
+  "payload_questions": 5,
+  "results": {
+    "compile_single": {
+      "cold_ms": 19161.22,
+      "hot_ms": 7.84,
+      "cold_xelatex_calls": 2,
+      "hot_xelatex_calls": 0,
+      "ok": true,
+      "cached_hot": true,
+      "pdf_bytes": 96635,
+      "tex_digest": "bf35a91fd408600f"
+    },
+    "compile_concurrent_same": {
+      "wall_ms": 27666.56,
+      "xelatex_calls": 8,
+      "all_ok": true,
+      "all_cached_flags": [
+        false,
+        false,
+        false,
+        false
+      ]
+    },
+    "preview_student": {
+      "cold_ms": 19268.61,
+      "hot_ms": 40.88,
+      "cold_cached": false,
+      "hot_cached": true,
+      "page_count": 2
+    },
+    "preview_render_page": {
+      "cold_ms": 228.28,
+      "hot_ms": 219.82,
+      "png_bytes": 155980,
+      "png_ok": true,
+      "same_bytes": true
+    },
+    "export_bundle": {
+      "cold_ms": 39545.43,
+      "hot_ms": 201.71,
+      "cold_xelatex_calls": 4,
+      "hot_xelatex_calls": 0,
+      "entries": [
+        "README.txt",
+        "images/img_bench.png",
+        "参考答案与解析.pdf",
+        "参考答案与解析.tex",
+        "学生版.docx",
+        "解析版.docx",
+        "试卷正文.pdf",
+        "试卷正文.tex"
+      ],
+      "ok": true
+    }
+  }
+}

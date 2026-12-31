@@ -146,17 +146,29 @@ def ensure_exam(
     )
     exam_id = find_exam_id(conn, key)
     region_id = _region_id_of(exam)
+    file_sha256 = str(getattr(exam, "file_sha256", None) or "").strip() or None
+    file_name = str(getattr(exam, "file_name", None) or "").strip()[:200] or None
+    file_size = getattr(exam, "file_size", None)
+    imported_at = str(getattr(exam, "imported_at", None) or "").strip() or None
+    source_batch_id = str(getattr(exam, "source_batch_id", None) or "").strip()[:64] or None
     if exam_id is not None:
         conn.execute(
             "UPDATE exams SET name = COALESCE(?, name), "
             "region_id = COALESCE(?, region_id), "
-            "exam_level_id = COALESCE(?, exam_level_id) WHERE id = ?",
-            (name, region_id, exam_level_id, exam_id),
+            "exam_level_id = COALESCE(?, exam_level_id), "
+            "file_sha256 = COALESCE(?, file_sha256), "
+            "file_name = COALESCE(?, file_name), "
+            "file_size = COALESCE(?, file_size), "
+            "imported_at = COALESCE(imported_at, ?), "
+            "source_batch_id = COALESCE(source_batch_id, ?) WHERE id = ?",
+            (name, region_id, exam_level_id, file_sha256, file_name, file_size,
+             imported_at or now_iso(), source_batch_id, exam_id),
         )
     else:
         columns = (
             "(name, year, region_id, exam_org_id, exam_level_id, month, exam_type_id, "
-            "mock_round, grade_id, semester, subject_id)"
+            "mock_round, grade_id, semester, subject_id, file_sha256, file_name, "
+            "file_size, imported_at, source_batch_id)"
         )
         values = [
             name,
@@ -170,9 +182,15 @@ def ensure_exam(
             exam.grade_id,
             exam.semester,
             exam.subject_id,
+            file_sha256,
+            file_name,
+            file_size,
+            imported_at or now_iso(),
+            source_batch_id,
         ]
         cursor = conn.execute(
-            "INSERT INTO exams " + columns + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO exams " + columns
+            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             values,
         )
         exam_id = int(cursor.lastrowid)

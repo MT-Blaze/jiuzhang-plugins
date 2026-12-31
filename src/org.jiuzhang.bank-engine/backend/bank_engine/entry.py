@@ -300,6 +300,21 @@ def _exam_level(
     return _text(raw.get("exam_level") or raw.get("level"), 32) or None
 
 
+def _source_batch(document: dict[str, Any]) -> dict[str, Any]:
+    """录题端在私有扩展里带来的批次溯源：批次号 / 原文件名 / 原文件 SHA-256。
+
+    契约根与 ``source`` 都不收批次号，只能走反向域名扩展；这里只读不写。
+    """
+    extensions = document.get("extensions")
+    slot = extensions.get(_EDITOR_EXTENSION) if isinstance(extensions, dict) else None
+    slot = slot if isinstance(slot, dict) else {}
+    return {
+        "source_batch_id": _text(slot.get("source_batch_id"), 64) or None,
+        "file_name": _text(slot.get("source_file_name"), 200) or None,
+        "file_sha256": _text(slot.get("source_file_sha256"), 64) or None,
+    }
+
+
 def _exam_from_source(
     conn: sqlite3.Connection,
     document: dict[str, Any],
@@ -307,6 +322,7 @@ def _exam_from_source(
     *,
     subject_id: int,
     grade_id: int | None,
+    batch_info: dict[str, Any] | None = None,
 ) -> tuple[NewExam | None, str | None]:
     """一条来源事实 → 一张卷（NewExam）；缺考试类型时不硬编假类型。"""
     exam_type = normalize_exam_type(raw.get("exam_type"))
@@ -327,11 +343,21 @@ def _exam_from_source(
     if semester not in (None, "上学期", "下学期"):
         semester = None
     exam_name = _text(raw.get("paper_title"), 120) or None
+    school_ids = _school_ids(conn, raw)
     exam_org = _text(
         raw.get("exam_org") or raw.get("exam_org_name")
         or raw.get("body") or raw.get("exam_subject") or raw.get("school"),
         120,
     ) or None
+    if not exam_org and school_ids:
+        # 学校按实体 ID 引用：来源里没带名称文本时，按 ID 从学校字典取当前全称。
+        row = conn.execute(
+            "SELECT name, short_name FROM dim_schools WHERE id = ?",
+            (school_ids[0],),
+        ).fetchone()
+        if row is not None:
+            exam_org = _text(row["name"] or row["short_name"], 120) or None
+    batch = batch_info if isinstance(batch_info, dict) else {}
     exam = NewExam(
         year=year,
         exam_level=_exam_level(conn, document, raw),
@@ -345,7 +371,10 @@ def _exam_from_source(
         grade_id=grade_id or DEFAULT_EXAM_GRADE_ID,
         exam_type=exam_type,
         question_no=_text(raw.get("question_no"), 20) or None,
-        school_ids=_school_ids(conn, raw),
+        school_ids=school_ids,
+        file_sha256=batch.get("file_sha256"),
+        file_name=batch.get("file_name"),
+        source_batch_id=batch.get("source_batch_id"),
     )
     return exam, exam_name
 
@@ -361,7 +390,8 @@ def _exam(
     if not isinstance(raw, dict):
         return None, None
     return _exam_from_source(conn, document, raw,
-                             subject_id=subject_id, grade_id=grade_id)
+                             subject_id=subject_id, grade_id=grade_id,
+                             batch_info=_source_batch(document))
 
 
 def _extension_meta(document: dict[str, Any]) -> tuple[int | None, str]:

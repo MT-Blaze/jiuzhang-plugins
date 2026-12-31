@@ -1,17 +1,8 @@
-"""块内第二刀：吞进上一题尾巴的无题号题，按选项结构补切成 N+1。
-
-只认「页尾块 + 块后首个显式题号恰好跳一号 + A–D 选项组之后恰好一条正文候选」
-同时成立的卷面；缺一条就原样不动，留给老师框选。题块坐标与页图同系（y 向下），
-跨页题号取自 ``lines_by_page``（OCR 行清单，同样 y 向下）。
-"""
-
+'块内第二刀：吞进上一题尾巴的无题号题，按选项结构补切成 N+1。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from .regions import _PDF_HEAD, _PDF_INSTRUCTION
-
 _OPTION = re.compile(r"^\s*([A-DＡ-Ｄ])\s*[.．、]")
 _SUBQUESTION = re.compile(r"^\s*(?:[（(]\s*\d+\s*[）)]|[①-⑩])")
 _ADS = ("微信", "资料分享", "公众号", "进群")
@@ -22,29 +13,21 @@ _CUT_GAP = 8.0
 _TOP_MARGIN = 20.0
 _HEAD_TOLERANCE = 120.0
 _TEXT_LIMIT = 2000
-
-
 def _value(item: dict[str, Any], key: str, default: float = 0.0) -> float:
     try:
         return float(item.get(key))
     except (TypeError, ValueError):
         return default
-
-
 def _page_width(entry: dict[str, Any], lines: list[dict[str, Any]]) -> float:
     width = _value(entry, "width")
     if width > 0:
         return width
     return max((_value(line, "right") for line in lines), default=0.0)
-
-
 def _page_height(entry: dict[str, Any], lines: list[dict[str, Any]]) -> float:
     height = _value(entry, "height")
     if height > 0:
         return height
     return max((_value(line, "bottom") for line in lines), default=0.0)
-
-
 def _bands(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """纵向区间相交的行并成行带；带内按 left 升序，OCR 行序倒挂也回到阅读序。"""
     bands: list[dict[str, Any]] = []
@@ -62,12 +45,8 @@ def _bands(lines: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for band in bands:
         band["lines"].sort(key=lambda item: _value(item, "left"))
     return bands
-
-
 def _letter(raw: str) -> str:
     return chr(ord(raw) - 0xFEE0) if "Ａ" <= raw <= "Ｄ" else raw
-
-
 def _option_band(bands: list[dict[str, Any]]) -> int | None:
     """按阅读序找完整 A→B→C→D 选项组，返回 D 所在行带的下标。"""
     wanted = "ABCD"
@@ -85,8 +64,6 @@ def _option_band(bands: list[dict[str, Any]]) -> int | None:
             else:
                 seen = 1 if letter == wanted[0] else 0
     return None
-
-
 def _candidate(line: dict[str, Any], width: float) -> bool:
     text = str(line.get("text") or "").strip()
     if len(text) < _MIN_TEXT or _value(line, "left") >= width * _LEFT_RATIO:
@@ -94,8 +71,6 @@ def _candidate(line: dict[str, Any], width: float) -> bool:
     if _OPTION.match(text) or _SUBQUESTION.match(text):
         return False
     return not any(word in text for word in _ADS)
-
-
 def _heads(lines_by_page: dict[Any, list[dict[str, Any]]]) -> list[tuple]:
     """全卷显式题号，按页序、行序摊平。"""
     heads: list[tuple] = []
@@ -107,8 +82,6 @@ def _heads(lines_by_page: dict[Any, list[dict[str, Any]]]) -> list[tuple]:
                 heads.append((int(key), index, _value(line, "top"),
                               int(matched.group(1))))
     return heads
-
-
 def _next_number(heads: list[tuple], page: int, number: int, top: float) -> int | None:
     for position, (head_page, _index, head_top, head_no) in enumerate(heads):
         if head_page != page or head_no != number or head_top < top - _HEAD_TOLERANCE:
@@ -118,8 +91,6 @@ def _next_number(heads: list[tuple], page: int, number: int, top: float) -> int 
                 return no
         break
     return None
-
-
 def split_unlabelled_tail(page_images: list[dict[str, Any]],
                           lines_by_page: dict[Any, list[dict[str, Any]]] | None = None,
                           ledger: dict[str, Any] | None = None,

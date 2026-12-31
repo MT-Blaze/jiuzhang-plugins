@@ -70,6 +70,17 @@ def engine_status() -> dict[str, Any]:
         ) from exc
 
 
+@router.get("/api/bank/engine/integrity", summary="按需完整性检查：PRAGMA integrity_check + 外键")
+def engine_integrity() -> dict[str, Any]:
+    try:
+        return service.check_integrity()
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "backend_unavailable", "message": f"题库引擎不可用：{exc}"},
+        ) from exc
+
+
 def _meta_payload() -> dict[str, Any]:
     """整份录题下拉载荷：只在缓存未命中时算一次（组装在 meta_payload 兄弟文件）。
 

@@ -1,53 +1,33 @@
-"""云端 AI OCR 配图裁切的包围框（方框/黑框）补全。
-
-模型给的千分比 bbox 常常只框住框内图形（比如韦恩图的两个椭圆），四周的矩形
-边框离墨迹还有一段空白，单靠留白/触墨外扩补不回来。这里沿裁片四边向外找
-「几乎横跨整条裁片边、且与裁片之间基本空白」的直线，找到就把边扩到线外并
-留几像素白边；找不到线的一边保持不动。只操作 PIL 灰度图，不依赖 numpy。
-"""
-
+'云端 AI OCR 配图裁切的包围框（方框/黑框）补全。'
 from __future__ import annotations
-
-# 搜索范围：占整图边长的比例，最少 24px。
 FRAME_REACH_RATIO = 0.08
 FRAME_REACH_MIN = 24
-# 一条边至少 85% 是墨线才算框线；线与裁片之间墨迹不超过 3% 才算留白缝。
 FRAME_LINE_COVERAGE = 0.85
 FRAME_GAP_INK_MAX = 0.03
-# 扩到框线外后额外留的白边像素。
 FRAME_MARGIN = 4
-# 最终裁片四边统一再多留的像素：模型/MinerU 的 bbox 常把下边缘或框线贴死，
-# 裁完外扩后再在上下左右各多裁出一点，保证图形边缘不被吃掉。
 OUTER_PAD = 10
-
-
 def pad_outer(width: int, height: int, left: int, top: int, right: int, bottom: int,
               pad: int = OUTER_PAD) -> tuple[int, int, int, int]:
     """最终裁片四边各再外扩 pad 像素，钳在原图范围内。"""
     amount = max(0, int(pad))
     return (max(0, left - amount), max(0, top - amount),
             min(width, right + amount), min(height, bottom + amount))
-# 框线厚度上限：占所跨边长的比例（最少 8px），排除实心色块和隔壁图。
 FRAME_LINE_MAX_THICKNESS_RATIO = 0.03
-
-
 def strip_has_ink(gray, box: tuple[int, int, int, int], threshold: int) -> bool:
     if box[2] <= box[0] or box[3] <= box[1]:
         return False
     low, _high = gray.crop(box).getextrema()
     return low < threshold
-
-
 def _dark_fraction(gray, box: tuple[int, int, int, int], threshold: int) -> float:
+    '裁片里暗像素占比：用 PIL histogram（C 层统计）代替逐字节 Python 循环。'
     if box[2] <= box[0] or box[3] <= box[1]:
         return 0.0
-    data = gray.crop(box).tobytes()
-    if not data:
+    hist = gray.crop(box).histogram()
+    total = sum(hist)
+    if total <= 0:
         return 0.0
-    dark = sum(1 for value in data if value < threshold)
-    return dark / float(len(data))
-
-
+    cut = max(0, min(int(threshold), 256))
+    return sum(hist[:cut]) / float(total)
 def _line_extent(gray, threshold: int, lo: int, hi: int, span_lo: int, span_hi: int,
                  horizontal: bool) -> tuple[int, int] | None:
     """沿某个方向把一条横线/竖线的厚度量完；太厚（实心色块/邻图）不当框线。"""
@@ -59,7 +39,6 @@ def _line_extent(gray, threshold: int, lo: int, hi: int, span_lo: int, span_hi: 
         def is_line(pos: int) -> bool:
             return (_dark_fraction(gray, (pos, span_lo, pos + 1, span_hi), threshold)
                     >= FRAME_LINE_COVERAGE)
-
     if not is_line(lo):
         return None
     start = end = lo
@@ -72,25 +51,14 @@ def _line_extent(gray, threshold: int, lo: int, hi: int, span_lo: int, span_hi: 
     if end - start + 1 > max_thickness:
         return None
     return start, end
-
-
 def expand_to_frame(gray, threshold: int, width: int, height: int,
                     left: int, top: int, right: int, bottom: int) -> tuple[int, int, int, int]:
-    """把裁片四边扩到紧邻的包围框线外（找不到线的那一边保持不动）。
-
-    四条边都以「进框前的裁片范围」为基准独立判定：包围框线横跨整条裁片边
-    （覆盖 ≥85% 为墨线，且厚度不超过边长的 3%，排除实心色块和隔壁图），
-    线与裁片之间基本空白（墨迹 ≤3%，容忍已含在裁片里的垂直边框穿过留白缝）。
-    扩到线外后再留 FRAME_MARGIN 像素白边。
-    """
+    '把裁片四边扩到紧邻的包围框线外（找不到线的那一边保持不动）。'
     base_left, base_top, base_right, base_bottom = left, top, right, bottom
     reach_x = max(FRAME_REACH_MIN, int(round(width * FRAME_REACH_RATIO)))
     reach_y = max(FRAME_REACH_MIN, int(round(height * FRAME_REACH_RATIO)))
-
     def gap_blank(box: tuple[int, int, int, int]) -> bool:
         return _dark_fraction(gray, box, threshold) <= FRAME_GAP_INK_MAX
-
-    # 上边：从裁片上沿往上一行行找横线
     limit = max(0, base_top - reach_y)
     for row in range(base_top - 1, limit - 1, -1):
         if (_dark_fraction(gray, (base_left, row, base_right, row + 1), threshold)
@@ -109,8 +77,6 @@ def expand_to_frame(gray, threshold: int, width: int, height: int,
             if new_top < top:
                 top = new_top
             break
-
-    # 下边：从裁片下沿往下一行行找横线
     limit = min(height - 1, base_bottom - 1 + reach_y)
     for row in range(base_bottom, limit + 1):
         if (_dark_fraction(gray, (base_left, row, base_right, row + 1), threshold)
@@ -129,8 +95,6 @@ def expand_to_frame(gray, threshold: int, width: int, height: int,
             if new_bottom > bottom:
                 bottom = new_bottom
             break
-
-    # 左边：从裁片左沿往左一列列找竖线
     limit = max(0, base_left - reach_x)
     for col in range(base_left - 1, limit - 1, -1):
         if (_dark_fraction(gray, (col, base_top, col + 1, base_bottom), threshold)
@@ -149,8 +113,6 @@ def expand_to_frame(gray, threshold: int, width: int, height: int,
             if new_left < left:
                 left = new_left
             break
-
-    # 右边：从裁片右沿往右一列列找竖线
     limit = min(width - 1, base_right + reach_x)
     for col in range(base_right, limit + 1):
         if (_dark_fraction(gray, (col, base_top, col + 1, base_bottom), threshold)
@@ -169,5 +131,4 @@ def expand_to_frame(gray, threshold: int, width: int, height: int,
             if new_right > right:
                 right = new_right
             break
-
     return left, top, right, bottom

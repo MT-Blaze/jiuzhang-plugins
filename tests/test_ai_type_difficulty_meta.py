@@ -33,7 +33,7 @@ from jzo_editor_backend.ai.platform.client import build_chat_payload  # noqa: E4
 from jzo_editor_backend.ai.platform.center import TaskBinding  # noqa: E402
 from jzo_editor_backend.ai.recognition import fields, recognize, type_guard  # noqa: E402
 from jzo_editor_backend.ingest.intake import text as intake_text  # noqa: E402
-from jzo_editor_backend.ingest.recognize import shared, vlm_local  # noqa: E402
+from jzo_editor_backend.ingest.recognize import shared  # noqa: E402
 
 MODULES = [
     {"code": "function_derivative", "name": "函数与导数"},
@@ -507,13 +507,10 @@ class IngestNeutralDefaultsTest(unittest.TestCase):
         self.assertEqual(document_passed["difficulty"], "L4")
         bad = intake_text._document("题干", [], "", 0, difficulty="很难")
         self.assertEqual(bad["difficulty"], "L3")
-        self.assertNotIn("拿不准就 L2", vlm_local.QUESTION_PROMPT)
-        typed, reason = vlm_local._typed_question({
-            "type": "fill_blank", "options": [], "answer": "2",
-            "difficulty": "hard",
-        })
-        self.assertEqual(reason, "")
-        self.assertEqual(typed["difficulty"], "L3")
+        # vlm_local 已下架；中性难度口径由 fields.normalize_difficulty 单源承接。
+        self.assertEqual(fields.normalize_difficulty("hard"), "L3")
+        self.assertEqual(fields.normalize_difficulty("", {}), "L3")
+        self.assertEqual(fields.normalize_difficulty("l4"), "L4")
 
     def test_document_from_ai_carries_metadata(self) -> None:
         document = shared.document_from_ai({

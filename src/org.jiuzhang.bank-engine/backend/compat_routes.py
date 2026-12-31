@@ -315,12 +315,8 @@ def add_basket_item(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     if not _QUESTION_ID_RE.fullmatch(question_id):
         raise HTTPException(status_code=400, detail="题目 id 不合法")
     plugin_id = str(payload.get("plugin_id") or "unknown").strip()[:80] or "unknown"
-    try:
-        _guard(lambda: compat_api.get_question(question_id))
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            raise HTTPException(status_code=404, detail="题目不存在，不能加入题篮") from exc
-        raise
+    if not _guard(lambda: compat_api.question_exists(question_id)):
+        raise HTTPException(status_code=404, detail="题目不存在，不能加入题篮")
     try:
         items = compat_state.add(question_id, plugin_id)
     except compat_state.BasketError as exc:

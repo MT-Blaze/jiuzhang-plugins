@@ -1,52 +1,30 @@
-"""MinerU 云端识别：扫描卷整卷送，其余单题截图整批发送、逐题回填。
-
-2026-12-01 起纯图 PDF 原卷优先整卷上传（条件与回退在 ``mineru_whole``）：
-一个文件、一次申请、一个结果包，回整卷 Markdown 按题号回填。整卷条件不满足
-才退回单题批送：一批 N 份单题截图一次申请上传地址，轮询按 data_id 认行，
-题↔结果一一对应。整批等待上限沿用 15 分钟口径；到点已回的行照回填，未回的
-行逐题显性失败账本，不整批作废。超过单批上限时由 ``mineru_batching`` 拆批
-顺序发送，前一批回来才发下一批；进度逐题写回批次路由。
-"""
-
+'MinerU 云端识别：扫描卷整卷送，其余单题截图整批发送、逐题回填。'
 from __future__ import annotations
-
 import asyncio
 import logging
 import time
 from typing import Any, Callable
-
 from . import mineru_batching
 from ...ai.platform import center as ai_center
 from ...ai.platform import usage as ai_usage
 from . import mineru_badpages
 from . import shared as recognize_shared
-
 logger = logging.getLogger(__name__)
-
 MINERU_WAIT_SECONDS = 900.0
-
-
 async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
               binding: ai_center.TaskBinding | None,
               route: dict[str, Any],
               on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
-    """原卷 PDF 满足整卷条件就整卷送，否则整批发送单题截图；返回成功下标。
-
-    切题前已发云的整卷（``whole_prefetch``）在这里取走并交给整卷结算复用：
-    只发一次，取到了就不再重发；最终不走整卷的由调用方 ``discard`` 作废。
-    """
+    '原卷 PDF 满足整卷条件就整卷送，否则整批发送单题截图；返回成功下标。'
     from . import mineru_whole, whole_prefetch
-
     prefetched = whole_prefetch.take(batch_id)
     if not indexes:
         if prefetched is not None:
-            # 切题前已发云、本地却没落下可回填的占位：不落假题，如实记一条。
             def stage(event: dict[str, Any]) -> None:
                 patch = mineru_whole.stage_snapshot(event or {})
                 route["recognize_progress"] = patch["recognize_progress"]
                 route["note"] = patch["note"]
                 _progress(on_progress, route)
-
             await whole_prefetch.settle_empty(prefetched, route, stage)
         return {"ok": True, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有需要交给 MinerU 的题"}
@@ -55,15 +33,12 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             prefetched.cancel()
         return {"ok": False, "attempted": 0, "filled": 0, "filled_indexes": [],
                 "detail": "没有可用的 MinerU 账号"}
-
     handled = await mineru_whole.try_whole(batch_id, items, indexes, binding, route,
                                            on_progress, prefetched=prefetched)
     if handled is not None:
         return handled
     from ..service import build_documents
-
     fallback = str(route.pop("whole_fallback", "") or "")
-
     total = len(indexes)
     prepared: list[tuple[int, int, bytes]] = []
     for position, index in enumerate(indexes, start=1):
@@ -85,21 +60,18 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
                                        "total": len(prepared),
                                        "pipeline": "MinerU 逐题批送"}
         _progress(on_progress, route)
-
         def poll_progress(settled: int, count: int) -> None:
             route["note"] = "MinerU 云端整批解析中：已回 %d/%d 题" % (settled, count)
             route["recognize_progress"] = {"phase": "mineru", "done": settled,
                                            "total": count,
                                            "pipeline": "MinerU 逐题批送"}
             _progress(on_progress, route)
-
         def poll_batch(number: int, total_batches: int, _first: int, _last: int) -> None:
             route["note"] = "分批识别中（第 %d/%d 批）" % (number, total_batches)
             route["recognize_progress"] = {"phase": "mineru_batch", "done": number,
                                            "total": total_batches,
                                            "pipeline": "MinerU 逐题批送"}
             _progress(on_progress, route)
-
         mineru_started = time.monotonic()
         outcomes = await asyncio.to_thread(
             mineru_batching.extract_in_batches,
@@ -112,8 +84,6 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
             on_batch=poll_batch,
         )
         done_count = sum(1 for outcome in outcomes if outcome and outcome.get("ok"))
-        # MinerU 按页计额度，v4 接口不返回 token、更没有缓存统计：token 段如实写 —，
-        # 不拿「估算值」冒充真实用量；耗时才是一次云端解析真正值钱的数字。
         ai_usage.record(
             "mineru", binding.model or "mineru", None,
             elapsed_ms=int((time.monotonic() - mineru_started) * 1000),
@@ -188,8 +158,6 @@ async def run(batch_id: str, items: list[dict[str, Any]], indexes: list[int],
         "filled_indexes": filled_indexes,
         "detail": "" if filled == total else ("只有 %d/%d 道回来了" % (filled, total)),
     }
-
-
 def _record_aggregate(route: dict[str, Any], reason: str, detail: str) -> None:
     """逐题失败聚合成一条批次级账：同 step 已存在则就地更新，不重复追加。"""
     failures = route.setdefault("failures", [])
@@ -201,8 +169,6 @@ def _record_aggregate(route: dict[str, Any], reason: str, detail: str) -> None:
             existing.update(entry)
             return
     failures.append(entry)
-
-
 def _progress(callback: Callable[[dict[str, Any]], None] | None,
               route: dict[str, Any]) -> None:
     if callback is None:

@@ -1,29 +1,15 @@
-"""原页证据复核的裁剪图准备：从已渲染原卷页图裁疑点区域并落 pending_assets。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/pdf_review_plan.py`` / ``import_formula_review.py`` 的「只裁疑点区域、
-局部精读视图 + 整页上下文」及 ``pdf_import_figures.py`` 的「只对可疑框送视觉」
-做法。本实现不引 PyMuPDF：直接读取批次已渲染的 ``pending_assets/`` 页图，
-用现有 Pillow 裁图，经 ``pending.assets.write_pending_asset`` 按内容寻址落盘
-（沿用安全校验与 8 MiB 上限）；Word 的 SVG 文本还原图不做像素裁剪，退回文字提示。
-"""
-
+'原页证据复核的裁剪图准备：从已渲染原卷页图裁疑点区域并落 pending_assets。'
 from __future__ import annotations
-
 import base64
 import io
 from typing import Any
-
 from ...pending import assets
 from ...pending.db import PENDING_ASSET_URI_PREFIX, MAX_ASSET_BYTES
-
 MAX_CROPS_PER_FINDING = 2
 MAX_CROP_EDGE = 1600
 MAX_CROP_PIXELS = 4_000_000
 MAX_IMAGE_BYTES_FOR_VLM = 6 * 1024 * 1024
 _VLM_MAX_EDGE = 1400
-
-
 def _load_page_image(name: str) -> tuple[bytes | None, str]:
     """读取页图字节；返回 (bytes, 原因)。SVG 文本页返回空并标明 svg。"""
     text = str(name or "").strip()
@@ -41,8 +27,6 @@ def _load_page_image(name: str) -> tuple[bytes | None, str]:
     if head.startswith(b"<svg") or b"<svg" in head:
         return None, "svg_page"
     return raw, ""
-
-
 def _page_entry(page_images: Any, page_no: int, pending_id: str) -> dict[str, Any] | None:
     """优先按 pending_id 命中的区域所在页；其次按 1 基页码找整页。"""
     entries = [entry for entry in page_images if isinstance(entry, dict)]
@@ -62,8 +46,6 @@ def _page_entry(page_images: Any, page_no: int, pending_id: str) -> dict[str, An
         except (TypeError, ValueError):
             continue
     return entries[0] if entries else None
-
-
 def _region_box(entry: dict[str, Any], pending_id: str) -> tuple[float, float, float, float] | None:
     if not pending_id:
         return None
@@ -82,8 +64,6 @@ def _region_box(entry: dict[str, Any], pending_id: str) -> tuple[float, float, f
         if w > 0 and h > 0:
             return x, y, x + w, y + h
     return None
-
-
 def _normalized_box(bbox: Any, width: int, height: int
                     ) -> tuple[float, float, float, float] | None:
     if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
@@ -100,11 +80,8 @@ def _normalized_box(bbox: Any, width: int, height: int
     if x0 < 0 or y0 < 0 or x1 > 1 or y1 > 1 or x1 <= x0 or y1 <= y0:
         return None
     return (x0 * width, y0 * height, x1 * width, y1 * height)
-
-
 def _encode_png(image: Any, max_edge: int = MAX_CROP_EDGE) -> bytes:
     from PIL import Image
-
     target = image
     width, height = target.size
     if max(width, height) > max_edge:
@@ -121,8 +98,6 @@ def _encode_png(image: Any, max_edge: int = MAX_CROP_EDGE) -> bytes:
         target.convert("RGB").save(buffer, format="JPEG", quality=90)
         raw = buffer.getvalue()
     return raw
-
-
 def _save_crop(raw: bytes, page_no: int, box: tuple[float, float, float, float],
                size: tuple[int, int]) -> dict[str, Any] | None:
     try:
@@ -137,8 +112,6 @@ def _save_crop(raw: bytes, page_no: int, box: tuple[float, float, float, float],
         "width": int(size[0]),
         "height": int(size[1]),
     }
-
-
 def prepare_crops(page_images: Any, finding: dict[str, Any], *,
                   pending_id: str = "") -> dict[str, Any]:
     """疑点 → 原页裁剪图（可能 1–2 张）；返回 ``{ok, crops, reason, mode}``。"""
@@ -154,7 +127,6 @@ def prepare_crops(page_images: Any, finding: dict[str, Any], *,
                 "mode": "svg" if why == "svg_page" else "none"}
     try:
         from PIL import Image
-
         image = Image.open(io.BytesIO(raw))
         image.load()
     except Exception:  # noqa: BLE001
@@ -187,7 +159,6 @@ def prepare_crops(page_images: Any, finding: dict[str, Any], *,
                 saved = None
             if saved is not None:
                 crops.append(saved)
-    # 整页上下文（已有局部图时也带一张缩小的整页，帮助核对题号与归属）。
     if len(crops) < MAX_CROPS_PER_FINDING:
         full_box = (0.0, 0.0, 1.0, 1.0)
         try:
@@ -199,8 +170,6 @@ def prepare_crops(page_images: Any, finding: dict[str, Any], *,
     if not crops:
         return {"ok": False, "crops": [], "reason": "crop_write_failed", "mode": "image"}
     return {"ok": True, "crops": crops, "reason": "", "mode": "image"}
-
-
 def _clean_box(box: Any, width: int, height: int
                ) -> tuple[float, float, float, float] | None:
     if not isinstance(box, (tuple, list)) or len(box) != 4:
@@ -214,8 +183,6 @@ def _clean_box(box: Any, width: int, height: int
     if x1 - x0 < 2 or y1 - y0 < 2:
         return None
     return x0, y0, x1, y1
-
-
 def data_urls(crops: Any, *, max_images: int = 3) -> list[str]:
     """裁剪图资产 → 视觉请求 data URL（超长边缩到 1400，控制请求体）。"""
     urls: list[str] = []
@@ -233,7 +200,6 @@ def data_urls(crops: Any, *, max_images: int = 3) -> list[str]:
             continue
         try:
             from PIL import Image
-
             with Image.open(io.BytesIO(raw)) as image:
                 if max(image.size) > _VLM_MAX_EDGE:
                     image = image.convert("RGB")

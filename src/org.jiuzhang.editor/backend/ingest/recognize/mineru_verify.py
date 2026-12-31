@@ -1,41 +1,14 @@
-"""MinerU 结果包原件绑定校验：``_origin.pdf`` 与我们上传的原始 PDF 逐页比对。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/pdf_mineru_source.py`` 的 ``_member(archive, "_origin.pdf", …)``
-与 ``_same_pixels`` 思路——不直接信任云端结果包，先用结果包里的原件副本
-证明它确实来自我们上传的原卷。本实现不用 PyMuPDF(fitz)，改用现有
-``render/pdf`` 子进程（pypdfium2）出 72 dpi 灰度网格指纹，在 Python 里算
-带容忍度的像素差。
-
-容忍口径（写清并测试）：
-- 每页渲染 72 dpi 灰度，缩到固定 48 列（高度按页宽比、封顶 96 行）；
-- 页面宽高像素差 ≤ 2 且网格尺寸一致才算同版式；
-- 单页逐像素差 ``|a-b|`` 的均值 ≤ ``MAX_MEAN_DIFF``（8/255 ≈ 3.1%），
-  且差值 > ``PIXEL_DELTA``（32）的像素占比 ≤ ``MAX_DIFF_RATIO``（6%）；
-- 页数不一致、任一页超阈值 → 结果包不可信（``ok=False``）；
-- 结果包没有 ``_origin.pdf`` → 记 warning 降级跳过（``ok=True``），不拖垮正常任务；
-- 只比对前 ``MAX_ORIGIN_PAGES``（80）页，页数仍按全量对齐。
-
-失败/缺失都是诊断：调用方在整卷路径显性失败记账，绝不静默拼进题目。
-"""
-
+'MinerU 结果包原件绑定校验：``_origin.pdf`` 与我们上传的原始 PDF 逐页比对。'
 from __future__ import annotations
-
 from typing import Any
-
 from ..render import pdf as page_pdf
-
 MAX_ORIGIN_PAGES = 80
 MAX_MEAN_DIFF = 8.0
 MAX_DIFF_RATIO = 0.06
 PIXEL_DELTA = 32
 WIDTH_TOLERANCE = 2
-
-
 class OriginMismatch(Exception):
     """结果包原件与上传原卷对不上（页数/像素）；整卷路径必须显性失败。"""
-
-
 def compare_fingerprints(source: dict[str, Any], origin: dict[str, Any],
                          *, max_pages: int = MAX_ORIGIN_PAGES) -> dict[str, Any]:
     """两份页指纹 → 比对结论（纯数据，不碰网络/磁盘）。"""
@@ -121,14 +94,10 @@ def compare_fingerprints(source: dict[str, Any], origin: dict[str, Any],
             "width_tolerance": WIDTH_TOLERANCE},
         "reason": reason,
     }
-
-
 def skipped(status: str, reason: str, *, warning: str = "") -> dict[str, Any]:
     return {"ok": True, "status": status, "pages_compared": 0,
             "max_pages": MAX_ORIGIN_PAGES, "mean_diff": None,
             "diff_ratio": None, "reason": reason, "warning": warning or reason}
-
-
 def validate_outcome_origin(outcome: Any, source_pdf: bytes, *,
                             max_pages: int = MAX_ORIGIN_PAGES) -> dict[str, Any]:
     """结果包 ↔ 上传原卷：返回可落 route 的 ``mineru_bundle_validation`` 结论。"""

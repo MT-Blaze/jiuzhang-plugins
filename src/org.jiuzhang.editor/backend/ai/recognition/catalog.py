@@ -1,23 +1,12 @@
-"""AI 元数据候选目录：模块 / 知识点（带所属模块）/ 难度判定口径。
-
-真源是题库引擎 ``bank.provider.ai_meta_catalog``（字典控制台改名或改分档后，
-引擎侧 60 秒缓存失效）；引擎暂不可用时退回内置的难度五档口径，模块与知识点
-候选为空——识别照常进行，不会因为字典缺席把录题链路带崩。
-"""
-
+'AI 元数据候选目录：模块 / 知识点（带所属模块）/ 难度判定口径。'
 from __future__ import annotations
-
 import re
 import time
 from typing import Any
-
 from jzo_plugin_sdk import backends as backend_client
-
 KNOWLEDGE_SEND_LIMIT = 30
 _CACHE_TTL_SECONDS = 30.0
 _CACHE: dict[str, Any] = {"at": 0.0, "data": None}
-
-# 与 bank_engine/seeds/dictionaries.py 一致；只在引擎目录读不到时兜底。
 FALLBACK_DIFFICULTIES: list[dict[str, str]] = [
     {
         "code": "L1", "name": "概念理解",
@@ -45,8 +34,6 @@ FALLBACK_DIFFICULTIES: list[dict[str, str]] = [
         "ai_prompt": "判定标准：出现题目自定义的新定义、新运算、新结构，且不是换个字母套旧公式；需现场建立判定或自行构造证明。正例：定义新运算、新数列并求性质。反例：符号包装型新定义应判 L2/L3 并记 new_definition=symbolic。new_definition=structural。",
     },
 ]
-
-
 def catalog(*, force: bool = False) -> dict[str, Any]:
     """读 AI 元数据目录；30 秒进程内缓存，引擎不可用时回空目录（不抛异常）。"""
     now = time.monotonic()
@@ -62,14 +49,10 @@ def catalog(*, force: bool = False) -> dict[str, Any]:
         _CACHE["data"] = result
         _CACHE["at"] = now
     return result
-
-
 def difficulty_rows(catalog_data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     data = catalog_data if isinstance(catalog_data, dict) else {}
     rows = [row for row in (data.get("difficulties") or []) if isinstance(row, dict) and row.get("code")]
     return rows or FALLBACK_DIFFICULTIES
-
-
 def difficulty_block(catalog_data: dict[str, Any] | None = None) -> str:
     """难度判定口径（字典 description + ai_prompt），注入识别/解题提示词。"""
     lines = ["难度分档标准（字典口径，必须严格执行）："]
@@ -103,32 +86,17 @@ def difficulty_block(catalog_data: dict[str, Any] | None = None) -> str:
         "必须同时输出 difficulty_reason 说明依据。",
     ])
     return "\n".join(lines)
-
-
 def _text(value: Any) -> str:
     return "" if value is None else str(value)
-
-
 _LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
 _MATCH_NOISE = re.compile(r"[^a-z0-9一-鿿]+")
 _STOP_CHARS = frozenset("的与和及其中之或为是对把")
-
-
 def _match_text(value: Any) -> str:
     """去 LaTeX 命令、空白与标点；保留字母数字，避免「函数 y=Asin(ωx+φ)」缩成泛化「函数」。"""
     text = _LATEX_COMMAND.sub(" ", _text(value).lower())
     return _MATCH_NOISE.sub("", text)
-
-
 def _is_cjk(ch: str) -> bool:
     return "一" <= ch <= "鿿"
-
-
-def _bigrams(value: str) -> list[str]:
-    clean = _match_text(value)
-    return [clean[index:index + 2] for index in range(max(0, len(clean) - 1))]
-
-
 def _normalized_points(rows: Any) -> list[dict[str, Any]]:
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
@@ -149,16 +117,10 @@ def _normalized_points(rows: Any) -> list[dict[str, Any]]:
             "module_codes": [str(each).strip()[:64] for each in modules if str(each or "").strip()],
         })
     return out
-
-
 def _is_chapter_row(row: dict[str, Any]) -> bool:
     return bool(re.search(r"\.M\d+$", str(row.get("code") or row.get("id") or ""), re.I))
-
-
 def _row_code(row: dict[str, Any]) -> str:
     return str(row.get("code") or row.get("id") or row.get("point_id") or "").strip()
-
-
 def _leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """只留末级节点：code 不是同批任何其它 code 的前缀（math.M01.S01 → math.M01.S01.K01）。"""
     codes = [_row_code(row).lower() for row in rows if _row_code(row)]
@@ -170,14 +132,8 @@ def _leaf_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         leaves.append(row)
     return leaves
-
-
 def prefer_leaf(rows: Any) -> list[dict[str, Any]]:
-    """AI 打标签只发末级知识点；没有末级时才退回二级标签，再没有才用一级章节点。
-
-    二级标签（math.M01.S01「集合」）只是展示用的分组胶囊，不是考点本身；把它当
-    候选发给模型，模型会图省事只选大标签，落池后只剩一颗橙色胶囊、末级知识点全空。
-    """
+    'AI 打标签只发末级知识点；没有末级时才退回二级标签，再没有才用一级章节点。'
     items = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
     if not items:
         return []
@@ -185,15 +141,11 @@ def prefer_leaf(rows: Any) -> list[dict[str, Any]]:
     base = non_chapter if non_chapter else items
     leaves = _leaf_rows(base)
     return leaves if leaves else base
-
-
 def prefer_secondary(rows: Any) -> list[dict[str, Any]]:
     """优先保留二级标签/末级知识点；全是一级章节点时才回退保留一级。"""
     items = [row for row in (rows if isinstance(rows, list) else []) if isinstance(row, dict)]
     secondary = [row for row in items if not _is_chapter_row(row)]
     return secondary if secondary else items
-
-
 def points_match_module(point_ids: Any, rows: Any, module_code: Any) -> bool:
     """所选知识点里至少有一个挂在已选模块下；没有模块信息时按匹配处理（不误杀）。"""
     code = str(module_code or "").strip()
@@ -216,16 +168,8 @@ def points_match_module(point_ids: Any, rows: Any, module_code: Any) -> bool:
         if code in [str(each) for each in modules]:
             return True
     return not known
-
-
 def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) -> list[dict[str, Any]]:
-    """按题干（可附解析文本）与知识点名称的汉字片段重合度挑候选。
-
-    数学题干往往不直接写知识点名称（例如基本不等式题只写“最小值”），
-    所以除整名命中外，还奖连续三字/二字片段与单字重合；调用方把解析一并
-    传入时，解法里出现的方法名能把真正相关的知识点排到前面。
-    候选只发末级知识点；字典里没有末级节点时才回退二级标签/一级章节点。
-    """
+    '按题干（可附解析文本）与知识点名称的汉字片段重合度挑候选。'
     normalized = _normalized_points(rows)
     pool = prefer_leaf(normalized)
     if not pool:
@@ -238,7 +182,6 @@ def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) ->
         score = 0
         if len(name) >= 2 and name in haystack:
             score += 100
-        # 三字片段更具体，权重高于二字片段；仅统计不重复片段，避免长名字刷分。
         trigrams = {name[i:i + 3] for i in range(max(0, len(name) - 2))}
         bigrams = {name[i:i + 2] for i in range(max(0, len(name) - 1))}
         score += 4 * sum(1 for gram in trigrams if gram in haystack)
@@ -248,8 +191,6 @@ def select_knowledge(stem: Any, rows: Any, limit: int = KNOWLEDGE_SEND_LIMIT) ->
         scored.append((-score, order, row))
     scored.sort(key=lambda item: (item[0], item[1]))
     return [item[2] for item in scored[:max(1, int(limit))]]
-
-
 def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
                    limit: int = KNOWLEDGE_SEND_LIMIT) -> dict[str, Any]:
     """补齐识别上下文里的模块与知识点候选（已有候选不覆盖）。"""
@@ -267,8 +208,6 @@ def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
             source_text += "\n" + solution_text[:1500]
         ctx["knowledge_points"] = select_knowledge(source_text, points, limit)
     elif points and isinstance(ctx.get("knowledge_points"), list):
-        # 前端发来的候选只带 id/code/name；词典在引擎侧，补回 module_codes 供归一与
-        # 「由知识点自动带出模块」使用（发给模型的 payload 会再剥掉）。
         by_key: dict[str, list[str]] = {}
         for row in _normalized_points(points):
             codes = list(row.get("module_codes") or [])
@@ -289,8 +228,6 @@ def enrich_context(context: Any, catalog_data: dict[str, Any] | None = None,
             patched.append(copy)
         ctx["knowledge_points"] = patched
     return ctx
-
-
 __all__ = [
     "prefer_leaf",
     "prefer_secondary",

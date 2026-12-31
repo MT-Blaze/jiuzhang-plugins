@@ -214,10 +214,15 @@ class EngineBuildTest(unittest.TestCase):
     def test_status_reports_integrity_and_foreign_keys(self) -> None:
         report = service.status(self.db_path)
         self.assertEqual(report.schema_version, engine_paths.SCHEMA_VERSION)
-        self.assertEqual(report.integrity, "ok")
-        self.assertEqual(report.foreign_key_violations, 0)
+        self.assertEqual(report.integrity, "unchecked",
+                         "首屏 status 不再同步跑 PRAGMA integrity_check")
+        self.assertFalse(report.integrity_checked)
         # 42 张业务表 + stems_fts 虚表与 4 张影子表。
         self.assertEqual(report.table_count, 47)
+        deep = service.check_integrity(self.db_path)
+        self.assertEqual(deep["integrity"], "ok")
+        self.assertEqual(deep["foreign_key_violations"], 0)
+        self.assertTrue(deep["integrity_checked"])
 
     def test_missing_database_is_built_on_demand(self) -> None:
         fresh = self.tmp / "on-demand.v2.db"
@@ -638,7 +643,7 @@ class EngineSourceHygieneTest(unittest.TestCase):
         # CREATE VIRTUAL TABLE stems_fts 不在业务表里（v26：42 张）。
         self.assertEqual(len(re.findall(r"CREATE TABLE", body)), 42)
         self.assertEqual(len(builder.BASE_TABLES), 42)
-        self.assertEqual(engine_paths.SCHEMA_VERSION, 27)
+        self.assertEqual(engine_paths.SCHEMA_VERSION, 30)
         for table in (
             "stems",
             "stem_options",

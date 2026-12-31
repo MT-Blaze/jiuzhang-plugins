@@ -8,7 +8,10 @@ This repository reuses and adapts code, layout ideas and logic from:
 
   JudgePeach/math-question-bank
   License: AGPL-3.0-only (compatible with this repository's AGPL-3.0-only license)
-  Reused in: src/org.jiuzhang.paper-gen (v2.0.0 "智能组卷排版" rewrite, 2026-12-24)
+  Reused in:
+    - src/org.jiuzhang.paper-gen (v2.0.0 "智能组卷排版" rewrite, 2026-12-24)
+    - src/org.jiuzhang.editor/backend/ingest (cloud AI whole-paper structured OCR +
+      MinerU whole-markdown parse/post-process, 2026-12-26)
 
 Files carrying adapted code or logic include (each file header states the source,
 license and that it has been modified):
@@ -22,12 +25,79 @@ license and that it has been modified):
   - src/org.jiuzhang.paper-gen/backend/papergen/word_export.py
   - src/org.jiuzhang.paper-gen/backend/papergen/export_service.py
   - src/org.jiuzhang.paper-gen/dist/core_selection.js (blueprint allocation idea)
+  - src/org.jiuzhang.editor/backend/ingest/recognize/vision_prompts.py
+  - src/org.jiuzhang.editor/backend/ingest/recognize/vision_pages.py
+  - src/org.jiuzhang.editor/backend/ingest/recognize/whole_parse.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/pdf_prompts.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/parsing_pipeline.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/parsing_structures.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/figure_common.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/figure_layout.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/figure_geo.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/figure_repair.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/output_fidelity.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/image_references.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/answer_layer.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/math_markdown.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/pdf_review_plan.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/pdf_transcript_alignment.py
+  - src/org.jiuzhang.editor/backend/ingest/reference/pdf_table_evidence.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/__init__.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/paths.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/server.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/schemas.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/tools.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/client.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/config.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/prompts.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/format.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/workspace.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/service.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/routes.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/reader.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/reader_base.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/reader_project.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/reader_query.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/media.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/papers.py
+  - src/org.jiuzhang.editor/backend/assistant_mcp/export.py
 
 Adaptation notes:
   - Reimplemented against this project's Question contract 3.2 (options / answer /
     solution / solutions / images), sandbox-iframe Host API relay, plugin backend
     runtime and workspace TOML storage. No reference fonts, .sty templates,
     databases, question data or images are copied.
+  - org.jiuzhang.editor ingestion (2026-12-26): adapted import_prompts.py (EXAM_SYSTEM /
+    DISCIPLINE_RULES) into vision_prompts.py for per-page structured vision items, and
+    prompts.py / parsing_pipeline.py / figure_repair.py into ingest/reference/* for
+    whole-markdown single-call MinerU parsing, post-processing and figure ownership
+    repair. Reference task/DB/Flask layers were removed and adapted to this plugin's
+    AI platform client and pending-pool assets; keep `ai_backfill` only as a
+    compatibility/shadow fallback. Details: jiuzhang-operator/docs/reference/
+    ingest-adaptation.md.
+  - org.jiuzhang.editor ingestion answer alignment (2026-12-27): added
+    output_fidelity/image_references and shared answer_layer (merged
+    answer_markdown normalization, fidelity, fraction style, final answer/
+    solution split) used by both MinerU whole-parse and cloud vision items;
+    shared SDK content modules (fraction_style / latex_preflight / latex_rules /
+    latex_diagnostics, plus stage-3 math_markdown / latex_normalize storage entry)
+    live in jiuzhang-operator/jzo_plugin_sdk/content (and app/core/content).
+    Stage 3 (2026-12-27): reference math_markdown.normalize_fillin_macro is wired
+    into the unique storage normalization chain; review/evidence modules
+    pdf_review_plan/pdf_transcript_alignment/pdf_table_evidence adapt reference
+    parsing_pipeline/parsing_structures/latex_normalize rules (the reference
+    project has no same-named files; mapping recorded in
+    jiuzhang-operator/docs/reference/ingest-adaptation.md).
   - Reference's PyMuPDF preview was replaced with TeX Live pdfinfo/pdftoppm;
     Word export degrades explicitly when pandoc is absent.
   - The reference project is not bundled, linked or required at runtime.
+  - org.jiuzhang.editor MCP assistant (2026-12-30): adapted reference
+    mcp_server/mcp_tools/mcp_intake/mcp_config/mcp_papers/export logic into
+    backend/assistant_mcp/* and the host stdio entry scripts/jiuzhang_mcp.py.
+    Storage, auth and schema are adapted to jiuzhang: read-only bank-engine v2
+    SQLite snapshot, host-SQLite MCP workspace + deterministic preview token +
+    per-question receipts, bank.provider writes, editor-pool dedupe engine,
+    one-time X-JZO-Token, and paper-gen record/export mapping. Cart sharing,
+    correction proposals, material upload and staged paper drafts are explicitly
+    reported as unsupported rather than faked. Details:
+    jiuzhang-operator/docs/reference/mcp-assistant-adaptation.md.

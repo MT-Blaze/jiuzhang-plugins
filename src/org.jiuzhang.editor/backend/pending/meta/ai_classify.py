@@ -1,20 +1,10 @@
-"""落池后的 AI 元数据补全：难度 / 模块 / 知识点。
-
-批量识别路线里，MinerU 整卷解析只做 OCR 不做学科判定（难度全是默认 L3，模块与
-知识点全空）；云端 OCR 若模型没给某项也会留下空缺。这里在题目落池之后，对仍缺
-模块或知识点的真题逐题做一次轻量文本判定（不带图、只读题干与选项），候选来自
-题库引擎 ``ai_meta_catalog``（模块 + 按题干挑出的 top12 知识点），难度按字典的
-完整 ``description + ai_prompt`` 口径判定。
-"""
+'落池后的 AI 元数据补全：难度 / 模块 / 知识点。'
 from __future__ import annotations
-
 import asyncio
 import logging
 import re
 from typing import Any
-
 from jzo_plugin_sdk import wire
-
 from ...ai.platform import center as ai_center
 from ...ai.platform.client import OpenAICompatibleProvider
 from ...ai.recognition import catalog as meta_catalog
@@ -23,21 +13,16 @@ from ...ingest import answer_extract
 from ...questions import store as questions
 from ..batch.batches import batch_row
 from ..db import BATCH_ID_RE, connect
-
 logger = logging.getLogger(__name__)
-
 CONCURRENCY = 3
 ATTEMPTS = 2
 CALL_TIMEOUT = 120
-# 不再硬编码 max_tokens：与单题识别/解题同口径，输出上限交给模型/厂商默认，
-# 避免思考耗尽预算导致知识点补问被截断（B-069 Q2/Q4 曾因此只落了模块）。
 TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens", "truncated"})
 TRUNCATION_RETRY_SUFFIX = (
     "\n注意：上一轮输出被截断了。这次只输出一个 JSON 对象："
     "difficulty_reason 控制在一句话内，knowledge_points 最多选 2 个。"
 )
 PLACEHOLDER_MARKS = ("正在解析", "待识别", "待切题", "【待", "待补", "自动切题")
-
 _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。负责判定一道题的难度、模块与知识点；解答/证明题答案空白时，顺带从解析里提炼最终答案。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：
 - "property_count": 整数，标准解法真正调用/串联的性质或模型数量
@@ -51,13 +36,9 @@ _SYSTEM_TEMPLATE = r"""你是数学题目元数据标注助手。负责判定一
 输入里的 solution（参考答案解析）只用于判断实际解法步骤与提炼最终答案，不要整段照抄或复述。
 __DIFFICULTY_RULES__
 """
-
-
 def _system_prompt(catalog_data: dict[str, Any]) -> str:
     return _SYSTEM_TEMPLATE.replace(
         "__DIFFICULTY_RULES__", meta_catalog.difficulty_block(catalog_data))
-
-
 def _usable(doc: Any) -> bool:
     if not isinstance(doc, dict):
         return False
@@ -65,22 +46,16 @@ def _usable(doc: Any) -> bool:
     if not stem or any(mark in stem for mark in PLACEHOLDER_MARKS):
         return False
     return len(stem) >= 4
-
-
 def _module_code_of(doc: dict[str, Any]) -> str:
     extensions = doc.get("extensions")
     editor = extensions.get("org.jiuzhang.editor") if isinstance(extensions, dict) else {}
     editor = editor if isinstance(editor, dict) else {}
     return str(doc.get("module_code") or editor.get("module_code") or "").strip()
-
-
 def _knowledge_ids_of(doc: dict[str, Any]) -> list[str]:
     taxonomy = doc.get("taxonomy") if isinstance(doc.get("taxonomy"), dict) else {}
     raw = taxonomy.get("knowledge_point_ids")
     return [str(item).strip() for item in (raw if isinstance(raw, list) else [])
             if str(item or "").strip()]
-
-
 def _answer_missing(doc: dict[str, Any]) -> bool:
     """解答/证明题答案空白但解析有内容：需要 AI 从解析里提炼最终答案。"""
     if not isinstance(doc, dict):
@@ -89,8 +64,6 @@ def _answer_missing(doc: dict[str, Any]) -> bool:
     if kind not in ("solution", "proof"):
         return False
     return answer_extract.answer_is_empty(doc) and bool(answer_extract.solution_text(doc))
-
-
 def _needs_fill(doc: dict[str, Any], force: bool = False) -> bool:
     if not _usable(doc):
         return False
@@ -98,8 +71,6 @@ def _needs_fill(doc: dict[str, Any], force: bool = False) -> bool:
         return True
     return (not _module_code_of(doc) or not _knowledge_ids_of(doc)
             or _answer_missing(doc))
-
-
 def _resolve_binding() -> Any | None:
     """元数据判定优先走「元数据」座位；没指派就借用已配置的 OCR / 解题座位。"""
     for task in ("meta", "ocr", "solve"):
@@ -110,8 +81,6 @@ def _resolve_binding() -> Any | None:
         if getattr(binding, "is_configured", False):
             return binding
     return None
-
-
 def _parse_json(content: Any) -> dict[str, Any] | None:
     text = str(content or "").strip()
     if text.startswith("```"):
@@ -128,8 +97,6 @@ def _parse_json(content: Any) -> dict[str, Any] | None:
         if isinstance(parsed, dict):
             return parsed
     return None
-
-
 def _clean_extracted_answer(value: Any) -> str:
     """模型提炼的最终答案：只收短结论，去掉「答案：」前缀，防整段照抄。"""
     if isinstance(value, dict):
@@ -139,8 +106,6 @@ def _clean_extracted_answer(value: Any) -> str:
     if not text or text in ("无", "空", "null", "None"):
         return ""
     return text[:1000]
-
-
 def _apply_fields(doc: dict[str, Any], data: dict[str, Any],
                   context: dict[str, Any], warnings: list[str]) -> bool:
     normalized = ai_fields.normalize_ai_fields(data, context, warnings)
@@ -197,8 +162,6 @@ def _apply_fields(doc: dict[str, Any], data: dict[str, Any],
             meta["revision"] = 2
         doc["meta"] = meta
     return changed
-
-
 def _save_doc(pending_id: str, doc: dict[str, Any]) -> None:
     now = questions.now_iso()
     con = connect()
@@ -214,8 +177,6 @@ def _save_doc(pending_id: str, doc: dict[str, Any]) -> None:
         raise
     finally:
         con.close()
-
-
 async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatibleProvider,
                         binding: Any, system_prompt: str,
                         catalog_data: dict[str, Any], pending_id: str,
@@ -224,7 +185,6 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
     points = catalog_data.get("knowledge_points") or []
     stem = str(doc.get("stem") or "")
     solution = str(doc.get("solution") or "")
-    # 解析文本里常出现方法名（基本不等式、一元二次不等式等），一起参与候选排序。
     candidates = meta_catalog.select_knowledge(
         stem + "\n" + solution[:1500], points, meta_catalog.KNOWLEDGE_SEND_LIMIT)
     payload: dict[str, Any] = {
@@ -234,7 +194,6 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
         "question_type": str(doc.get("type") or ""),
     }
     if solution.strip():
-        # 解答题答案可能藏在解析末尾，给足长度让模型能提炼最终结论。
         payload["solution"] = solution[:5000]
     if modules:
         payload["module_candidates"] = [{"code": str(row.get("code") or ""),
@@ -283,8 +242,6 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
             last_problem = "返回非 JSON：" + str(result.get("content") or "")[:200]
             if attempt + 1 < ATTEMPTS:
                 await asyncio.sleep(0.5)
-        # 短题干/无解析的题按字面挑出来的 top30 候选可能全是无关知识点，模型会
-        # 只给模块、把知识点留空；此时退回「选定模块下的全部知识点」再问一次。
         if data is not None:
             try:
                 probe = ai_fields.normalize_ai_fields(
@@ -300,12 +257,9 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
                           and picked in (row.get("module_codes") or [])] if picked else []
                 scoped = meta_catalog.prefer_leaf(scoped)
                 if len(scoped) > 80:
-                    # 模块下末级点很多时按题干/解析相关度取前 80，不按字典顺序硬截。
                     scoped = meta_catalog.select_knowledge(
                         stem + "\n" + solution[:1500], scoped, 80)
                 if not scoped:
-                    # 模块也没选中时把全部末级知识点交给模型重选一次，短题干也不留空；
-                    # 二级标签/章节点只是展示胶囊，不借它凑知识点。
                     scoped = meta_catalog.prefer_leaf(
                         [row for row in points if isinstance(row, dict)])[:300]
                 if scoped and (picked or len(scoped) != len(candidates)):
@@ -361,8 +315,6 @@ async def _classify_one(semaphore: asyncio.Semaphore, client: OpenAICompatiblePr
     if changed:
         _save_doc(pending_id, doc)
     return changed
-
-
 async def classify_batch_metadata(batch_id: Any, *, force: bool = False) -> dict[str, Any]:
     text = str(batch_id or "").strip()
     if not BATCH_ID_RE.match(text):
@@ -412,6 +364,4 @@ async def classify_batch_metadata(batch_id: Any, *, force: bool = False) -> dict
                 text, len(targets), filled, failed)
     return {"batch_id": text, "scanned": len(rows), "targeted": len(targets),
             "filled": filled, "failed": failed}
-
-
 __all__ = ["classify_batch_metadata"]

@@ -1,22 +1,8 @@
-"""重题池的元数据差异账（军令·查重三栏）。
-
-裁判台只该看「两边确实不一样」的东西：来源给并集，题型 / 难度是唯一属性，
-两边都有且不同时必须由老师二选一。本模块只做纯计算，不碰库、不发请求，
-``pending.pool.service`` 与后续调用方共用这一份口径。
-
-``resolutions`` 是唯一属性的裁决参数：只收 ``main`` / ``incoming``，别的键与值
-一律拒绝——界面上的锁只是提示，真正的闸门在这里。
-
-单文件拆出的理由与 ``pending.pool.service`` 相同：PLUGIN_SPEC §2.8 的单文件行数上限。
-"""
-
+'重题池的元数据差异账（军令·查重三栏）。'
 from __future__ import annotations
-
 from typing import Any
-
 from jzo_plugin_sdk.documents import SOURCE_FIELDS
 from ..db import PendingError
-
 SOURCE_TITLE_FIELD = "paper_title"
 REQUIRED_UNIQUE_FIELDS = ("type", "difficulty")
 FIELD_LABELS = {
@@ -32,8 +18,6 @@ TYPE_LABELS = {
     "solution": "解答题",
     "proof": "证明题",
 }
-
-
 def source_view(document: dict[str, Any]) -> dict[str, Any] | None:
     raw = document.get("source")
     if not isinstance(raw, dict):
@@ -41,24 +25,12 @@ def source_view(document: dict[str, Any]) -> dict[str, Any] | None:
     entry = {key: raw.get(key) for key in SOURCE_FIELDS
              if raw.get(key) not in (None, "")}
     return entry or None
-
-
 def source_key(entry: dict[str, Any]) -> tuple[str, str]:
     return (str(entry.get(SOURCE_TITLE_FIELD) or ""), str(entry.get("question_no") or ""))
-
-
 def meta_value(document: dict[str, Any], field: str) -> str:
     return str(document.get(field) or "").strip()
-
-
 def meta_diff(main: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
-    """只列两侧**确实不同**的元数据，供裁判台一眼看完。
-
-    - 多选属性（来源）给并集，并点名「并进来的是哪一条」；
-    - 唯一属性（题型 / 难度）两侧都有且不同 → ``conflict=true`` 并要求老师二选一，
-      未选之前合并动作在底座就被拒（不靠界面自觉）；
-    - 两侧一样、只有一侧有值的字段不制造噪声：一样的不列，单边有值的列为可补项。
-    """
+    '只列两侧**确实不同**的元数据，供裁判台一眼看完。'
     multi: list[dict[str, Any]] = []
     main_source = source_view(main)
     incoming_source = source_view(incoming)
@@ -74,7 +46,6 @@ def meta_diff(main: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
                       and source_key(incoming_source)
                       != source_key(main_source or {}) else []),
         })
-
     unique: list[dict[str, Any]] = []
     requires: list[str] = []
     conflicts: list[dict[str, Any]] = []
@@ -103,8 +74,6 @@ def meta_diff(main: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
         "requires_resolution": requires,
         "has_difference": bool(multi or unique),
     }
-
-
 def resolutions(raw: Any) -> dict[str, str]:
     """只认 ``{"type": "main"|"incoming", "difficulty": ...}``；别的键一律不收。"""
     if raw is None:

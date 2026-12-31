@@ -18,12 +18,16 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
+from jzo_plugin_sdk.content import latex_diagnostics, latex_preflight
+
 CACHE_MAX = 20
 COMPILE_TIMEOUT_SECONDS = 120
 PREVIEW_LOCK = threading.BoundedSemaphore(1)
 EXPORT_LOCK = threading.BoundedSemaphore(1)
 _CACHE_LOCK = threading.Lock()
 _CACHE: OrderedDict[str, tuple[bytes | None, str, list[str]]] = OrderedDict()
+# 同内容并发只编译一次：键 → 第一个编译者的完成事件。
+_INFLIGHT: dict[str, threading.Event] = {}
 _EXTRA_DIRS = (
     r"E:\texlive\2026\bin\windows",
     r"C:\texlive\2026\bin\windows",
@@ -93,7 +97,7 @@ def _cache_key(tex: str, images: list[Path]) -> str:
     digest = hashlib.sha256()
     digest.update(b"papergen-xelatex-v1||")
     digest.update(tex.encode("utf-8"))
-    for path in images:
+    for path in sorted(images, key=lambda item: item.name):
         digest.update(b"||")
         digest.update(path.name.encode("utf-8"))
         try:
@@ -104,24 +108,20 @@ def _cache_key(tex: str, images: list[Path]) -> str:
     return digest.hexdigest()
 
 
-def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
-                timeout: int = COMPILE_TIMEOUT_SECONDS) -> dict[str, Any]:
-    """返回 ``{ok, pdf, log, error, warnings, cached}``；失败时 ``pdf`` 为 None。"""
-    images = [Path(item) for item in (image_paths or []) if Path(item).is_file()]
-    xelatex = find_xelatex()
-    if not xelatex:
-        return {
-            "ok": False, "pdf": None, "log": "", "warnings": [], "cached": False,
-            "error": "未检测到 xelatex 编译器：请安装 TeX Live / MiKTeX 并确保 xelatex 在 PATH 或 "
-                     "E:\\texlive\\2026\\bin\\windows 下。",
-        }
-    key = _cache_key(tex_content, images)
+def _cached_hit(key: str) -> dict[str, Any] | None:
     with _CACHE_LOCK:
-        if key in _CACHE:
-            pdf, log, warnings = _CACHE.pop(key)
-            _CACHE[key] = (pdf, log, warnings)
-            return {"ok": True, "pdf": pdf, "log": log, "warnings": warnings, "cached": True}
+        hit = _CACHE.get(key)
+        if hit is None:
+            return None
+        _CACHE.move_to_end(key)
+    pdf, log, warnings = hit
+    return {"ok": True, "pdf": pdf, "log": log, "warnings": warnings, "cached": True}
 
+
+def _compile_uncached(key: str, tex_content: str, images: list[Path],
+                      xelatex: str, timeout: int,
+                      preflight_notes: list[str] | None = None) -> dict[str, Any]:
+    notes = list(preflight_notes or [])
     with tempfile.TemporaryDirectory(prefix="jzo-papergen-") as temp_dir:
         root = Path(temp_dir)
         images_dir = root / "images"
@@ -131,7 +131,7 @@ def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
                 shutil.copy2(path, images_dir / path.name)
             except OSError:
                 return {
-                    "ok": False, "pdf": None, "log": "", "warnings": [], "cached": False,
+                    "ok": False, "pdf": None, "log": "", "warnings": notes, "cached": False,
                     "error": "配图复制失败：" + path.name,
                 }
         (root / "paper.tex").write_text(tex_content, encoding="utf-8")
@@ -150,7 +150,7 @@ def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
             if first.returncode != 0:
                 log = "\n".join(outputs)
                 return {
-                    "ok": False, "pdf": None, "log": log, "warnings": [],
+                    "ok": False, "pdf": None, "log": log, "warnings": notes,
                     "cached": False,
                     "error": "LaTeX 编译失败：" + _diagnostic(log),
                 }
@@ -163,12 +163,13 @@ def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
             pdf_path = root / "paper.pdf"
             if second.returncode != 0 or not pdf_path.is_file() or pdf_path.stat().st_size == 0:
                 return {
-                    "ok": False, "pdf": None, "log": log, "warnings": _missing_glyphs(log),
+                    "ok": False, "pdf": None, "log": log,
+                    "warnings": notes + _missing_glyphs(log),
                     "cached": False,
                     "error": "LaTeX 第二遍编译失败：" + _diagnostic(log),
                 }
             pdf = pdf_path.read_bytes()
-            warnings = _missing_glyphs(log)
+            warnings = notes + _missing_glyphs(log)
             with _CACHE_LOCK:
                 _CACHE[key] = (pdf, log, warnings)
                 _CACHE.move_to_end(key)
@@ -177,20 +178,71 @@ def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
             return {"ok": True, "pdf": pdf, "log": log, "warnings": warnings, "cached": False}
         except FileNotFoundError:
             return {
-                "ok": False, "pdf": None, "log": "", "warnings": [], "cached": False,
+                "ok": False, "pdf": None, "log": "", "warnings": notes, "cached": False,
                 "error": "无法启动 xelatex（文件不存在）",
             }
         except subprocess.TimeoutExpired:
             return {
-                "ok": False, "pdf": None, "log": "\n".join(outputs), "warnings": [],
+                "ok": False, "pdf": None, "log": "\n".join(outputs), "warnings": notes,
                 "cached": False,
                 "error": f"LaTeX 编译超时（单次超过 {timeout} 秒）",
             }
         except Exception as exc:  # noqa: BLE001 - 编译异常必须转成人话返回
             return {
-                "ok": False, "pdf": None, "log": "\n".join(outputs), "warnings": [],
+                "ok": False, "pdf": None, "log": "\n".join(outputs), "warnings": notes,
                 "cached": False, "error": f"编译过程异常：{exc}",
             }
+
+
+
+
+def compile_tex(tex_content: str, image_paths: list[Path] | None = None, *,
+                timeout: int = COMPILE_TIMEOUT_SECONDS) -> dict[str, Any]:
+    """返回 ``{ok, pdf, log, error, warnings, cached}``；失败时 ``pdf`` 为 None。
+
+    内存 LRU 缓存命中直接返回；相同内容被多个线程同时请求时只编译一次，
+    其余线程等首编完成后读缓存（失败则自行重试）。
+    """
+    images = [Path(item) for item in (image_paths or []) if Path(item).is_file()]
+    xelatex = find_xelatex()
+    if not xelatex:
+        return {
+            "ok": False, "pdf": None, "log": "", "warnings": [], "cached": False,
+            "error": "未检测到 xelatex 编译器：请安装 TeX Live / MiKTeX 并确保 xelatex 在 PATH 或 "
+                     "E:\\texlive\\2026\\bin\\windows 下。",
+        }
+    tex_content, preflight_notes = latex_preflight.repair_latex_before_compile(tex_content)
+    key = _cache_key(tex_content, images)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
+            pdf, log, warnings = hit
+            return {"ok": True, "pdf": pdf, "log": log, "warnings": warnings, "cached": True}
+        event = _INFLIGHT.get(key)
+        if event is None:
+            event = threading.Event()
+            _INFLIGHT[key] = event
+            owner = True
+        else:
+            owner = False
+    if not owner:
+        event.wait(timeout=timeout * 2 + 10)
+        cached = _cached_hit(key)
+        if cached is not None:
+            return cached
+    try:
+        result = _compile_uncached(
+            key, tex_content, images, xelatex, timeout, preflight_notes)
+        if not result.get("ok"):
+            result["diagnostic"] = latex_diagnostics.build_local_latex_diagnostic(
+                str(result.get("log") or result.get("error") or ""), tex_content)
+        return result
+    finally:
+        if owner:
+            with _CACHE_LOCK:
+                _INFLIGHT.pop(key, None)
+            event.set()
 
 
 def clear_cache() -> None:

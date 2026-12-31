@@ -1,33 +1,16 @@
-"""答案页回填：内容只取 MinerU 返回的整卷 Markdown 答案区，AI 只判段落归属。
-
-MinerU 整卷结果（``route["whole_markdown"]``）已经包含整份试卷含答案页的原文。
-本模块不再看页图、不调用视觉模型：答案区原文先按题号规则解析（intake/solutions），
-规则漏掉/拒收的题，才把答案区段落带 id 交给文本模型，只让它判断「哪一段属于
-哪一道题的答案或解析」；模型只回 ``id → 题号/角色``，正文一律逐字取 MinerU
-原文，绝不接受模型改写、补写或推导。没有 MinerU 返回结果的批次不做答案页回填。
-
-回填与校验在 answer_join：题目清单是唯一锚点，对不上就丢、缺答案就留空并记
-体检问题；已有合法答案不覆盖。
-"""
-
+'答案页回填：内容只取 MinerU 返回的整卷 Markdown 答案区，AI 只判段落归属。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from jzo_plugin_sdk import wire
-
 from ..ai.platform import center as ai_center
 from ..ai.platform.client import OpenAICompatibleProvider
 from ..pending import service
 from . import answer_join
 from .intake import solutions
-
 __all__ = ["backfill", "detect_answer_pages"]
-
 REQUEST_TIMEOUT = 120
 ATTRIBUTION_MAX_TOKENS = 8000
-
 _TITLE_WORDS = ("参考答案", "答案与解析", "答案及解析", "参考答案与试题解析",
                 "试题解析", "答案详解", "数学答案")
 _SKIP_WORDS = ("疑似答案", "疑似解析", "题号链没命中")
@@ -37,7 +20,6 @@ _SINGLE_LETTER_RE = re.compile(r"[A-H]")
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 _IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
 _MARKER_RE = re.compile(r"【(?:答案|分析|解析|解答|点评|详解)】")
-
 ATTRIBUTION_PROMPT = r"""你是试卷答案区归属判定助手。给你题目清单与 MinerU 从原卷答案区
 返回的原文段落（每段有 id）。你只做一件事：判断每个段落属于哪一道题的答案或解析。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。格式：
@@ -49,15 +31,11 @@ ATTRIBUTION_PROMPT = r"""你是试卷答案区归属判定助手。给你题目�
 - 段落里同时有【答案】和【解析】的，按所在题号输出一条，role 写 solution。
 - 严禁改写、补写、推导或输出任何正文内容；你只输出 id、no、role。
 - 不确定的段落输出 ignore，不要硬配题号。"""
-
-
 def _page_no(entry: dict[str, Any]) -> int:
     try:
         return int(entry.get("page") or 0)
     except (TypeError, ValueError):
         return 0
-
-
 def _region_text(entry: dict[str, Any]) -> str:
     parts: list[str] = []
     for region in entry.get("regions") or []:
@@ -67,8 +45,6 @@ def _region_text(entry: dict[str, Any]) -> str:
         if text:
             parts.append(text)
     return "\n".join(parts)
-
-
 def _line_texts(value: Any) -> list[str]:
     lines = value if isinstance(value, list) else []
     texts: list[str] = []
@@ -80,8 +56,6 @@ def _line_texts(value: Any) -> list[str]:
         if text:
             texts.append(text)
     return texts
-
-
 def _page_text(entry: dict[str, Any],
                lines_by_page: dict[Any, Any] | None) -> str:
     parts = [_region_text(entry)]
@@ -91,8 +65,6 @@ def _page_text(entry: dict[str, Any],
                  or lines_by_page.get(str(page_no)) or [])
         parts.extend(_line_texts(lines))
     return "\n".join(part for part in parts if part)
-
-
 def _has_title(text: str) -> bool:
     for line in text.splitlines():
         raw = line.strip(" \t#*")
@@ -103,8 +75,6 @@ def _has_title(text: str) -> bool:
         if raw in ("答案", "答案：", "答案:") or raw.startswith("答案："):
             return True
     return False
-
-
 def _table_score(text: str) -> int:
     """密集答案表的机械分：成对题号+字母，或大量单行题号/单行字母。"""
     pairs = len(_PAIR_RE.findall(text))
@@ -114,8 +84,6 @@ def _table_score(text: str) -> int:
         if _SINGLE_NO_RE.fullmatch(raw) or _SINGLE_LETTER_RE.fullmatch(raw):
             singles += 1
     return max(pairs, singles // 2)
-
-
 def _density(text: str, entry: dict[str, Any]) -> float:
     try:
         width = float(entry.get("width") or 0)
@@ -126,8 +94,6 @@ def _density(text: str, entry: dict[str, Any]) -> float:
         return 0.0
     chars = len(re.sub(r"\s+", "", text))
     return chars / (width * height) * 1_000_000.0
-
-
 def _median(values: list[float]) -> float:
     if not values:
         return 0.0
@@ -136,8 +102,6 @@ def _median(values: list[float]) -> float:
     if len(ordered) % 2:
         return ordered[middle]
     return (ordered[middle - 1] + ordered[middle]) / 2.0
-
-
 def _skipped_pages(route: dict[str, Any] | None) -> dict[int, str]:
     pages: dict[int, str] = {}
     for failure in (route or {}).get("failures") or []:
@@ -152,25 +116,16 @@ def _skipped_pages(route: dict[str, Any] | None) -> dict[int, str]:
         reason = str(failure.get("reason") or failure.get("detail") or "")
         if not any(word in reason for word in _SKIP_WORDS):
             continue
-        # 「最小题号向前跳」多半是真漏切的题干页（中间缺页），不是答案页；
-        # 答案页的特征是题号回跳或解析续页，别把跳号页当答案。
         if "跳到" in reason and "回跳" not in reason:
             continue
         pages.setdefault(page_no, reason)
     return pages
-
-
 def detect_answer_pages(page_images: list[dict[str, Any]],
                         items: list[dict[str, Any]],
                         lines_by_page: dict[Any, Any] | None = None,
                         route: dict[str, Any] | None = None
                         ) -> list[dict[str, Any]]:
-    """现有数据判答案页：逐页打分，返回 {page, name, role, score, reasons}。
-
-    只用于给 route 记录本批哪些页是答案页；答案内容一律取 MinerU 原文。
-    题干页承载着题块，哪怕页脚印着「参考答案」也不算答案页。没有文本也没有
-    切题跳过记录的页一律不选，宁缺毋滥。
-    """
+    '现有数据判答案页：逐页打分，返回 {page, name, role, score, reasons}。'
     item_pages: set[int] = set()
     for item in items or []:
         try:
@@ -232,15 +187,11 @@ def detect_answer_pages(page_images: list[dict[str, Any]],
             "reasons": reasons,
         })
     return pages
-
-
 def _client(binding: Any) -> OpenAICompatibleProvider:
     return OpenAICompatibleProvider(
         api_key=binding.api_key, base_url=binding.base_url,
         default_model=binding.model, timeout=REQUEST_TIMEOUT,
         label=binding.name)
-
-
 def _unwrap(content: str) -> str:
     text = str(content or "").strip()
     fence = _FENCE_RE.search(text)
@@ -248,14 +199,10 @@ def _unwrap(content: str) -> str:
         text = fence.group(1).strip()
     start, end = text.find("{"), text.rfind("}")
     return text[start:end + 1] if start >= 0 and end > start else text
-
-
 def _paragraphs(tail: str) -> list[str]:
     """MinerU 答案区原文 → 空行分隔的段落清单；段落 id 即下标，正文一字不改。"""
     return [part.strip() for part in re.split(r"\n\s*\n+", str(tail or ""))
             if part.strip()]
-
-
 def _prompt_paragraphs(paragraphs: list[str]) -> list[dict[str, Any]]:
     """送模型判归属的段落：纯图片/表格不送，id 仍是原文段落下标。"""
     out: list[dict[str, Any]] = []
@@ -264,8 +211,6 @@ def _prompt_paragraphs(paragraphs: list[str]) -> list[dict[str, Any]]:
             continue
         out.append({"id": index, "text": text})
     return out
-
-
 def _question_list(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for item in items or []:
@@ -279,8 +224,6 @@ def _question_list(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         out.append({"no": number, "type": str(document.get("type") or ""),
                     "stem": stem[:200]})
     return out
-
-
 def _kind_of(items: list[dict[str, Any]]) -> dict[int, str]:
     mapping = {"single_choice": "choice", "multiple_choice": "choice",
                "fill_blank": "fill", "solution": "solution", "proof": "solution"}
@@ -293,8 +236,6 @@ def _kind_of(items: list[dict[str, Any]]) -> dict[int, str]:
         if number is not None:
             kinds[number] = mapping.get(str(document.get("type") or ""), "")
     return kinds
-
-
 def _parts_from_mineru(text: str, role: str, kind: str) -> tuple[str, str]:
     """段落原文 → (答案, 解析)；只按标记切分或按模型给的 role 归类，绝不改写正文。"""
     body = str(text or "").strip()
@@ -307,8 +248,6 @@ def _parts_from_mineru(text: str, role: str, kind: str) -> tuple[str, str]:
     if role == "solution":
         return "", body
     return "", ""
-
-
 def _merge_ai_assignments(paragraphs: list[str], assignments: Any,
                           gaps: set[int], kinds: dict[int, str]
                           ) -> dict[int, dict[str, Any]]:
@@ -327,7 +266,6 @@ def _merge_ai_assignments(paragraphs: list[str], assignments: Any,
             continue
         if no not in gaps or role not in ("answer", "solution"):
             continue
-        # 题干重复段兜底：题号开头的整段题干即使模型误标也不收进解析。
         text = paragraphs[pid].strip()
         if role == "solution" and not _MARKER_RE.search(text) and re.match(
                 r"^\s*(?:#{1,6}\s*)?\d{1,3}\s*[.．、:：]?\s+\S", text) and (
@@ -351,8 +289,6 @@ def _merge_ai_assignments(paragraphs: list[str], assignments: Any,
         if answer or solution:
             out[no] = {"no": no, "answer": answer, "solution": solution}
     return out
-
-
 async def _attribute_with_ai(tail: str, items: list[dict[str, Any]],
                              gaps: set[int], client: Any,
                              stats: dict[str, Any], notes: list[str],
@@ -390,33 +326,24 @@ async def _attribute_with_ai(tail: str, items: list[dict[str, Any]],
         return {}
     assignments = document.get("assignments") if isinstance(document, dict) else None
     return _merge_ai_assignments(paragraphs, assignments, gaps, _kind_of(items))
-
-
 def _warn(route: dict[str, Any], reason: str, severity: str = "warn") -> None:
     route.setdefault("failures", []).append({
         "file": "", "page_no": 0, "step": "答案页识别",
         "reason": str(reason)[:400], "detail": "", "retryable": True,
         "severity": severity})
-
-
 def _numbers(values: list[int], limit: int = 20) -> str:
     shown = "、".join(str(value) for value in values[:limit])
     if len(values) > limit:
         shown += " 等 %d 个" % len(values)
     return shown or "无"
-
-
 def _mineru_tail(route: dict[str, Any] | None) -> str:
     """route 上 MinerU 整卷原文 → 答案区原文；没有 MinerU 返回就空串。"""
     from .recognize import mineru_whole, whole_text
-
     markdown = whole_text.stashed(route)
     if not markdown.strip():
         return ""
     _parsed, tail = mineru_whole.split_with_tail_kinds(markdown)
     return tail
-
-
 def _expected_numbers(items: list[dict[str, Any]]) -> list[int]:
     numbers: list[int] = []
     for item in items or []:
@@ -426,8 +353,6 @@ def _expected_numbers(items: list[dict[str, Any]]) -> list[int]:
             if number is not None and number not in numbers:
                 numbers.append(number)
     return sorted(numbers)
-
-
 def _entry_records(entries: dict[int, Any]) -> dict[int, dict[str, Any]]:
     records: dict[int, dict[str, Any]] = {}
     for number, entry in entries.items():
@@ -438,8 +363,6 @@ def _entry_records(entries: dict[int, Any]) -> dict[int, dict[str, Any]]:
             "answer_only": bool(getattr(entry, "answer_only", False)),
         }
     return records
-
-
 def _gaps_of(expected: list[int],
              records: dict[int, dict[str, Any]]) -> list[int]:
     gaps: list[int] = []
@@ -451,8 +374,6 @@ def _gaps_of(expected: list[int],
         if not record["answer"] and not record["solution"]:
             gaps.append(number)
     return gaps
-
-
 async def backfill(batch_id: str, layout: dict[str, Any] | None,
                    route: dict[str, Any]) -> dict[str, Any]:
     """按 MinerU 答案区原文回填答案页；任何异常都不许拖垮本批识别。"""
@@ -461,8 +382,6 @@ async def backfill(batch_id: str, layout: dict[str, Any] | None,
     except Exception as exc:  # noqa: BLE001 - 答案页只是增强，失败留空
         _warn(route, "答案页回填异常（%s），未回填" % str(exc)[:200])
         return {"handled": False}
-
-
 async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
                         route: dict[str, Any]) -> dict[str, Any]:
     try:
@@ -481,8 +400,6 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
                              "completion_tokens": 0}
     notes: list[str] = []
     extra_cost: dict[str, Any] = {}
-    # 答案页是整页速查表/答案册时，MinerU 常把多题压成一行（B-036「1. A2. A3.…」）；
-    # 视觉模型整页逐字转录更稳，所以表格型答案页优先走视觉（未配视觉模型再回退 MinerU）。
     table_pages = bool(pages) and all(
         str(page.get("role") or "") == "table" for page in pages)
     vision_binding = ai_center.resolve_task("ocr") if (not tail.strip() or table_pages) else None
@@ -491,10 +408,7 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
     if use_vision:
         if not pages:
             return {"handled": False}
-        # 没有 MinerU 整卷原文（云端 AI OCR / 本地 VLM 等），或答案页是整页表格时，
-        # 答案页由视觉模型整页逐字转录，再走同一套 answer_join 校验与回填。
         from . import answer_pages_vision
-
         binding = vision_binding or ai_center.resolve_task("ocr")
         if not binding.is_configured:
             _warn(route, "答案页 %d 页未识别：未指派【视觉识别(OCR)】可用模型，未回填"
@@ -514,8 +428,6 @@ async def _run_backfill(batch_id: str, layout: dict[str, Any] | None,
             except (TypeError, ValueError):
                 page_no = 0
             by_page.setdefault(page_no, []).append(entry)
-        # 整页只有结论、没有任何过程（如速查表/简明答案页）→ answer_only：
-        # 解答题的多小问结论也留在 answer，不被 answer_join 当解析挪进 solution。
         concise_pages = {
             page_no for page_no, rows in by_page.items()
             if rows and all(not str(row.get("solution") or "").strip() for row in rows)

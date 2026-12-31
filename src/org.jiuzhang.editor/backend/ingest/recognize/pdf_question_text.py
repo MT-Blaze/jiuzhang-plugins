@@ -1,20 +1,8 @@
-"""PDF 文本层兜底：MinerU 整卷 Markdown 漏题/漏选项时，用原卷 PDF 文本层补齐源文。
-
-只做「把原文补回给 AI 提取」这一件事，不代替 AI 产出题目结构：
-- MinerU 丢掉整道题（B-092 Q10）→ 从 PDF 文本层按题号找回题干与选项；
-- MinerU 丢掉选项行（B-105 Q2）→ 从 PDF 文本层补回选项行；
-- 同时给出题号 → 真实页码，供整卷建题回填 `page_no`。
-
-PDF 读不出或文本层为空时返回空表，调用方保持原 Markdown 不变。
-"""
-
+'PDF 文本层兜底：MinerU 整卷 Markdown 漏题/漏选项时，用原卷 PDF 文本层补齐源文。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from ..render import pdf as page_pdf
-
 _SECTION_LINE_RE = re.compile(r"^\s*[一二三四五六七八九十]{1,2}\s*[、.．]")
 _HEAD_RE = re.compile(r"^\s*(\d{1,3})\s*[.．、:：]\s*(?!\d)")
 _OPTION_START_RE = re.compile(r"(?m)(?:^|\s)([A-H])\s*[.．、:：)）]\s*")
@@ -24,18 +12,13 @@ _ANSWER_TITLE_RE = re.compile(
 _SKIP_LINE_RE = re.compile(
     r"^\s*(?:第\s*\d+\s*页|学科网|www\.|.*第\s*\d+\s*页\s*/?\s*共\s*\d+\s*页)")
 _FOOTER_NUM_RE = re.compile(r"^\s*\d{1,3}\s*$")
-
-
 def _kind_of(line: str) -> str:
     try:
         from .mineru_split import _section_of
-
         kind, _title = _section_of(str(line or ""))
         return kind
     except Exception:  # noqa: BLE001 - 文本层标题识别失败不影响补题
         return ""
-
-
 def _group_page_lines(lines: list[dict[str, Any]]) -> list[str]:
     """PDF 行碎片按纵向位置归并成阅读行（坐标原点在页面左下，top 大的在上）。"""
     ordered = sorted(
@@ -60,12 +43,40 @@ def _group_page_lines(lines: list[dict[str, Any]]) -> list[str]:
         if text:
             out.append(text)
     return out
-
-
 def _is_skip_line(line: str) -> bool:
     return bool(_SKIP_LINE_RE.match(line) or _FOOTER_NUM_RE.match(line))
+_NUMBERED_ANSWER_HEAD_RE = re.compile(r"^\s*【\s*\d{1,3}\s*题\s*答案\s*】")
+_ANSWER_BODY_RE = re.compile(r"^\s*【\s*答案\s*】")
+def answer_section_from_pdf(data: bytes) -> str:
+    """PDF 文本层 → 答案区原文（从首个「【N 题答案】/【答案】」起逐行拼接）。
 
-
+    学科网原卷的答案页常以「【1 题答案】」「【答案】B」排版；MinerU 整卷识别
+    可能把答案页丢掉或截断。这里保留原始行（含公式碎片），交给答案解析器按
+    题号归位，仅作整卷 Markdown 答案区缺失时的兜底。
+    """
+    raw = bytes(data or b"")
+    if len(raw) < 1024 or not raw.startswith(b"%PDF"):
+        return ""
+    try:
+        pages = page_pdf.pdf_page_lines(raw)
+    except Exception:  # noqa: BLE001 - 文本层读不到就退回原 Markdown
+        return ""
+    collected: list[str] = []
+    started = False
+    for page in pages or []:
+        lines = _group_page_lines(page.get("lines") or [])
+        for line in lines:
+            if _is_skip_line(line):
+                continue
+            stripped = line.strip()
+            if not started:
+                if (_NUMBERED_ANSWER_HEAD_RE.match(stripped)
+                        or _ANSWER_BODY_RE.match(stripped)):
+                    started = True
+                else:
+                    continue
+            collected.append(stripped)
+    return "\n".join(collected).strip()
 def question_blocks_from_pdf(data: bytes) -> dict[int, dict[str, Any]]:
     """PDF 字节 → {题号: {text（含题号前缀）, page_no, kind}}；只认试卷部分到大题正文。"""
     raw = bytes(data or b"")
@@ -82,7 +93,6 @@ def question_blocks_from_pdf(data: bytes) -> dict[int, dict[str, Any]]:
     current_lines: list[str] = []
     current_page = 0
     current_kind = ""
-
     def flush() -> None:
         nonlocal current_no, current_lines
         if current_no is None:
@@ -93,7 +103,6 @@ def question_blocks_from_pdf(data: bytes) -> dict[int, dict[str, Any]]:
                                   "kind": current_kind}
         current_no = None
         current_lines = []
-
     for page_index, page in enumerate(pages, start=1):
         lines = _group_page_lines(page.get("lines") or [])
         for line in lines:
@@ -126,11 +135,8 @@ def question_blocks_from_pdf(data: bytes) -> dict[int, dict[str, Any]]:
                     continue
             if current_no is not None:
                 current_lines.append(stripped)
-            # 尚未进入大题、也没有题号的卷头/说明区直接跳过。
     flush()
     return blocks
-
-
 def _option_block_text(text: str) -> str:
     """从 PDF 题块里截出选项部分（第一个 A. 起到块尾）；没有选项返回空串。"""
     body = str(text or "")
@@ -138,26 +144,17 @@ def _option_block_text(text: str) -> str:
     if not match:
         return ""
     return body[match.start():].strip()
-
-
 def _has_options(text: str) -> bool:
     labels = {match.group(1) for match in _OPTION_START_RE.finditer(str(text or ""))}
     return len(labels) >= 2
-
-
 def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
                               expected_numbers: list[int],
                               pdf_blocks: dict[int, dict[str, Any]]
                               ) -> tuple[str, list[dict[str, Any]]]:
-    """把 PDF 文本层补回整卷 Markdown（补缺题/补选项），返回 (新 Markdown, 补回明细)。
-
-    只改试卷版对应位置，答案区与其它题原文一字不动；补回内容仍交给 AI 提取，
-    本函数不产出题目结构。
-    """
+    '把 PDF 文本层补回整卷 Markdown（补缺题/补选项），返回 (新 Markdown, 补回明细)。'
     if not pdf_blocks or not markdown:
         return markdown, []
     from .ai_backfill_chunk import split_paper_answer
-
     lines = str(markdown).replace("\r\n", "\n").split("\n")
     paper, answer = split_paper_answer("\n".join(lines))
     if not paper:
@@ -170,8 +167,11 @@ def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
     if not expected:
         return markdown, []
     top = max(expected)
+    # 云端 Markdown 题号粘连（如「…应选用哪个?18．…」）会让解析在 17 题就早早收尾；
+    # PDF 文本层里紧接其后的 18、19 题是连续存在的，把补齐上界顺着连续题号续上。
+    while top + 1 in pdf_blocks and top + 1 not in block_by_no:
+        top += 1
     recovered: list[dict[str, Any]] = []
-    # 先处理缺题（按题号从小到大插入，保持位置按题号递增）。
     missing = [number for number in sorted(pdf_blocks)
                if number <= top and number not in block_by_no
                and 1 <= number <= 99]
@@ -182,7 +182,6 @@ def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
             continue
         insert_at = len(paper_lines)
         insert_kind = str(info.get("kind") or "")
-        # 找下一个题号行（或下一大节标题），插在它前面。
         for index, line in enumerate(paper_lines):
             head = _HEAD_RE.match(line)
             if head and int(head.group(1)) > number:
@@ -203,7 +202,6 @@ def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
         block_by_no[number] = (text, insert_kind)
         recovered.append({"question_no": number, "action": "insert",
                           "page_no": info.get("page_no")})
-    # 再处理已有题块但选项缺失（如 B-105 Q2）：只补选项行，不覆盖原题干。
     choice_kinds = ("single_choice", "multiple_choice")
     for number in sorted(block_by_no):
         if number in {item["question_no"] for item in recovered}:
@@ -221,7 +219,6 @@ def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
         options_text = _option_block_text(str(info.get("text") or ""))
         if not options_text:
             continue
-        # 在该题块最后一行之后插入选项行，保持题干原文不动。
         start = None
         for index, line in enumerate(paper_lines):
             head = _HEAD_RE.match(line)
@@ -248,9 +245,8 @@ def augment_markdown_from_pdf(markdown: str, parsed: list[tuple[int, str, str]],
         return markdown, []
     new_md = "\n".join(paper_lines + answer)
     return new_md, recovered
-
-
 __all__ = [
+    "answer_section_from_pdf",
     "augment_markdown_from_pdf",
     "question_blocks_from_pdf",
 ]

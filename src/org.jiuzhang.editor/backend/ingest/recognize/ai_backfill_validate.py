@@ -1,27 +1,21 @@
-"""AI 整卷回填校验归一：题型/选项/答案/源文片段/难度模块校验。
-
-校验通过后映射为契约普通字段；JSON 只是调用中间格式，不落任何 JSON 文件。
-"""
-
+'AI 整卷回填校验归一：题型/选项/答案/源文片段/难度模块校验。'
 from __future__ import annotations
-
 import re
 import unicodedata
 from typing import Any
-
 from ...ai.recognition import fields as ai_fields
 from .ai_backfill_common import CHOICE_TYPES, TYPES, catalog_data
-
 _IMG_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)[^)]*\)")
-
 _COVER_STEM_RE = re.compile(
     r"考生注意|注意事项|答题前|考生作答|答题须知|考生须知|考试须知|"
     r"本试卷满分|试卷满分|本卷命题范围|密封线|准考证号")
-# 与 whole_anchor 比对归一同一思路：容忍空白/定界/常见 LaTeX 同义写法，只判
-# 关键片段是否来自原文；不改写任何落库文本。
 _LATEX_ALIASES = {
-    "\\le": "≤", "\\leq": "≤", "\\ge": "≥", "\\geq": "≥", "\\ne": "≠",
-    "\\neq": "≠", "\\cdot": "·", "\\times": "×", "\\pi": "π",
+    "\\le": "≤", "\\leq": "≤", "\\leqslant": "≤",
+    "\\ge": "≥", "\\geq": "≥", "\\geqslant": "≥",
+    "\\ne": "≠", "\\neq": "≠", "\\lt": "<", "\\gt": ">",
+    "\\cdot": "·", "\\times": "×", "\\pi": "π",
+    "\\circ": "°", "\\degree": "°",
+    "\\cdots": "…", "\\ldots": "…", "\\dots": "…",
     "\\triangle": "△", "\\angle": "∠", "\\in": "∈", "\\because": "∵",
     "\\therefore": "∴", "\\cup": "∪", "\\cap": "∩", "\\varnothing": "∅",
     "\\emptyset": "∅",
@@ -32,10 +26,6 @@ _STRIP_COMMANDS = (
 )
 _STRIP_CHARS_RE = re.compile(
     r"[\s$\\{}_^·•.,，。、;；:：!！?？()（）\[\]【】<>≤≥=+\-−*/|~'\"“”‘’]")
-
-
-# ---------------------------------------------------------------- 校验归一
-
 def _norm_match_text(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or ""))
     text = re.sub(r"\\(?:dfrac|tfrac)\b", r"\\frac", text)
@@ -46,8 +36,6 @@ def _norm_match_text(value: Any) -> str:
                   lambda m: _LATEX_ALIASES.get(m.group(0), m.group(0)), text)
     text = _STRIP_CHARS_RE.sub("", text)
     return text.lower()
-
-
 def _source_match(value: Any, source_norm: str) -> bool:
     norm = _norm_match_text(value)
     if not norm:
@@ -60,12 +48,8 @@ def _source_match(value: Any, source_norm: str) -> bool:
     chunks = [norm[i:i + window] for i in range(0, len(norm), window)]
     hit = sum(1 for chunk in chunks if chunk in source_norm)
     return bool(chunks) and hit / len(chunks) >= 0.6
-
-
 def _image_refs(value: Any) -> list[str]:
     return [str(match).strip() for match in _IMG_RE.findall(str(value or ""))]
-
-
 def _normalize_type(value: Any) -> str:
     text = str(value or "").strip().lower()
     aliases = {
@@ -80,8 +64,6 @@ def _normalize_type(value: Any) -> str:
     }
     text = aliases.get(text, text)
     return text if text in TYPES else ""
-
-
 def _reconcile_type(ai_type: str, section_kind: Any) -> tuple[str, str]:
     """大题标题（本地切题跟踪到的题型）优先；AI proof 在解答题下归一为 solution。"""
     section = _normalize_type(section_kind)
@@ -90,8 +72,6 @@ def _reconcile_type(ai_type: str, section_kind: Any) -> tuple[str, str]:
     if section and section != ai_type:
         return section, "题型按大题标题归一：%s→%s" % (ai_type, section)
     return ai_type, ""
-
-
 def _choice_keys(record: dict[str, Any], option_keys: list[str]) -> tuple[list[str], str]:
     raw_keys = record.get("answer_keys")
     keys: list[str] = []
@@ -116,8 +96,6 @@ def _choice_keys(record: dict[str, Any], option_keys: list[str]) -> tuple[list[s
     if missing:
         return [], "答案字母 %s 不在选项里" % "".join(missing)
     return keys, ""
-
-
 def _option_problems(options: Any, source_norm: str,
                      md_text: str) -> tuple[list[dict[str, str]], list[str]]:
     problems: list[str] = []
@@ -130,6 +108,10 @@ def _option_problems(options: Any, source_norm: str,
             continue
         key = str(row.get("key") or "").strip().upper()
         content = str(row.get("content") or "").strip()
+        # 模型偶尔把选项标号也写进 content（"A. …"）：同标的号前缀剥掉再对原文。
+        if key:
+            content = re.sub(r"^\s*[（(]?" + re.escape(key) + r"[)）]?\s*[.．、:：]\s*",
+                             "", content).strip()
         if not re.fullmatch(r"[A-H]", key):
             problems.append("选项标号非法：%r" % (row.get("key"),))
             continue
@@ -153,8 +135,6 @@ def _option_problems(options: Any, source_norm: str,
         problems.append("选项数量非法：%d" % len(cleaned))
     cleaned.sort(key=lambda row: row["key"])
     return cleaned, problems
-
-
 def _validate_with_source(record: dict[str, Any], number: int, section_kind: Any,
                           source_norm: str, md_text: str,
                           catalog: dict[str, Any] | None = None,
@@ -184,6 +164,10 @@ def _validate_with_source(record: dict[str, Any], number: int, section_kind: Any
     warnings.extend("元数据：%s" % note for note in field_notes)
     problems: list[str] = []
     stem = str(original.get("stem") or "").strip()
+    lead = re.match(r"^\s*(?:第\s*)?%d\s*(?:题)?\s*[.．、:：)）]\s*" % number, stem)
+    if lead:
+        stem = stem[lead.end():].lstrip()
+        warnings.append("已去除题干开头的题号前缀")
     solution = str(original.get("solution") or "").strip()
     answer = str(original.get("answer") or "").strip()
     if not stem:
@@ -198,8 +182,8 @@ def _validate_with_source(record: dict[str, Any], number: int, section_kind: Any
         for field_name, value in (("stem", stem), ("solution", solution)):
             for ref in _image_refs(value):
                 if ref.startswith(("http://", "https://", "/static/", "asset://",
-                                   "data:")):
-                    continue
+                                   "data:", "bbox:")):
+                    continue  # bbox: 是云端整页转写的配图框标记，不是文件路径
                 if ref.replace("\\", "/").lstrip("./") not in md_text.replace("\\", "/"):
                     problems.append("%s 图片引用不在原文：%s" % (field_name, ref))
     options: list[dict[str, str]] = []
@@ -238,8 +222,6 @@ def _validate_with_source(record: dict[str, Any], number: int, section_kind: Any
         "module_code": module_code,
     }
     return normalized, [], warnings
-
-
 def validate_record(record: dict[str, Any], number: int,
                     section_kind: Any = None,
                     catalog: dict[str, Any] | None = None
@@ -247,5 +229,3 @@ def validate_record(record: dict[str, Any], number: int,
     """无源文口径的单题校验（测试/预检用）；正式提取走 _validate_with_source。"""
     return _validate_with_source(record, number, section_kind, "", "",
                                  catalog=catalog)
-
-

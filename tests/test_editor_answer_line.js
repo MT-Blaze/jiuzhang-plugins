@@ -291,4 +291,20 @@ assert.strictEqual(brCount(multi.value), 2, "Q21 答案的三个小问必须各�
 assert(textOf(multi.value).indexOf("（1）") >= 0, "第一个小问不许丢");
 assert(textOf(multi.value).indexOf("（3）2或3") >= 0, "第三个小问必须完整保留");
 
-console.log("ok - 答案只高亮文字区；小问各自一行（公式/引用不拆）；解析标签青黛；空块不画");
+// 7. 回归（2026-12-29 现场卡死）：行尾就是小问标记（或标记后只剩空白）时不得死循环。
+//    B-425 第 15 题答案行尾是 "；(3)"，第 18 题答案原样 "(1) ；(2)证明见详解；(3)"；
+//    旧实现里 after 越过串尾后 charAt 返回空串，而 " \t\u3000".indexOf("") === 0，
+//    while 永不退出，点开批次主线程直接占满。
+multi = answerOf("(1) ；(2)证明见详解；(3)");
+assert.strictEqual(brCount(multi.value), 2, "行尾小问标记 (3) 必须照常切行");
+assert(textOf(multi.value).endsWith("(3)"), "行尾小问标记必须原样保留");
+multi = answerOf("(1)甲；(2)  ");
+assert.strictEqual(brCount(multi.value), 1, "(2) 后只剩空白也必须正常结束并切行");
+assert(textOf(multi.value).endsWith("(2)"), "尾部空白裁掉后 (2) 不许丢");
+multi = answerOf("(1)甲；");
+assert.strictEqual(brCount(multi.value), 0, "只有开头小问、行尾是普通标点时不拆");
+ana = analysisOf("由配方法得（1）甲；（2）");
+assert.strictEqual(ana.lines.length, 2, "解析行尾小问标记 （2） 必须照常切行");
+assert.strictEqual(textOf(ana.lines[1]).charAt(0), "（", "行尾小问从新行开头");
+
+console.log("ok - 答案只高亮文字区；小问各自一行（公式/引用/行尾标记不拆）；解析标签青黛；空块不画");

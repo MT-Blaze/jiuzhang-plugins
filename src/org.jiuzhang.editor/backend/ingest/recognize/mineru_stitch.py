@@ -1,13 +1,8 @@
 """分块 MinerU 结果按原页序拼回整卷（从 ``mineru_whole`` 拆出）。"""
-
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from . import mineru_blocks, mineru_verify
-
-
 def part_files(decision: dict[str, Any],
                chunks: list[dict[str, Any]]) -> list[tuple[str, bytes]]:
     """拆出的子 PDF → 送云文件清单：名字带原卷主语、块序号与页码段。"""
@@ -19,8 +14,6 @@ def part_files(decision: dict[str, Any],
             int(chunk.get("page_end") or 0))
         files.append((name, bytes(chunk.get("data") or b"")))
     return files
-
-
 def namespace_part(part_no: int, markdown: str, images: Any, layout: Any,
                    page_offset: int) -> tuple[str, dict[str, bytes], list[dict[str, Any]]]:
     """一块结果改成全局命名：图片加块前缀防重名，版面页码平移回原卷页序。"""
@@ -56,8 +49,6 @@ def namespace_part(part_no: int, markdown: str, images: Any, layout: Any,
         updated["page_idx"] = shifted
         merged_layout.append(updated)
     return text, renamed, merged_layout
-
-
 def stitch_outcomes(chunks: list[dict[str, Any]],
                     outcomes: list[dict[str, Any]]) -> dict[str, Any]:
     """分块 MinerU 结果按原页序拼成一份整卷结果；任一块失败/原件不符整份显性失败。"""
@@ -68,6 +59,8 @@ def stitch_outcomes(chunks: list[dict[str, Any]],
     parts: list[str] = []
     images: dict[str, bytes] = {}
     layout: list[dict[str, Any]] = []
+    content_blocks: list[dict[str, Any]] = []
+    page_texts: list[str] = []
     validations: list[dict[str, Any]] = []
     checks_parts: list[dict[str, Any]] = []
     for index, (chunk, outcome) in enumerate(zip(chunks, outcomes), start=1):
@@ -109,15 +102,47 @@ def stitch_outcomes(chunks: list[dict[str, Any]],
         parts.append(text.strip())
         images.update(part_images)
         layout.extend(part_layout)
+        offset = max(0, first - 1)
+        rename = {}
+        for old_path in (data.get("images") or {}):
+            base = str(old_path or "").replace("\\", "/").rsplit("/", 1)[-1]
+            if base:
+                rename[base] = "images/c%d_%s" % (index, base)
+        for block in data.get("content_blocks") or []:
+            if not isinstance(block, dict):
+                continue
+            patched = dict(block)
+            try:
+                patched["page_idx"] = int(block.get("page_idx") or 0) + offset
+            except (TypeError, ValueError):
+                pass
+            raw_path = str(block.get("img_path") or block.get("image_path") or "")
+            base = raw_path.replace("\\", "/").rsplit("/", 1)[-1]
+            if base and base in rename:
+                if "img_path" in patched:
+                    patched["img_path"] = rename[base]
+                if "image_path" in patched:
+                    patched["image_path"] = rename[base]
+            content_blocks.append(patched)
+        part_texts = [str(item or "") for item in (data.get("page_texts") or [])]
+        if part_texts:
+            while len(page_texts) < offset:
+                page_texts.append("")
+            for position, value in enumerate(part_texts):
+                at = offset + position
+                if at < len(page_texts):
+                    page_texts[at] = (page_texts[at] + "\n" + value).strip() \
+                        if value and page_texts[at] else (page_texts[at] or value)
+                else:
+                    page_texts.append(value)
     result: dict[str, Any] = {
         "ok": True, "markdown": "\n\n".join(parts), "images": images,
         "layout": layout, "chunks": total,
+        "content_blocks": content_blocks, "page_texts": page_texts,
         "detail": "MinerU 已识别（分 %d 块拼接）" % total,
         "bundle_validation": {"ok": True, "mode": "chunked", "chunks": validations},
     }
     if checks_parts:
         result["page_checks"] = mineru_blocks.merge_checks(checks_parts)
     return result
-
-
 __all__ = ["namespace_part", "part_files", "stitch_outcomes"]

@@ -1,0 +1,132 @@
+{
+  "dist": "E:\\jiuzhang\\jiuzhang-plugins\\tools\\bench\\_head_lecture",
+  "load": {
+    "scripts": {
+      "count": 7,
+      "raw_bytes": 94174,
+      "gzip_bytes": 28387,
+      "files": [
+        {
+          "file": "core_session.js",
+          "bytes": 18128
+        },
+        {
+          "file": "core_annotate.js",
+          "bytes": 8610
+        },
+        {
+          "file": "ui_rich.js",
+          "bytes": 10529
+        },
+        {
+          "file": "ui_annotate.js",
+          "bytes": 9399
+        },
+        {
+          "file": "ui_home.js",
+          "bytes": 10406
+        },
+        {
+          "file": "ui_lecture.js",
+          "bytes": 17085
+        },
+        {
+          "file": "plugin.js",
+          "bytes": 20017
+        }
+      ]
+    },
+    "styles": {
+      "count": 3,
+      "raw_bytes": 18793,
+      "gzip_bytes": 5010,
+      "files": [
+        {
+          "file": "layout.css",
+          "bytes": 7705
+        },
+        {
+          "file": "lecture.css",
+          "bytes": 10382
+        },
+        {
+          "file": "annotate.css",
+          "bytes": 706
+        }
+      ]
+    },
+    "first_screen_scripts": {
+      "count": 2,
+      "raw_bytes": 26738,
+      "gzip_bytes": 8446,
+      "files": [
+        {
+          "file": "core_session.js",
+          "bytes": 18128
+        },
+        {
+          "file": "core_annotate.js",
+          "bytes": 8610
+        }
+      ]
+    },
+    "non_first_screen_scripts": {
+      "count": 5,
+      "raw_bytes": 67436,
+      "gzip_bytes": 19941,
+      "files": [
+        {
+          "file": "ui_rich.js",
+          "bytes": 10529
+        },
+        {
+          "file": "ui_annotate.js",
+          "bytes": 9399
+        },
+        {
+          "file": "ui_home.js",
+          "bytes": 10406
+        },
+        {
+          "file": "ui_lecture.js",
+          "bytes": 17085
+        },
+        {
+          "file": "plugin.js",
+          "bytes": 20017
+        }
+      ]
+    }
+  },
+  "parse_core_ms": {
+    "p50_ms": 0.558,
+    "p95_ms": 2.391,
+    "n": 15
+  },
+  "interactions": {
+    "normalizeSession_200items": {
+      "p50_ms": 0.073,
+      "p95_ms": 0.238,
+      "n": 150,
+      "digest": "3f932cb865d91599"
+    },
+    "annotate_60strokes": {
+      "p50_ms": 0.961,
+      "p95_ms": 2.812,
+      "n": 30,
+      "digest": "7cbf758fdb016be4"
+    },
+    "buildSolutions_120q": {
+      "p50_ms": 0.05,
+      "p95_ms": 0.154,
+      "n": 200,
+      "digest": "9a92d00ee086c66b"
+    },
+    "safeUri_each": {
+      "p50_ms": 0.001,
+      "p95_ms": 0.001,
+      "n": 2000,
+      "digest": "10fa3ecf74884e40"
+    }
+  }
+}

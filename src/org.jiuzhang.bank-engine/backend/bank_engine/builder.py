@@ -15,16 +15,7 @@ from pathlib import Path
 
 from . import (
     legacy_textbook,
-    migrate_legacy,
-    migrate_v10,
-    migrate_v11,
-    migrate_v12,
-    migrate_v13,
-    migrate_v14,
-    migrate_v15,
-    migrate_v16,
-    migrate_v17,
-    migrate_v18,
+    migrate_v7,
     migrate_v19,
     migrate_v20,
     migrate_v21,
@@ -34,9 +25,9 @@ from . import (
     migrate_v25,
     migrate_v26,
     migrate_v27,
-    migrate_v7,
-    migrate_v8,
-    migrate_v9,
+    migrate_v28,
+    migrate_v29,
+    migrate_v30,
     paths,
     seeding,
 )
@@ -136,6 +127,8 @@ def validate_connection(conn: sqlite3.Connection, *, require_seeds: bool) -> dic
     )
     if migrate_v27.COLUMN not in _column_names(conn, migrate_v27.TABLE):
         missing_columns.append(f"{migrate_v27.TABLE}.{migrate_v27.COLUMN}")
+    if migrate_v28.COLUMN not in _column_names(conn, migrate_v28.TABLE):
+        missing_columns.append(f"{migrate_v28.TABLE}.{migrate_v28.COLUMN}")
     if missing_columns:
         raise EngineBuildError("缺结构列：" + "、".join(missing_columns))
     integrity = [row[0] for row in conn.execute("PRAGMA integrity_check")]
@@ -166,59 +159,18 @@ def _backup_invalid(path: Path) -> Path | None:
 
 
 def migrate(conn: sqlite3.Connection, version: int) -> bool:
+    """v18 起原地升级到当前结构；更老（v2–v17）的历史迁移层已退役，按备份重建处理。"""
     if version == paths.SCHEMA_VERSION:
         return False
-    if version not in (
-        2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,
-        24, 25, 26,
-    ):
+    if not 18 <= version < paths.SCHEMA_VERSION:
         raise EngineBuildError(f"无法从结构版本 {version} 迁移到 {paths.SCHEMA_VERSION}")
-    if version < 6:
-        migrate_legacy.run(conn, version)
-    # v7 的迁移含 sort_order 回填，只对 v6 及更老的库执行；v7 库直接进 v8，
-    # 否则会按主键序重排老师已经拖好的顺序。
-    if version in (2, 3, 4, 5, 6):
-        migrate_v7.upgrade(conn)
-    if version < 8:
-        migrate_v8.upgrade(conn)
-    if version < 9:
-        migrate_v9.upgrade(conn)
-    if version < 10:
-        migrate_v10.upgrade(conn)
-    if version < 11:
-        migrate_v11.upgrade(conn)
-    if version < 12:
-        migrate_v12.upgrade(conn)
-    if version < 13:
-        migrate_v13.upgrade(conn)
-    if version < 14:
-        migrate_v14.upgrade(conn)
-    if version < 15:
-        migrate_v15.upgrade(conn)
-    if version < 16:
-        migrate_v16.upgrade(conn)
-    if version < 17:
-        migrate_v17.upgrade(conn)
-    if version < 18:
-        migrate_v18.upgrade(conn)
-    if version < 19:
-        migrate_v19.upgrade(conn)
-    if version < 20:
-        migrate_v20.upgrade(conn)
-    if version < 21:
-        migrate_v21.upgrade(conn)
-    if version < 22:
-        migrate_v22.upgrade(conn)
-    if version < 23:
-        migrate_v23.upgrade(conn)
-    if version < 24:
-        migrate_v24.upgrade(conn)
-    if version < 25:
-        migrate_v25.upgrade(conn)
-    if version < 26:
-        migrate_v26.upgrade(conn)
-    if version < 27:
-        migrate_v27.upgrade(conn)
+    for target, module in (
+        (19, migrate_v19), (20, migrate_v20), (21, migrate_v21), (22, migrate_v22),
+        (23, migrate_v23), (24, migrate_v24), (25, migrate_v25), (26, migrate_v26),
+        (27, migrate_v27), (28, migrate_v28), (29, migrate_v29), (30, migrate_v30),
+    ):
+        if version < target:
+            module.upgrade(conn)
     return True
 
 

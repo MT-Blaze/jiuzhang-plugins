@@ -1,18 +1,9 @@
-"""内置 Provider 配置档。
-
-密钥与模型名只从环境变量读取（由 ``app/__init__._load_local_env`` 从仓库根 ``.env``
-装载），本文件禁止出现任何密钥明文，也禁止硬编码模型版本号（STACK §1.4）。
-"""
-
+'内置 Provider 配置档。'
 from __future__ import annotations
-
 from . import ProviderProfile, env_value
-
 OPENAI_COMPATIBLE = "openai-compatible"
 BAILIAN = "bailian"
 SILICONFLOW = "siliconflow"
-
-
 def profiles() -> list[ProviderProfile]:
     return [
         ProviderProfile(

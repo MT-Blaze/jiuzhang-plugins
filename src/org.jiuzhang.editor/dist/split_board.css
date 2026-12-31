@@ -6,631 +6,82 @@
 /* 顶层 portal：插件舞台 .ed-root 钉回原舞台矩形，html/body 透明。
    定位值只走 html.ed-sb-portal 这个单一开关＋CSS 变量：去掉类名根节点立刻回普通流，
    不再依赖「iframe 是否恰好缩回旧尺寸」的媒体查询，也不会在关闭握手丢失时残留内联定位。 */
-html.ed-sb-portal-wait,
-html.ed-sb-portal-wait body,
-html.ed-sb-portal,
-html.ed-sb-portal body {
-  background: transparent !important;
-  overflow: hidden !important;
-}
-
-html.ed-sb-portal .ed-root {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
-  z-index: 1;
-  background: #e9e2d6;
-  overflow: hidden;
-}
-
-/* 遮罩只负责接住手势，不铺底色：底层画布、插件栏、辅助栏与运行日志原样可见。
-   遮罩本身不吃指针，只有真正的浮板吃指针，点浮窗外就落到渲染栏/代码栏。
-   打开时不淡入、不位移；页图解码完成前整块 visibility:hidden，首帧即成品。 */
-.ed-sb-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 9000;
-  background: transparent;
-  pointer-events: none;
-}
-
-.ed-sb-mask.is-loading {
-  visibility: hidden;
-}
-
-/* 浮板 = 一张直接浮在界面上的原卷图：没有白底、没有圆角，外圈只勾一圈青黛细边
-   （与「解析」标签同一色值 --ink-dai）。位置与宽高都由脚本按浏览器视口矩形写入：
-   宽度随缩放内容撑大、不再用固定尺寸裁掉内容；拖动可横跨整个视口。 */
-.ed-sb-board {
-  position: absolute;
-  left: 0;
-  top: 0;
-  overflow: hidden;
-  color: var(--ink);
-  background: transparent;
-  border: 2px solid var(--ink-dai, #45465E);
-  border-radius: 0;
-  box-shadow: 0 18px 52px rgba(0, 0, 0, 0.34);
-  pointer-events: auto;
-}
-
-/* 失活（最后一次点击在浮窗外）：阴影收一点，提示当前操作归底层页面；单击板内即恢复。 */
-.ed-sb-board.is-inactive {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-}
-
-.ed-sb-board:focus {
-  outline: none;
-}
-
-.ed-sb-board.is-busy .ed-sb-actions {
-  opacity: 0.55;
-}
-
-/* 滚动区自己就是纸带的坐标系：内边距为零，题图左右顶满。
-   滚动条隐藏，避免在 PDF 原页边上画出一道「窗框」。 */
-.ed-sb-scroll {
-  position: absolute;
-  inset: 0;
-  overflow: auto;
-  z-index: 1;
-  background: transparent;
-  overscroll-behavior: contain;
-  scrollbar-width: none;
-}
-
-.ed-sb-scroll::-webkit-scrollbar {
-  width: 0;
-  height: 0;
-}
-
-.ed-sb-scroll:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
-}
-
-.ed-sb-pages {
-  position: relative;
-  display: block;
-  box-sizing: border-box;
-  padding: 0;
-  margin: 0 auto;
-}
-
-/* 单页只是纸带上的一段：不裁剪、不加边框，跨页框可以横跨任意多页。 */
-.ed-sb-page {
-  position: relative;
-  width: 100%;
-  background: #fff;
-  user-select: none;
-}
-
-/* 页缝只画一层虚线提示，不占高度，页与页之间没有可点断的间隙。 */
-.ed-sb-page + .ed-sb-page::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 0;
-  border-top: 1px dashed rgba(0, 0, 0, 0.3);
-  pointer-events: none;
-  z-index: 3;
-}
-
-.ed-sb-img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: fill;
-  pointer-events: none;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-/* 页码徽标：整卷浏览的定位参照，不吃任何手势。
-   居中放页顶：左右两角让给悬浮的标题、缩放胶囊与关闭按钮，避免叠字。 */
-.ed-sb-page-no {
-  position: absolute;
-  top: 8px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 3;
-  padding: 2px 8px;
-  font-size: 11px;
-  line-height: 16px;
-  color: #fff;
-  background: rgba(24, 28, 34, 0.66);
-  border-radius: 999px;
-  pointer-events: none;
-  user-select: none;
-}
-
-/* 全纸带共用一张框层：所有框都画在这里，页码与页缝不再参与命中判断。 */
-.ed-sb-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 2;
-  pointer-events: auto;
-  cursor: crosshair;
-  touch-action: none;
-}
-
-/* 上/下边缘高度手柄：全宽热区 + 居中短握条，只改高度不改宽度（宽度归缩放内容撑开）。
-   手柄浮在页与上下控制条之上，但不盖住标题、缩放胶囊和底部按钮。 */
-.ed-sb-resize {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 10px;
-  z-index: 7;
-  cursor: ns-resize;
-  touch-action: none;
-  pointer-events: auto;
-  user-select: none;
-}
-
-.ed-sb-resize-top {
-  top: 0;
-}
-
-.ed-sb-resize-bottom {
-  bottom: 0;
-}
-
-.ed-sb-resize::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  width: 44px;
-  height: 4px;
-  transform: translateX(-50%);
-  background: rgba(24, 28, 34, 0.58);
-  border-radius: 999px;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28);
-  pointer-events: none;
-}
-
-.ed-sb-resize-top::after {
-  top: 2px;
-}
-
-.ed-sb-resize-bottom::after {
-  bottom: 2px;
-}
-
-.ed-sb-resize:hover::after,
-.ed-sb-board.is-resizing-height .ed-sb-resize::after {
-  background: var(--accent);
-}
-
-.ed-sb-board.is-resizing-height {
-  user-select: none;
-}
-
-/* 框按纸带基准像素摆放；缩放时由脚本统一乘倍率，框线与题图无损同步。 */
-.ed-sb-box {
-  position: absolute;
-  box-sizing: border-box;
-  border: 2px solid #2f9e5a;
-  background: rgba(47, 158, 90, 0.1);
-  pointer-events: auto;
-  touch-action: none;
-  cursor: move;
-}
-
-.ed-sb-box:hover {
-  background: rgba(47, 158, 90, 0.16);
-}
-
-.ed-sb-box.is-new {
-  border-color: #d97706;
-  border-style: dashed;
-  background: rgba(217, 119, 6, 0.1);
-}
-
-.ed-sb-box.is-new:hover {
-  background: rgba(217, 119, 6, 0.16);
-}
-
-.ed-sb-box[data-cross="on"] {
-  border-style: double;
-  border-width: 3px;
-}
-
-.ed-sb-box.is-selected {
-  z-index: 3;
-  box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2f6b4f;
-}
-
-.ed-sb-box.is-drawing {
-  border-style: dashed;
-  border-color: #d97706;
-  background: rgba(217, 119, 6, 0.16);
-  pointer-events: none;
-}
-
-.ed-sb-box-no {
-  position: absolute;
-  top: -2px;
-  left: -2px;
-  min-width: 18px;
-  padding: 0 4px;
-  font-size: 11px;
-  line-height: 16px;
-  color: #fff;
-  text-align: center;
-  background: #2f9e5a;
-  border-radius: 0 0 5px 0;
-  pointer-events: none;
-}
-
-.ed-sb-box.is-new .ed-sb-box-no {
-  background: #d97706;
-}
-
-.ed-sb-box-tag {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  padding: 0 4px;
-  font-size: 10px;
-  line-height: 15px;
-  color: #fff;
-  background: rgba(47, 158, 90, 0.82);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.12s;
-}
-
-.ed-sb-box.is-new .ed-sb-box-tag {
-  background: rgba(217, 119, 6, 0.86);
-}
-
-.ed-sb-box[data-cross="on"] .ed-sb-box-tag {
-  background: rgba(28, 78, 120, 0.9);
-}
-
-.ed-sb-box:hover .ed-sb-box-tag,
-.ed-sb-box.is-selected .ed-sb-box-tag {
-  opacity: 1;
-}
-
-.ed-sb-box-x {
-  position: absolute;
-  top: -9px;
-  right: -9px;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  font-size: 13px;
-  line-height: 15px;
-  color: #fff;
-  background: #9b3b2d;
-  border: 1px solid #fff;
-  border-radius: 50%;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-
-.ed-sb-box:hover .ed-sb-box-x,
-.ed-sb-box.is-selected .ed-sb-box-x,
-.ed-sb-box-x:focus-visible {
-  opacity: 1;
-}
-
-.ed-sb-box-x:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.ed-sb-handle {
-  position: absolute;
-  width: 10px;
-  height: 10px;
-  background: #fff;
-  border: 1px solid #2f6b4f;
-  border-radius: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.ed-sb-box:hover .ed-sb-handle,
-.ed-sb-box.is-selected .ed-sb-handle {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.ed-sb-handle[data-handle="nw"] {
-  left: 0; top: 0; cursor: nwse-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="n"] {
-  left: 50%; top: 0; cursor: ns-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="ne"] {
-  left: 100%; top: 0; cursor: nesw-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="e"] {
-  left: 100%; top: 50%; cursor: ew-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="se"] {
-  left: 100%; top: 100%; cursor: nwse-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="s"] {
-  left: 50%; top: 100%; cursor: ns-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="sw"] {
-  left: 0; top: 100%; cursor: nesw-resize; transform: translate(-50%, -50%);
-}
-.ed-sb-handle[data-handle="w"] {
-  left: 0; top: 50%; cursor: ew-resize; transform: translate(-50%, -50%);
-}
-
-/* 上下控制条不再占版面：整条透明、零内边距，只作为四角悬浮控件的锚点。 */
-.ed-sb-head,
-.ed-sb-foot {
-  position: absolute;
-  left: 0;
-  right: 0;
-  z-index: 6;
-  padding: 0;
-  margin: 0;
-  background: transparent;
-  border: 0;
-  pointer-events: none;
-}
-
-.ed-sb-head {
-  top: 0;
-}
-
-.ed-sb-foot {
-  bottom: 0;
-}
-
-.ed-sb-head > *,
-.ed-sb-foot > * {
-  pointer-events: auto;
-}
-
-.ed-sb-title,
-.ed-sb-head-note,
-.ed-sb-zoom,
-.ed-sb-zoombox,
-.ed-sb-close,
-.ed-sb-hint,
-.ed-sb-count,
-.ed-sb-actions {
-  position: absolute;
-  margin: 0;
-}
-
-.ed-sb-title {
-  left: 16px;
-  top: 12px;
-  padding: 6px 12px;
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: #fff;
-  background: rgba(24, 28, 34, 0.74);
-  border-radius: 6px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
-  user-select: none;
-  cursor: grab;
-  touch-action: none;
-}
-
-.ed-sb-head-note,
-.ed-sb-zoombox {
-  cursor: grab;
-  touch-action: none;
-}
-
-.ed-sb-board.is-dragging .ed-sb-title,
-.ed-sb-board.is-dragging .ed-sb-head-note,
-.ed-sb-board.is-dragging .ed-sb-zoombox {
-  cursor: grabbing;
-}
-
-.ed-sb-head-note {
-  left: 16px;
-  top: 52px;
-  padding: 6px 10px;
-  font-size: 11.5px;
-  color: #f2efe7;
-  background: rgba(24, 28, 34, 0.6);
-  border-radius: 6px;
-  user-select: none;
-}
-
-/* 缩放胶囊：− / 比例 / ＋。中间比例仍是拖纸手柄，两端按钮只认点击。 */
-.ed-sb-zoombox {
-  right: 58px;
-  top: 12px;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  background: rgba(24, 28, 34, 0.74);
-  border-radius: 999px;
-  user-select: none;
-}
-
-.ed-sb-zoom {
-  position: static;
-  min-width: 40px;
-  padding: 0 4px;
-  font-size: 11px;
-  line-height: 26px;
-  font-variant-numeric: tabular-nums;
-  color: #fff;
-  text-align: center;
-  background: transparent;
-  border-radius: 0;
-  user-select: none;
-}
-
-.ed-sb-zoom-btn {
-  flex: none;
-  width: 24px;
-  height: 26px;
-  padding: 0;
-  font-size: 15px;
-  line-height: 24px;
-  color: #fff;
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.ed-sb-zoom-btn:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
-.ed-sb-zoom-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.ed-sb-zoom-btn:disabled {
-  cursor: default;
-  opacity: 0.45;
-}
-
-.ed-sb-close {
-  right: 16px;
-  top: 12px;
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  font-size: 19px;
-  line-height: 32px;
-  color: #fff;
-  background: rgba(24, 28, 34, 0.74);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 50%;
-  cursor: pointer;
-}
-
-.ed-sb-close:hover {
-  color: #fff;
-  background: #9b3b2d;
-  border-color: #9b3b2d;
-}
-
-.ed-sb-hint {
-  left: 16px;
-  bottom: 14px;
-  padding: 6px 10px;
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #f2efe7;
-  background: rgba(24, 28, 34, 0.62);
-  border-radius: 6px;
-  user-select: none;
-}
-
-.ed-sb-count {
-  right: 16px;
-  bottom: 58px;
-  padding: 6px 10px;
-  font-size: 11.5px;
-  color: #f2efe7;
-  background: rgba(24, 28, 34, 0.62);
-  border-radius: 6px;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-.ed-sb-actions {
-  right: 16px;
-  bottom: 14px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ed-sb-cancel {
-  padding: 8px 14px;
-  font-size: 12.5px;
-  color: #f2efe7;
-  background: rgba(24, 28, 34, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 6px;
-  cursor: pointer;
-}
-
-.ed-sb-cancel:hover {
-  color: #fff;
-  background: rgba(24, 28, 34, 0.9);
-}
-
-.ed-sb-ok {
-  min-width: 126px;
-  padding: 9px 18px;
-  font-size: 13px;
-  font-weight: 600;
-  color: #fff;
-  background: var(--accent);
-  border: 1px solid #24543e;
-  border-radius: 6px;
-  cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
-}
-
-.ed-sb-ok:hover {
-  background: #276044;
-}
-
-.ed-sb-cancel:focus-visible,
-.ed-sb-ok:focus-visible,
-.ed-sb-close:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.ed-sb-cancel:disabled,
-.ed-sb-ok:disabled,
-.ed-sb-close:disabled {
-  cursor: default;
-  opacity: 0.55;
-}
-
-@media (max-width: 760px) {
-  .ed-sb-hint,
-  .ed-sb-head-note {
-    display: none;
-  }
-  .ed-sb-title {
-    left: 10px;
-  }
-  .ed-sb-close {
-    right: 10px;
-  }
-  .ed-sb-zoombox {
-    right: 52px;
-  }
-  .ed-sb-count {
-    right: 10px;
-  }
-  .ed-sb-actions {
-    right: 10px;
-  }
-  .ed-sb-ok {
-    min-width: 108px;
-    padding: 8px 12px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ed-sb-box-tag,
-  .ed-sb-box-x {
-    transition: none;
-  }
-}
+html.ed-sb-portal-wait, html.ed-sb-portal-wait body, html.ed-sb-portal, html.ed-sb-portal body {background: transparent !important; overflow: hidden !important;}
+html.ed-sb-portal .ed-root {position: fixed; left: 0; top: 0; width: 100%; height: 100%; z-index: 1; background: #e9e2d6; overflow: hidden;}
+.ed-sb-mask {position: fixed; inset: 0; z-index: 9000; background: transparent; pointer-events: none;}
+.ed-sb-mask.is-loading {visibility: hidden;}
+.ed-sb-board {position: absolute; left: 0; top: 0; overflow: hidden; color: var(--ink); background: transparent; border: 2px solid var(--ink-dai, #45465E); border-radius: 0; box-shadow: 0 18px 52px rgba(0, 0, 0, 0.34); pointer-events: auto;}
+.ed-sb-board.is-inactive {box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);}
+.ed-sb-board:focus {outline: none;}
+.ed-sb-board.is-busy .ed-sb-actions {opacity: 0.55;}
+.ed-sb-scroll {position: absolute; inset: 0; overflow: auto; z-index: 1; background: transparent; overscroll-behavior: contain; scrollbar-width: none;}
+.ed-sb-scroll::-webkit-scrollbar {width: 0; height: 0;}
+.ed-sb-scroll:focus-visible {outline: 2px solid var(--focus); outline-offset: -2px;}
+.ed-sb-pages {position: relative; display: block; box-sizing: border-box; padding: 0; margin: 0 auto;}
+.ed-sb-page {position: relative; width: 100%; background: #fff; user-select: none;}
+.ed-sb-page + .ed-sb-page::before {content:""; position: absolute; left: 0; right: 0; top: 0; height: 0; border-top: 1px dashed rgba(0, 0, 0, 0.3); pointer-events: none; z-index: 3;}
+.ed-sb-img {display: block; width: 100%; height: 100%; object-fit: fill; pointer-events: none; user-select: none; -webkit-user-drag: none;}
+.ed-sb-page-no {position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 3; padding: 2px 8px; font-size: 11px; line-height: 16px; color: #fff; background: rgba(24, 28, 34, 0.66); border-radius: 999px; pointer-events: none; user-select: none;}
+.ed-sb-layer {position: absolute; inset: 0; z-index: 2; pointer-events: auto; cursor: crosshair; touch-action: none;}
+.ed-sb-resize {position: absolute; left: 0; right: 0; height: 10px; z-index: 7; cursor: ns-resize; touch-action: none; pointer-events: auto; user-select: none;}
+.ed-sb-resize-top {top: 0;}
+.ed-sb-resize-bottom {bottom: 0;}
+.ed-sb-resize::after {content:""; position: absolute; left: 50%; width: 44px; height: 4px; transform: translateX(-50%); background: rgba(24, 28, 34, 0.58); border-radius: 999px; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28); pointer-events: none;}
+.ed-sb-resize-top::after {top: 2px;}
+.ed-sb-resize-bottom::after {bottom: 2px;}
+.ed-sb-resize:hover::after, .ed-sb-board.is-resizing-height .ed-sb-resize::after {background: var(--accent);}
+.ed-sb-board.is-resizing-height {user-select: none;}
+.ed-sb-box {position: absolute; box-sizing: border-box; border: 2px solid #2f9e5a; background: rgba(47, 158, 90, 0.1); pointer-events: auto; touch-action: none; cursor: move;}
+.ed-sb-box:hover {background: rgba(47, 158, 90, 0.16);}
+.ed-sb-box.is-new {border-color: #d97706; border-style: dashed; background: rgba(217, 119, 6, 0.1);}
+.ed-sb-box.is-new:hover {background: rgba(217, 119, 6, 0.16);}
+.ed-sb-box[data-cross="on"] {border-style: double; border-width: 3px;}
+.ed-sb-box.is-selected {z-index: 3; box-shadow: 0 0 0 2px #fff, 0 0 0 4px #2f6b4f;}
+.ed-sb-box.is-drawing {border-style: dashed; border-color: #d97706; background: rgba(217, 119, 6, 0.16); pointer-events: none;}
+.ed-sb-box-no {position: absolute; top: -2px; left: -2px; min-width: 18px; padding: 0 4px; font-size: 11px; line-height: 16px; color: #fff; text-align: center; background: #2f9e5a; border-radius: 0 0 5px 0; pointer-events: none;}
+.ed-sb-box.is-new .ed-sb-box-no {background: #d97706;}
+.ed-sb-box-tag {position: absolute; left: 0; bottom: 0; padding: 0 4px; font-size: 10px; line-height: 15px; color: #fff; background: rgba(47, 158, 90, 0.82); opacity: 0; pointer-events: none; transition: opacity 0.12s;}
+.ed-sb-box.is-new .ed-sb-box-tag {background: rgba(217, 119, 6, 0.86);}
+.ed-sb-box[data-cross="on"] .ed-sb-box-tag {background: rgba(28, 78, 120, 0.9);}
+.ed-sb-box:hover .ed-sb-box-tag, .ed-sb-box.is-selected .ed-sb-box-tag {opacity: 1;}
+.ed-sb-box-x {position: absolute; top: -9px; right: -9px; width: 18px; height: 18px; padding: 0; font-size: 13px; line-height: 15px; color: #fff; background: #9b3b2d; border: 1px solid #fff; border-radius: 50%; cursor: pointer; opacity: 0; transition: opacity 0.12s;}
+.ed-sb-box:hover .ed-sb-box-x, .ed-sb-box.is-selected .ed-sb-box-x, .ed-sb-box-x:focus-visible {opacity: 1;}
+.ed-sb-box-x:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-sb-handle {position: absolute; width: 10px; height: 10px; background: #fff; border: 1px solid #2f6b4f; border-radius: 1px; opacity: 0; pointer-events: none;}
+.ed-sb-box:hover .ed-sb-handle, .ed-sb-box.is-selected .ed-sb-handle {opacity: 1; pointer-events: auto;}
+.ed-sb-handle[data-handle="nw"] {left: 0; top: 0; cursor: nwse-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="n"] {left: 50%; top: 0; cursor: ns-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="ne"] {left: 100%; top: 0; cursor: nesw-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="e"] {left: 100%; top: 50%; cursor: ew-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="se"] {left: 100%; top: 100%; cursor: nwse-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="s"] {left: 50%; top: 100%; cursor: ns-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="sw"] {left: 0; top: 100%; cursor: nesw-resize; transform: translate(-50%, -50%);}
+.ed-sb-handle[data-handle="w"] {left: 0; top: 50%; cursor: ew-resize; transform: translate(-50%, -50%);}
+.ed-sb-head, .ed-sb-foot {position: absolute; left: 0; right: 0; z-index: 6; padding: 0; margin: 0; background: transparent; border: 0; pointer-events: none;}
+.ed-sb-head {top: 0;}
+.ed-sb-foot {bottom: 0;}
+.ed-sb-head > *, .ed-sb-foot > * {pointer-events: auto;}
+.ed-sb-title, .ed-sb-head-note, .ed-sb-zoom, .ed-sb-zoombox, .ed-sb-close, .ed-sb-hint, .ed-sb-count, .ed-sb-actions {position: absolute; margin: 0;}
+.ed-sb-title {left: 16px; top: 12px; padding: 6px 12px; font-size: 13.5px; font-weight: 600; letter-spacing: 0.02em; color: #fff; background: rgba(24, 28, 34, 0.74); border-radius: 6px; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28); user-select: none; cursor: grab; touch-action: none;}
+.ed-sb-head-note, .ed-sb-zoombox {cursor: grab; touch-action: none;}
+.ed-sb-board.is-dragging .ed-sb-title, .ed-sb-board.is-dragging .ed-sb-head-note, .ed-sb-board.is-dragging .ed-sb-zoombox {cursor: grabbing;}
+.ed-sb-head-note {left: 16px; top: 52px; padding: 6px 10px; font-size: 11.5px; color: #f2efe7; background: rgba(24, 28, 34, 0.6); border-radius: 6px; user-select: none;}
+.ed-sb-zoombox {right: 58px; top: 12px; display: flex; align-items: center; gap: 2px; padding: 2px; background: rgba(24, 28, 34, 0.74); border-radius: 999px; user-select: none;}
+.ed-sb-zoom {position: static; min-width: 40px; padding: 0 4px; font-size: 11px; line-height: 26px; font-variant-numeric: tabular-nums; color: #fff; text-align: center; background: transparent; border-radius: 0; user-select: none;}
+.ed-sb-zoom-btn {flex: none; width: 24px; height: 26px; padding: 0; font-size: 15px; line-height: 24px; color: #fff; background: transparent; border: 0; border-radius: 999px; cursor: pointer;}
+.ed-sb-zoom-btn:hover {background: rgba(255, 255, 255, 0.18);}
+.ed-sb-zoom-btn:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-sb-zoom-btn:disabled {cursor: default; opacity: 0.45;}
+.ed-sb-close {right: 16px; top: 12px; width: 34px; height: 34px; padding: 0; font-size: 19px; line-height: 32px; color: #fff; background: rgba(24, 28, 34, 0.74); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 50%; cursor: pointer;}
+.ed-sb-close:hover {color: #fff; background: #9b3b2d; border-color: #9b3b2d;}
+.ed-sb-hint {left: 16px; bottom: 14px; padding: 6px 10px; font-size: 11.5px; line-height: 1.5; color: #f2efe7; background: rgba(24, 28, 34, 0.62); border-radius: 6px; user-select: none;}
+.ed-sb-count {right: 16px; bottom: 58px; padding: 6px 10px; font-size: 11.5px; color: #f2efe7; background: rgba(24, 28, 34, 0.62); border-radius: 6px; white-space: nowrap; font-variant-numeric: tabular-nums; user-select: none;}
+.ed-sb-actions {right: 16px; bottom: 14px; display: flex; align-items: center; gap: 8px;}
+.ed-sb-cancel {padding: 8px 14px; font-size: 12.5px; color: #f2efe7; background: rgba(24, 28, 34, 0.72); border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 6px; cursor: pointer;}
+.ed-sb-cancel:hover {color: #fff; background: rgba(24, 28, 34, 0.9);}
+.ed-sb-ok {min-width: 126px; padding: 9px 18px; font-size: 13px; font-weight: 600; color: #fff; background: var(--accent); border: 1px solid #24543e; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);}
+.ed-sb-ok:hover {background: #276044;}
+.ed-sb-cancel:focus-visible, .ed-sb-ok:focus-visible, .ed-sb-close:focus-visible {outline: 2px solid var(--focus); outline-offset: 2px;}
+.ed-sb-cancel:disabled, .ed-sb-ok:disabled, .ed-sb-close:disabled {cursor: default; opacity: 0.55;}
+@media (max-width: 760px) {.ed-sb-hint, .ed-sb-head-note {display: none;} .ed-sb-title {left: 10px;} .ed-sb-close {right: 10px;} .ed-sb-zoombox {right: 52px;} .ed-sb-count {right: 10px;} .ed-sb-actions {right: 10px;} .ed-sb-ok {min-width: 108px; padding: 8px 12px;}}
+@media (prefers-reduced-motion: reduce) {.ed-sb-box-tag, .ed-sb-box-x {transition: none;}}

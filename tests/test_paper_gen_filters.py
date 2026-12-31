@@ -73,10 +73,11 @@ class FilterAndBasketTest(unittest.TestCase):
                  (990003, "第二章 函数", "t_ch2", 2, 990002, None)])
             con.executemany(
                 "INSERT INTO dim_knowledge_points (id, code, name, sort_order, subject_id, parent_id) "
-                "VALUES (?, ?, ?, ?, ?, NULL)",
-                [(990001, "kp_seq", "等比数列", 1, subject_id),
-                 (990002, "kp_func", "函数单调性", 2, subject_id),
-                 (990003, "kp_calc", "基础运算", 3, subject_id)])
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(990010, "kp_hier_root", "函数与运算", 0, subject_id, None),
+                 (990001, "kp_seq", "等比数列", 1, subject_id, None),
+                 (990002, "kp_func", "函数单调性", 2, subject_id, 990010),
+                 (990003, "kp_calc", "基础运算", 3, subject_id, 990002)])
             con.executemany(
                 "INSERT INTO chapter_knowledge_map (chapter_id, knowledge_point_id, sort_order) VALUES (?, ?, ?)",
                 [(990002, 990001, 0), (990003, 990002, 0), (990003, 990003, 0)])
@@ -173,6 +174,23 @@ class FilterAndBasketTest(unittest.TestCase):
         # 旧 tp_ 考点 id 不再命中
         self.assertEqual(self.ids(topic="tp_kx12345678"), [])
 
+    def test_02b_topic_parent_includes_children(self) -> None:
+        # 三层树：函数与运算(990010) → 函数单调性(990002) → 基础运算(990003)
+        # 选任一层级均命中其下所有关联题目；父级不命中无关分支（等比数列）。
+        hierarchy = ["q_f0000002", "q_f0000003", "q_f0000005"]
+        self.assertEqual(self.ids(topic="kp_hier_root"), hierarchy)
+        self.assertEqual(self.ids(topic="函数与运算"), hierarchy)
+        self.assertEqual(self.ids(topic="990010"), hierarchy)
+        self.assertEqual(self.ids(topic="kp_func"), hierarchy)
+        self.assertEqual(self.ids(topic="990002"), hierarchy)
+        self.assertEqual(self.ids(topic="kp_calc"), ["q_f0000003"])
+        self.assertEqual(self.ids(topic="基础运算"), ["q_f0000003"])
+        self.assertEqual(self.ids(topic="990003"), ["q_f0000003"])
+        # 与章节取交集：章节 990003 挂 990002 / 990003，再按父级知识点筛仍命中；
+        # 第一章 990001 只挂等比数列，与函数树父级无交集。
+        self.assertEqual(self.ids(chapter="990003", topic="kp_hier_root"), hierarchy)
+        self.assertEqual(self.ids(chapter="990001", topic="kp_hier_root"), [])
+
     def test_03_type_difficulty_grade_module_filters(self) -> None:
         self.assertEqual(self.ids(question_type="single_choice"), ["q_f0000001"])
         self.assertEqual(self.ids(question_type="multiple_choice"), ["q_f0000004"])
@@ -212,6 +230,10 @@ class FilterAndBasketTest(unittest.TestCase):
         link = [row for row in catalog["chapter_knowledge"] if row["chapter_id"] == 990002]
         self.assertEqual(link[0]["point_id"], 990001)
         self.assertTrue(any(row["code"] == "kp_seq" for row in catalog["knowledge"]))
+        points = {row["code"]: row for row in catalog["knowledge"]}
+        self.assertIsNone(points["kp_hier_root"]["parent_id"])
+        self.assertEqual(points["kp_func"]["parent_id"], 990010)
+        self.assertEqual(points["kp_calc"]["parent_id"], 990002)
         self.assertIn("single_choice", {row["value"] for row in catalog["types"]})
         self.assertEqual({row["value"] for row in catalog["difficulties"]}, {"L1", "L2", "L3", "L4", "L5"})
         self.assertTrue(any(row["value"] == "高一" for row in catalog["grades"]))

@@ -139,7 +139,7 @@ class FreshBuildV27Test(unittest.TestCase):
         conn = sqlite3.connect(self.db_file)
         try:
             self.assertEqual(
-                int(conn.execute("PRAGMA user_version").fetchone()[0]), 27)
+                int(conn.execute("PRAGMA user_version").fetchone()[0]), paths.SCHEMA_VERSION)
             columns = {
                 str(row[1]) for row in conn.execute(
                     "PRAGMA table_info(question_solutions)")
@@ -148,7 +148,7 @@ class FreshBuildV27Test(unittest.TestCase):
             self.assertEqual(conn.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         finally:
             conn.close()
-        self.assertEqual(paths.SCHEMA_VERSION, 27)
+        self.assertEqual(paths.SCHEMA_VERSION, 30)
         self.assertTrue(self.report.created)
 
 

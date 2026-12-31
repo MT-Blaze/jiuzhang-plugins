@@ -1,32 +1,15 @@
-"""原页证据复核的疑点发现（本地规则，不调模型，只报不改）。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/import_formula_review.py`` 的 ``_GAP`` / ``_BAD_MATH`` 正则思路、
-空分母与 ``[公式待核对]`` 占位判据，以及 ``mathbank/pdf_review_plan.py`` 的
-「只对最可疑项复核、按优先级排序」口径；``mathbank/import_review.py`` 的
-「复核是诊断，不是入库门禁」原则。本文件按九章算子现有题面结构重写并补齐
-答案/选项、配图归属与 route 失败账信号，不使用正则后行断言。
-
-输出统一为普通 dict：``{pending_id, question_no, field, kind, severity, score,
-original_excerpt, current_text, reason, page_no, bbox, meta}``；只产疑点，不改题目。
-"""
-
+'原页证据复核的疑点发现（本地规则，不调模型，只报不改）。'
 from __future__ import annotations
-
 import re
 from typing import Any
-
 from .. import quality as ingest_quality
 from ..answer_extract import (answer_is_empty, choice_key_problem,
                               solution_text)
 from ..answer_join import normalize_choice
 from ..intake import answer_quality
 from .formula_rules import fraction_problems, unbalanced_math
-
 MAX_TEXT_SNAPSHOT = 4000
 MAX_EXCERPT = 200
-
-# 占位与坏字符（与参考项目 _GAP 同源，按九章占位文案补齐）。
 PLACEHOLDER_RE = re.compile(
     r"\[公式(?:结构)?待核对[^\]]{0,160}\]|\[公式图(?::\d+)?\]|无法识别的公式"
     r"|\[无法辨认\]|\[无法识别\]|\[(?:字符|特殊字符)待(?:核对|复核)[^\]]{0,120}\]")
@@ -40,8 +23,6 @@ _REL_IMAGE_RE = re.compile(r"!\[[^\]]*\]\(\s*([^)\s]+)")
 _HTML_IMAGE_RE = re.compile(r"<img\b[^>]*?\bsrc\s*=\s*[\"']([^\"']+)[\"']", re.I)
 _ANSWER_PLACEHOLDER_RE = re.compile(r"\[?(?:答案|解析)待补\]?|\[(?:无法辨认|无法识别)\]")
 _URI_PREFIXES = ("/static/pending/", "/static/uploads/", "asset://", "data:")
-
-
 def _excerpt(text: str, pos: int = 0, window: int = 36) -> str:
     body = " ".join(str(text or "").split())
     if not body:
@@ -51,8 +32,6 @@ def _excerpt(text: str, pos: int = 0, window: int = 36) -> str:
     start = max(0, min(len(body) - window, pos - window // 2))
     piece = body[start:start + window * 2]
     return ("…" if start else "") + piece + ("…" if start + window * 2 < len(body) else "")
-
-
 def _finding(field: str, kind: str, severity: str, score: int,
              excerpt: str, current_text: str, reason: str, *,
              page_no: int = 1, bbox: Any = None, meta: dict[str, Any] | None = None
@@ -65,8 +44,6 @@ def _finding(field: str, kind: str, severity: str, score: int,
         "bbox": list(bbox) if isinstance(bbox, (list, tuple)) and len(bbox) == 4 and bbox else None,
         "meta": dict(meta or {}),
     }
-
-
 def _field_texts(document: dict[str, Any]) -> list[tuple[str, str]]:
     fields: list[tuple[str, str]] = []
     stem = document.get("stem")
@@ -92,27 +69,21 @@ def _field_texts(document: dict[str, Any]) -> list[tuple[str, str]]:
     if answer_text:
         fields.append(("answer", answer_text))
     return fields
-
-
 def _question_number(document: dict[str, Any], fallback: str = "") -> str:
     source = document.get("source") if isinstance(document.get("source"), dict) else {}
     raw = str(source.get("question_no") or fallback or "").strip()
     match = re.search(r"\d{1,3}", raw)
     return str(int(match.group())) if match else raw
-
-
 def _formula_findings(document: dict[str, Any], page_no: int) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for field, text in _field_texts(document):
         seen: set[str] = set()
-
         def add(kind: str, severity: str, score: int, excerpt: str, reason: str) -> None:
             if kind in seen:
                 return
             seen.add(kind)
             found.append(_finding(field, kind, severity, score, excerpt, text,
                                   reason, page_no=page_no))
-
         placeholder = PLACEHOLDER_RE.search(text)
         if placeholder:
             add("formula_placeholder", "warn", 93,
@@ -135,8 +106,6 @@ def _formula_findings(document: dict[str, Any], page_no: int) -> list[dict[str, 
             add(kind, "warn", 85, _excerpt(text, pos),
                 "公式定界符/环境疑似不成对（%s）" % kind)
     return found
-
-
 def _answer_findings(document: dict[str, Any], question_no: str,
                      page_no: int) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
@@ -151,7 +120,6 @@ def _answer_findings(document: dict[str, Any], question_no: str,
     elif isinstance(raw_obj, str):
         answer_text = raw_obj.strip()
     solution = str(document.get("solution") or "")
-
     if kind_type in ("single_choice", "multiple_choice"):
         empty_run = 0
         for item in options:
@@ -203,7 +171,6 @@ def _answer_findings(document: dict[str, Any], question_no: str,
                 answer_text, answer_text,
                 "选择题答案不是可识别的选项字母（%s）" % answer_text[:40],
                 page_no=page_no))
-
     empty_answer = answer_is_empty(document)
     if kind_type == "fill_blank" and empty_answer:
         found.append(_finding("answer", "answer_empty", "warn", 80, "", "",
@@ -218,7 +185,6 @@ def _answer_findings(document: dict[str, Any], question_no: str,
             _excerpt(answer_text or solution, placeholder.start()),
             (answer_text or solution)[:MAX_TEXT_SNAPSHOT],
             "答案或解析仍是占位/无法辨认文字", page_no=page_no))
-
     entry_no = int(question_no) if str(question_no).isdigit() else None
     reasons: list[str] = []
     if answer_text:
@@ -237,8 +203,6 @@ def _answer_findings(document: dict[str, Any], question_no: str,
             "答案/解析质量门禁提示：" + "；".join(reasons[:4]),
             page_no=page_no, meta={"reasons": reasons[:8]}))
     return found
-
-
 def _valid_bbox(value: Any) -> bool:
     if not isinstance(value, (list, tuple)) or len(value) != 4:
         return False
@@ -247,7 +211,6 @@ def _valid_bbox(value: Any) -> bool:
     except (TypeError, ValueError):
         return False
     import math
-
     x0, y0, x1, y1 = numbers
     if any(not math.isfinite(item) for item in numbers):
         return False
@@ -256,8 +219,6 @@ def _valid_bbox(value: Any) -> bool:
     if max(numbers) > 1.0 and any(item != int(item) for item in numbers):
         return False
     return x1 > x0 and y1 > y0
-
-
 def _figure_findings(document: dict[str, Any], route: dict[str, Any],
                      page_no: int) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
@@ -355,8 +316,6 @@ def _figure_findings(document: dict[str, Any], route: dict[str, Any],
                             ("placeholders_resolved", "placeholders_unmatched",
                              "cropped", "fallback")}}))
     return found
-
-
 def detect_document(document: Any, *, pending_id: str = "", route: dict[str, Any] | None = None,
                     page_no: int = 1) -> list[dict[str, Any]]:
     """一道题 → 疑点清单（未截断；调用方按优先级取前 N 项）。"""
@@ -399,8 +358,6 @@ def detect_document(document: Any, *, pending_id: str = "", route: dict[str, Any
         item["pending_id"] = str(pending_id or "")
         item["question_no"] = question_no
     return found
-
-
 def detect_route(route: Any, items: Any = None) -> list[dict[str, Any]]:
     """批次 route 失败账/版面校验诊断 → 批次级或按题号归属的疑点。"""
     route = route if isinstance(route, dict) else {}
@@ -490,8 +447,6 @@ def detect_route(route: Any, items: Any = None) -> list[dict[str, Any]]:
         item.setdefault("pending_id", "")
         item.setdefault("question_no", "")
     return found
-
-
 def detect_batch(items: Any, route: Any = None) -> list[dict[str, Any]]:
     """整批题目 + route → 完整疑点清单。"""
     route = route if isinstance(route, dict) else {}
@@ -506,8 +461,6 @@ def detect_batch(items: Any, route: Any = None) -> list[dict[str, Any]]:
             found.append(row)
     found.extend(detect_route(route, items))
     return found
-
-
 def select_findings(findings: list[dict[str, Any]], *, per_item: int = 5,
                     total: int = 20) -> list[dict[str, Any]]:
     """按可疑程度取前 N：单题上限 + 整批上限，保证不会把整卷送模型。"""

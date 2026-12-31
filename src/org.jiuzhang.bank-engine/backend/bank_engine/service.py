@@ -62,15 +62,20 @@ def _bounds(limit: int, offset: int) -> tuple[int, int]:
 
 
 def ensure_ready(db_path: Path | None = None) -> EngineStatus:
+    '启动/验收检查：连库校验并**同步做一次**完整性检查（不是首屏热路径）。'
     with session(db_path) as conn:
         counts = builder.validate_connection(conn, require_seeds=False)
-        return _status(conn, counts)
+        return _status(conn, counts, deep=True)
 
 
-def _status(conn: sqlite3.Connection, counts: dict[str, int]) -> EngineStatus:
+def _status(conn: sqlite3.Connection, counts: dict[str, int], *,
+            deep: bool = False) -> EngineStatus:
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
-    violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
+    integrity = "unchecked"
+    violations = 0
+    if deep:
+        integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+        violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
     tables = int(conn.execute(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
     ).fetchone()[0])
@@ -81,16 +86,30 @@ def _status(conn: sqlite3.Connection, counts: dict[str, int]) -> EngineStatus:
         foreign_key_violations=violations,
         table_count=tables,
         counts=counts,
+        integrity_checked=deep,
     )
 
 
 def status(db_path: Path | None = None) -> EngineStatus:
+    '首屏轻状态：只做计数；完整性检查走 check_integrity() 按需触发。'
     with session(db_path) as conn:
         counts = {
             table: int(conn.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
             for table in seeding.EXPECTED_COUNTS
         }
-        return _status(conn, counts)
+        return _status(conn, counts, deep=False)
+
+
+def check_integrity(db_path: Path | None = None) -> dict[str, Any]:
+    '按需完整性检查：PRAGMA integrity_check + foreign_key_check（可能耗时 1–2 秒）。'
+    with session(db_path) as conn:
+        integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
+        violations = len(conn.execute("PRAGMA foreign_key_check").fetchall())
+    return {
+        "integrity": integrity,
+        "foreign_key_violations": violations,
+        "integrity_checked": True,
+    }
 
 
 def knowledge_points(
@@ -392,6 +411,7 @@ __all__ = [
     "console_update",
     "create_question",
     "dictionaries",
+    "check_integrity",
     "ensure_ready",
     "knowledge_point",
     "knowledge_points",

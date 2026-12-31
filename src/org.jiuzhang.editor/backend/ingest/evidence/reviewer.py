@@ -1,28 +1,14 @@
-"""原页证据复核的单次视觉调用封装（可注入客户端，便于单测）。
-
-绑定仍走现有 AI 配置中心 ``resolve_task("ocr")`` 的「视觉识别(OCR)」座位，
-调用走 ``OpenAICompatibleProvider.chat_completion``，用量由 provider 自动记账
-（task=evidence_review，标签「原页复核」）。本模块只返回解析后的结论，
-不写库、不改题目；失败由调用方优雅降级为 skipped。
-"""
-
+'原页证据复核的单次视觉调用封装（可注入客户端，便于单测）。'
 from __future__ import annotations
-
 from typing import Any
-
 from ...ai.platform.client import OpenAICompatibleProvider
 from . import prompt as evidence_prompt
-
 DEFAULT_TIMEOUT = 90
 MAX_TOKENS = 1200
-
-
 def build_client(binding: Any, *, timeout: int = DEFAULT_TIMEOUT) -> Any:
     return OpenAICompatibleProvider(
         api_key=binding.api_key, base_url=binding.base_url,
         default_model=binding.model, timeout=timeout, label=binding.name)
-
-
 async def review_finding(finding: dict[str, Any], images: list[str], *,
                          client: Any = None, binding: Any = None,
                          timeout: int = DEFAULT_TIMEOUT) -> dict[str, Any]:

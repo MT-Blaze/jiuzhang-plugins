@@ -1,35 +1,22 @@
-"""答案页整页视觉识别：只服务没有 MinerU 整卷原文的批次（如云端 AI OCR / 本地 VLM）。
-
-按页把答案页图片交【视觉识别(OCR)】模型逐字转录成 {no, answer, solution}，
-再由 ``answer_pages`` 走同一套 answer_join 校验与回填。模型只照抄原页，
-不自己解题、不推公式；公式格式不合规会重试一次，仍不合规交给 join 门禁拒收。
-"""
-
+'答案页整页视觉识别：只服务没有 MinerU 整卷原文的批次（如云端 AI OCR / 本地 VLM）。'
 from __future__ import annotations
-
 import base64
 import re
 import time
 from typing import Any
-
 from jzo_plugin_sdk import wire
-
 from ..ai.platform.client import OpenAICompatibleProvider
 from ..pending import assets
 from .intake import math_format
-
 __all__ = ["ANSWER_PROMPT", "recognize_page_batch"]
-
 MAX_PAGES_PER_CALL = 4
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 REQUEST_TIMEOUT = 180
-# 答案页同时返回 answer + solution，单页长解析容易撞到输出上限；按原页实际输出。
 MAX_TOKENS = 8000
 _MIME = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
          ".webp": "image/webp"}
 _FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.I)
 _SHRINK_EDGE = 2200
-
 ANSWER_PROMPT = r"""你是试卷答案页转录助手。下面给你同一份试卷的答案页图片，按原卷页序排列。
 只做逐字转录：原页印了什么就照抄什么，不改写、不修正、不补全、不润色、不自己解题。
 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。格式：
@@ -60,29 +47,22 @@ ANSWER_PROMPT = r"""你是试卷答案页转录助手。下面给你同一份试
 - 同一题在多张图重复出现时，保留第一次出现的完整内容；两段内容不同就保留第一次。
 - 如果某张图不是答案页（只有题干和选项、没有印答案），不要为它返回任何条目。
 - 只输出纯 JSON，不要任何别的内容。"""
-
 MALFORMED_MATH_NOTE = (
     "\n注意：上次输出的数学公式格式不合规。所有数学公式必须用标准 LaTeX"
     "（\\frac、\\sqrt、\\cup、\\complement 等），不要用 a/b、√(...)、≥、≤、∪、∁；"
     "每个 $...$ 必须成对并包住一条完整公式，花括号与 \\left/\\right 必须配对，"
     "不得在集合花括号或「或」字两侧拆开 $。请重新输出完整 JSON。"
 )
-
-
 def _client(binding: Any) -> OpenAICompatibleProvider:
     return OpenAICompatibleProvider(
         api_key=binding.api_key, base_url=binding.base_url,
         default_model=binding.model, timeout=REQUEST_TIMEOUT,
         label=binding.name)
-
-
 def _shrink(raw: bytes, mime: str) -> tuple[bytes, str]:
     """页图超长边缩到 2200 再发：原图 3000×5000，四张一起送会撑爆请求。"""
     try:
         import io
-
         from PIL import Image
-
         with Image.open(io.BytesIO(raw)) as image:
             if max(image.size) <= _SHRINK_EDGE:
                 return raw, mime
@@ -93,8 +73,6 @@ def _shrink(raw: bytes, mime: str) -> tuple[bytes, str]:
             return buffer.getvalue(), "image/jpeg"
     except Exception:  # noqa: BLE001 - 缩图失败就发原图
         return raw, mime
-
-
 def _image_data_url(name: str) -> str:
     text = str(name or "").strip()
     if not text:
@@ -109,8 +87,6 @@ def _image_data_url(name: str) -> str:
     mime = _MIME.get(suffix, "image/png")
     raw, mime = _shrink(raw, mime)
     return "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii")
-
-
 def _unwrap(content: str) -> str:
     text = str(content or "").strip()
     fence = _FENCE_RE.search(text)
@@ -118,8 +94,6 @@ def _unwrap(content: str) -> str:
         text = fence.group(1).strip()
     start, end = text.find("{"), text.rfind("}")
     return text[start:end + 1] if start >= 0 and end > start else text
-
-
 def _parse_answers(content: str) -> list[dict[str, Any]]:
     """模型输出 → [{no, answer, solution}]；解析不出就空，绝不猜。"""
     text = _unwrap(content)
@@ -146,12 +120,8 @@ def _parse_answers(content: str) -> list[dict[str, Any]]:
             continue
         answers.append({"no": number, "answer": answer, "solution": solution})
     return answers
-
-
 def _page_label(chunk: list[dict[str, Any]]) -> str:
     return "、".join(str(page.get("page")) for page in chunk)
-
-
 async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
                      stats: dict[str, Any], notes: list[str],
                      depth: int = 0, retry: int = 0,
@@ -214,8 +184,6 @@ async def _ask_chunk(client: Any, chunk: list[dict[str, Any]],
     for answer in answers:
         answer["page"] = used[0].get("page")
     return answers
-
-
 async def recognize_page_batch(pages: list[dict[str, Any]], *,
                                client: Any = None,
                                binding: Any = None) -> dict[str, Any]:

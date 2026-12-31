@@ -53,7 +53,8 @@ MULTI_DFRAC = "(1) $\\sqrt{2} + 1$\n\n(2) $\\dfrac{3}{4}$"
 class PromoteFractionsTest(unittest.TestCase):
     def test_promotes_only_fraction_commands_in_math(self):
         self.assertEqual(notation.promote_fractions(FRAC), DFRAC)
-        self.assertEqual(notation.promote_fractions("$\\tfrac{1}{2}$"), "$\\dfrac{1}{2}$")
+        # 2026-12-27 参考 fraction_style 口径：显式 \\tfrac / \\cfrac 保留原写法。
+        self.assertEqual(notation.promote_fractions("$\\tfrac{1}{2}$"), "$\\tfrac{1}{2}$")
         self.assertEqual(notation.promote_fractions(MULTI), MULTI_DFRAC)
 
     def test_leaves_legal_and_out_of_math_text_alone(self):
@@ -105,9 +106,9 @@ class ExponentFractionTest(unittest.TestCase):
         # 嵌套分数一并收敛。
         self.assertEqual(notation.promote_fractions("$x^{\\dfrac{\\dfrac12}{3}}$"),
                          "$x^{\\frac{\\frac12}{3}}$")
-        # 无花括号时 \left...\right 整段算一个原子。
+        # 参考 fraction_style 只降级紧跟 ^ 的分式原子；^\left(...\right) 整段保守不改。
         self.assertEqual(notation.promote_fractions("$x^\\left(\\dfrac12\\right)$"),
-                         "$x^\\left(\\frac12\\right)$")
+                         "$x^\\left(\\dfrac12\\right)$")
 
     def test_standalone_and_sqrt_fractions_unchanged(self):
         self.assertEqual(notation.promote_fractions("$\\dfrac{3}{4}$"), "$\\dfrac{3}{4}$")

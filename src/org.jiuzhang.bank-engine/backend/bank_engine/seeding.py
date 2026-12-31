@@ -9,7 +9,7 @@ import sqlite3
 from typing import Any
 
 from . import regions, school_top100
-from .seeds.books.registry import CHAPTER_ROWS
+from .seeds.books import CHAPTER_ROWS
 from .seeds.curriculum import (
     CORE_COMPETENCY_ROWS,
     CURRICULUM_COUNTS,

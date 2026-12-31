@@ -1,178 +1,28 @@
 /* 模型配置页（可整块下架）：删本文件与 index.html 的 link 行即可。
    2026-11-19 起住画布内联视图（.ed-config-view）：清单随画布滚动，不再内层滚。 */
-
-.ep-model-config-card {
-  width: min(560px, 100%);
-}
-
-.ep-model-config-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  max-height: 52vh;
-  overflow-y: auto;
-  margin: 12px 0;
-}
-
-.ed-config-view .ep-model-config-list {
-  max-height: none;
-  overflow-y: visible;
-}
-
-.ep-model-config-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-
-.ep-model-config-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ep-model-config-name {
-  font-weight: 600;
-}
-
-.ep-model-config-state {
-  flex: none;
-  font-size: 12px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--line);
-  color: var(--ink-soft);
-}
-
-.ep-model-config-ready .ep-model-config-state {
-  background: var(--accent);
-  color: #fff;
-}
-
-.ep-model-config-blocked .ep-model-config-state {
-  background: var(--danger, #c0392b);
-  color: #fff;
-}
-
-.ep-model-config-summary,
-.ep-model-config-detail,
-.ep-model-config-assigned {
-  margin: 0;
-  font-size: 12.5px;
-  color: var(--ink-soft);
-}
-
-.ep-model-config-act {
-  align-self: flex-start;
-  margin-top: 4px;
-}
-
-.ep-model-config-msg {
-  min-height: 18px;
-  margin: 0 0 8px;
-  font-size: 12.5px;
-  color: var(--ink-soft);
-}
-
-/* 四合一增量（随本文件整块下架）：硬件快照＋档位表＋默认选择＋使用说明＋停用态。 */
-
-.ep-model-config-hw {
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--paper-soft, transparent);
-}
-
-.ep-model-config-hw-line {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ep-model-config-hw-detail,
-.ep-model-config-hw-note {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--ink-soft);
-}
-
-.ep-model-config-tiers {
-  width: 100%;
-  margin-top: 8px;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.ep-model-config-tiers th,
-.ep-model-config-tiers td {
-  padding: 3px 6px;
-  border-top: 1px solid var(--line);
-  text-align: left;
-  color: var(--ink-soft);
-}
-
-.ep-model-config-tiers th {
-  border-top: none;
-  color: var(--ink, inherit);
-}
-
-.ep-model-config-defaults {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border: 1px dashed var(--line);
-  border-radius: 10px;
-}
-
-.ep-model-config-defaults-label {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.ep-model-config-default-field {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--ink-soft);
-  min-width: 0;
-  max-width: 100%;
-}
-
-.ep-model-config-default-select {
-  min-height: 44px;
-  font-size: 12.5px;
-  padding: 2px 6px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--paper, #fff);
-  color: inherit;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.ep-model-config-usage {
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--ink-soft);
-}
-
-.ep-model-config-toggle {
-  flex: none;
-}
-
-.ep-model-config-disabled {
-  opacity: 0.55;
-}
-
-.ep-model-config-disabled .ep-model-config-state {
-  background: var(--line);
-  color: var(--ink-soft);
-}
+.ep-model-config-card {width: min(560px, 100%);}
+.ep-model-config-list {display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; margin: 12px 0;}
+.ed-config-view .ep-model-config-list {max-height: none; overflow-y: visible;}
+.ep-model-config-row {display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px;}
+.ep-model-config-head {display: flex; align-items: center; justify-content: space-between; gap: 8px;}
+.ep-model-config-name {font-weight: 600;}
+.ep-model-config-state {flex: none; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--line); color: var(--ink-soft);}
+.ep-model-config-ready .ep-model-config-state {background: var(--accent); color: #fff;}
+.ep-model-config-blocked .ep-model-config-state {background: var(--danger, #c0392b); color: #fff;}
+.ep-model-config-summary, .ep-model-config-detail, .ep-model-config-assigned {margin: 0; font-size: 12.5px; color: var(--ink-soft);}
+.ep-model-config-act {align-self: flex-start; margin-top: 4px;}
+.ep-model-config-msg {min-height: 18px; margin: 0 0 8px; font-size: 12.5px; color: var(--ink-soft);}
+.ep-model-config-hw {padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper-soft, transparent);}
+.ep-model-config-hw-line {margin: 0; font-size: 13px; font-weight: 600;}
+.ep-model-config-hw-detail, .ep-model-config-hw-note {margin: 4px 0 0; font-size: 12px; color: var(--ink-soft);}
+.ep-model-config-tiers {width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 12px;}
+.ep-model-config-tiers th, .ep-model-config-tiers td {padding: 3px 6px; border-top: 1px solid var(--line); text-align: left; color: var(--ink-soft);}
+.ep-model-config-tiers th {border-top: none; color: var(--ink, inherit);}
+.ep-model-config-defaults {display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px;}
+.ep-model-config-defaults-label {font-size: 12.5px; font-weight: 600;}
+.ep-model-config-default-field {display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--ink-soft); min-width: 0; max-width: 100%;}
+.ep-model-config-default-select {min-height: 44px; font-size: 12.5px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper, #fff); color: inherit; min-width: 0; max-width: 100%;}
+.ep-model-config-usage {margin: 0; font-size: 12px; line-height: 1.6; color: var(--ink-soft);}
+.ep-model-config-toggle {flex: none;}
+.ep-model-config-disabled {opacity: 0.55;}
+.ep-model-config-disabled .ep-model-config-state {background: var(--line); color: var(--ink-soft);}

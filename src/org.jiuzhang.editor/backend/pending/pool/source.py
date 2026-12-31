@@ -1,18 +1,10 @@
-"""重题池的源码回写：老师在新题源码区的编辑只改题面四件。
-
-从 ``pending/pool/service.py`` 拆出来的独立舱位（单文件 1000 行红线）：这一支只管
-「池内文档里的题面字段怎么被安全改写」，裁决动作仍归 ``pending.pool.service``。
-"""
-
+'重题池的源码回写：老师在新题源码区的编辑只改题面四件。'
 from __future__ import annotations
-
 import copy
 from typing import Any
-
 from jzo_plugin_sdk import wire
 from ...questions import store as questions
 from ..db import PendingError, PendingNotFound, connect
-
 _EDITABLE_FIELDS = ("type", "stem", "options", "answer", "solution", "solutions")
 _QUESTION_TYPES = ("single_choice", "multiple_choice", "fill_blank", "solution",
                    "proof")
@@ -23,8 +15,6 @@ _MAX_ANSWER_CONTENT = 20000
 _MAX_FINAL = 2000
 _MAX_SOLUTIONS = 8
 _MAX_SOLUTION_TITLE = 80
-
-
 def _checked_text(value: Any, field: str, limit: int, *, empty: bool = True) -> str:
     if not isinstance(value, str):
         raise PendingError(f"{field} 必须是文本")
@@ -33,8 +23,6 @@ def _checked_text(value: Any, field: str, limit: int, *, empty: bool = True) -> 
     if not empty and not value.strip():
         raise PendingError(f"{field} 不能为空")
     return value
-
-
 def _checked_options(raw: Any, base_doc: dict[str, Any]) -> list[dict[str, Any]]:
     """源码里的选项 → 契约口径的选项；同键旧选项的配图引用原样保留。"""
     if not isinstance(raw, list):
@@ -68,8 +56,6 @@ def _checked_options(raw: Any, base_doc: dict[str, Any]) -> list[dict[str, Any]]
             option["image_ids"] = list(dict.fromkeys(images))
         out.append(option)
     return out
-
-
 def _checked_answer(raw: Any) -> dict[str, Any] | None:
     if raw is None:
         return None
@@ -102,8 +88,6 @@ def _checked_answer(raw: Any) -> dict[str, Any] | None:
     if final is not None:
         out["final"] = _checked_text(final, "答案短文本", _MAX_FINAL)
     return out
-
-
 def _checked_solutions(raw: Any) -> list[dict[str, Any]]:
     """多解数组的字段级校验：1–8 条、正文 1–50000、标题 ≤80、最多一条主解。"""
     if not isinstance(raw, list):
@@ -135,19 +119,9 @@ def _checked_solutions(raw: Any) -> list[dict[str, Any]]:
         if not primaries:
             out[0]["is_primary"] = True
     return out
-
-
 def update_document(pool_id: str, patch: Any) -> dict[str, Any]:
-    """把老师在新题源码区的修改静默写回池内文档。
-
-    只收题面四件（``type`` / ``stem`` / ``options`` / ``answer`` / ``solution``）：
-    来源、标记、关系映射、配图、难度这些不归源码区管，传了也一律拒绝，绝不静默丢弃。
-    池内文档可能还没补齐入库要件，所以这里只做**字段级**校验，不跑整份 Schema——
-    补齐欠项仍是老师点裁决时的事。
-    """
-    # 迟到的导入：pool.service 在模块顶部引本函数，这里反过来引它会成环。
+    '把老师在新题源码区的修改静默写回池内文档。'
     from . import service as pool
-
     row = pool._pool_row(pool_id)
     if not isinstance(patch, dict) or not patch:
         raise PendingError("没有要保存的字段")
@@ -190,10 +164,7 @@ def update_document(pool_id: str, patch: Any) -> dict[str, Any]:
         else:
             document.pop("solutions", None)
             document.pop("solution", None)
-    # 手工改源码也是答案写入口：单选恰好 1 个、多选 2–8 个、字母在选项里；
-    # 不合规就整次拒绝，绝不静默改题型或把残答案写回池子。
     from ...ingest import answer_extract
-
     problems = answer_extract.enforce_choice_answer(document)
     if problems:
         raise PendingError("答案不合规，未写回池：" + "；".join(problems))

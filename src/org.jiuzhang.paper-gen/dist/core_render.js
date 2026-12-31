@@ -1,56 +1,20 @@
-/**
- * core_render.js —— 题目契约 3.x → 安全 HTML（公式走宿主本地 MathJax）。
- *
- * 所有题目文本先转义再拼 DOM 字符串；公式渲染失败时退回源码文本，不抛错。
- * 不引 CDN、不碰宿主 DOM、不读环境变量。
- */
-(function (global) {
-  "use strict";
-
-  var MATH_SPLIT = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]*?\$)/;
-  var IMAGE_MD = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+[^)]*)?\)/g;
-
-  function escapeHtml(value) {
-    return String(value == null ? "" : value)
-      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-  }
-
-  function safeImageUri(uri) {
-    var raw = String(uri || "").trim();
-    if (/^\/static\/uploads\/[^\s"'<>]+$/.test(raw)) return raw;
-    if (/^uploads\/[^\s"'<>]+$/.test(raw)) return "/static/uploads/" + raw.slice(8);
-    return "";
-  }
-
-  function renderMath(tex, display) {
-    if (global.JzoMath && typeof global.JzoMath.render === "function") {
-      try {
-        var html = global.JzoMath.render(tex, display);
-        if (html) return html;
-      } catch (error) { /* 退回源码 */ }
-    }
-    return '<span class="pg-math-src">' + escapeHtml(tex) + "</span>";
-  }
-
-  function textWithInline(text) {
-    var html = escapeHtml(text);
-    html = html.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+[^)]*)?\)/g, function (_, alt, uri) {
-      var safe = safeImageUri(uri);
-      if (!safe) return '<span class="pg-img-missing">[配图]</span>';
-      return '<img class="pg-rich-img" src="' + escapeHtml(safe) + '" alt="' + escapeHtml(alt || "") + '">';
-    });
-    html = html.replace(/\\paren\*?(?:\s*\[[^\]]*\])?/g, "（　）");
-    html = html.replace(/\\fillin\*?(?:\s*\[[^\]]*\])?/g, "____");
-    html = html.replace(/\\textbf\{([^{}]*)\}/g, "<strong>$1</strong>");
-    html = html.replace(/\\underline\{([^{}]*)\}/g, "<u>$1</u>");
-    html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+(function (global) { "use strict"; var MATH_SPLIT = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$[^$\n]*?\$)/; var IMAGE_MD = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+[^)]*)?\)/g; function escapeHtml(value) { return String(value == null ? "" : value)
+.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+.replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function safeImageUri(uri) { var raw = String(uri || "").trim(); if (/^\/static\/uploads\/[^\s"'<>]+$/.test(raw)) return raw; if (/^uploads\/[^\s"'<>]+$/.test(raw)) return "/static/uploads/" + raw.slice(8); return ""; }
+function renderMath(tex, display) { if (global.JzoMath && typeof global.JzoMath.render === "function") { try { var html = global.JzoMath.render(tex, display); if (html) return html; } catch (error) {   }
+}
+return '<span class="pg-math-src">' + escapeHtml(tex) + "</span>"; }
+function textWithInline(text) { var html = escapeHtml(text); html = html.replace(/!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+[^)]*)?\)/g, function (_, alt, uri) { var safe = safeImageUri(uri); if (!safe) return '<span class="pg-img-missing">[配图]</span>';
+return '<img class="pg-rich-img" src="' + escapeHtml(safe) + '" alt="' + escapeHtml(alt || "") + '">'; }); html = html.replace(/\\paren\*?(?:\s*\[[^\]]*\])?/g, "（　）"); html = html.replace(/\\fillin\*?(?:\s*\[[^\]]*\])?/g, "____"); html = html.replace(/\\textbf\{([^{}]*)\}/g, "<strong>$1</strong>");
+html = html.replace(/\\text(?:rm|bf|it|sf|tt|normal)?\{([^{}]*)\}/g, "$1");
+html = html.replace(/\\underline\{([^{}]*)\}/g, "<u>$1</u>"); html = html.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
     html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
     html = html.replace(/\r\n|\r|\n/g, "<br>");
     return html;
   }
 
-  /** Markdown + LaTeX 混排 → 安全 HTML（文字转义、公式 SVG）。 */
+   
   function renderRich(text) {
     var source = String(text == null ? "" : text);
     if (!source) return "";
@@ -139,6 +103,85 @@
     });
     html += "</div>";
     return html;
+  }
+
+  // 选项分档：与录题工作台、exam-zh 成品同一套规则（等宽单元格 + 固定列间距 4pt）。
+  //   A = 选项块内容宽；M = 各选项自然宽度（字母标号 + 间距 + 正文，不折行）里的最大值；
+  //   A ≥ 4M+3g → 4 列；A ≥ 2M+g → 2 列；否则 1 列（每项独占一行，超宽项在行内折行）。
+  // 容器多宽就按多宽算：A4/B5/双栏不写死，填进哪一栏就量哪一栏的宽度。
+  var OPTIONS_GAP_FALLBACK = 4 * 96 / 72;
+  var OPTIONS_FIT_TOLERANCE = 0.5;
+
+  function optionsGap(list) {
+    try {
+      var gap = parseFloat(global.getComputedStyle(list).columnGap);
+      if (isFinite(gap) && gap >= 0) return gap;
+    } catch (error) { }
+    return OPTIONS_GAP_FALLBACK;
+  }
+
+  function optionNaturalWidths(list) {
+    if (!list || !list.cloneNode || !list.parentNode) return null;
+    var probe = list.cloneNode(true);
+    probe.removeAttribute("data-cols");
+    probe.removeAttribute("style");
+    probe.style.cssText = "position:absolute;left:-99999px;top:0;display:block;"
+      + "width:max-content;max-width:none;visibility:hidden;pointer-events:none;"
+      + "margin:0;padding:0;white-space:nowrap;";
+    list.parentNode.appendChild(probe);
+    var items = Array.prototype.slice.call(probe.children);
+    items.forEach(function (item) {
+      item.style.display = "flex";
+      item.style.width = "max-content";
+      item.style.flex = "0 0 auto";
+      Array.prototype.forEach.call(item.querySelectorAll("img"), function (img) {
+        var natural = img.complete && img.naturalWidth ? img.naturalWidth : 120;
+        img.style.maxWidth = "none";
+        img.style.maxHeight = "none";
+        img.style.width = Math.min(natural, 120) + "px";
+        img.style.height = "auto";
+      });
+    });
+    var widths = items.map(function (item) {
+      var rect = item.getBoundingClientRect();
+      return Math.max(rect.width, item.offsetWidth || 0);
+    });
+    list.parentNode.removeChild(probe);
+    return widths;
+  }
+
+  function optionsColumns(list) {
+    var available = list.clientWidth || 0;
+    if (!(available > 0)) return 0;
+    var widths = optionNaturalWidths(list);
+    if (!widths || !widths.length) return 0;
+    var max = 0;
+    for (var i = 0; i < widths.length; i += 1) {
+      if (!(widths[i] > 0)) return 0;
+      if (widths[i] > max) max = widths[i];
+    }
+    var gap = optionsGap(list);
+    var count = widths.length;
+    var candidates = count >= 4 ? [4, 2, 1] : (count === 3 ? [3, 2, 1] : (count === 2 ? [2, 1] : [1]));
+    for (var index = 0; index < candidates.length; index += 1) {
+      var k = candidates[index];
+      if (k === 1) return 1;
+      var perRow = Math.min(k, count);
+      if (perRow * max + Math.max(perRow - 1, 0) * gap <= available + OPTIONS_FIT_TOLERANCE) return k;
+    }
+    return 1;
+  }
+
+  function calibrateOptions(root) {
+    if (!root || !root.querySelectorAll) return 0;
+    var lists = Array.prototype.slice.call(root.querySelectorAll(".pg-sheet-stem .pg-options"));
+    lists.forEach(function (list) {
+      var columns = optionsColumns(list);
+      if (!columns) return;
+      list.setAttribute("data-cols", String(columns));
+      list.style.gridTemplateColumns = "repeat(" + columns + ", minmax(0, 1fr))";
+    });
+    return lists.length;
   }
 
   function stemHtml(question, options) {
@@ -270,6 +313,7 @@
   global.JzoPaperRender = {
     answerHtml: answerHtml,
     answerText: answerText,
+    calibrateOptions: calibrateOptions,
     choiceBlank: choiceBlank,
     escapeHtml: escapeHtml,
     optionsHtml: optionsHtml,

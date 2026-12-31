@@ -8,8 +8,10 @@
 
 from __future__ import annotations
 
+import copy
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from typing import Any, Iterable, Iterator
 
@@ -18,7 +20,7 @@ from jzo_plugin_sdk import questions as sdk_questions
 from jzo_plugin_sdk.contract import CONTRACT_VERSION
 from jzo_plugin_sdk.errors import BankConflict, BankNotFound
 
-from . import compat_doc, compat_ext, dao_base, entry, writer
+from . import compat_cache, compat_doc, compat_ext, dao_base, entry, paths, writer
 from .writer import EntryRejected
 
 MAX_BASKET = 200
@@ -85,6 +87,13 @@ def _prepare(conn: sqlite3.Connection, document: dict[str, Any], *,
              sources: list[dict[str, Any]] | None = None) -> Any:
     """契约文档 → ``NewQuestion``；学科缺省取调用方回填，再按考点推断，最后交给入口默认。"""
     payload = dict(document)
+    # 录题端把工作区全局 subject_id 放在私有扩展里（契约根不接受 subject_id），
+    # 到这里翻译成入口字段，subject_id 优先于知识点的学科推断。
+    if payload.get("subject_id") in (None, ""):
+        extensions = document.get("extensions")
+        editor = extensions.get("org.jiuzhang.editor") if isinstance(extensions, dict) else None
+        if isinstance(editor, dict) and editor.get("subject_id") not in (None, ""):
+            payload["subject_id"] = editor.get("subject_id")
     payload["subject_code"] = (
         _clean(document.get("subject_code"), 32) or _clean(subject_code, 32)
         or _subject_code(conn, document)
@@ -236,6 +245,49 @@ def create_question(document: Any, *, sources: Any = None) -> dict[str, Any]:
         return _document(conn, created.id)
 
 
+def _clear_explicit_source_fields(conn: sqlite3.Connection, question_id: str,
+                                  document: dict[str, Any]) -> None:
+    """老师手动明确清空公共字段时，同步把 exams 表里会回读的派生列一起清掉。
+
+    ``ensure_exam`` 用 COALESCE 更新地区 / 层级 / 年份等列，显式清空时 source 里没有
+    这些键，旧列值会在读回时被重新拼进 source。只在扩展里带 ``cleared_fields``
+    标记（录题工作台批次同步写入）时清理对应列，正常编辑一个字节都不动。
+    """
+    cleared: set[str] = set()
+    extensions = document.get("extensions") if isinstance(document.get("extensions"), dict) else {}
+    for value in extensions.values():
+        if isinstance(value, dict) and isinstance(value.get("cleared_fields"), list):
+            cleared.update(str(item) for item in value["cleared_fields"] if str(item))
+    if not cleared:
+        return
+    row = conn.execute(
+        "SELECT stem_id FROM questions WHERE id = ?", (question_id,)
+    ).fetchone()
+    if row is None:
+        return
+    exam_ids = [int(item[0]) for item in conn.execute(
+        "SELECT exam_id FROM stem_exams WHERE stem_id = ?", (str(row[0]),)
+    ).fetchall()]
+    if not exam_ids:
+        return
+    columns = {
+        "region": "region_id",
+        "exam_level": "exam_level_id",
+        "year": "year",
+        "month": "month",
+        "mock_round": "mock_round",
+        "semester": "semester",
+    }
+    for field, column in columns.items():
+        if field not in cleared:
+            continue
+        placeholders = ",".join("?" for _ in exam_ids)
+        conn.execute(
+            f"UPDATE exams SET {column} = NULL WHERE id IN ({placeholders})",
+            exam_ids,
+        )
+
+
 def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dict[str, Any]:
     if not isinstance(patch, dict):
         raise sdk_questions.QuestionValidationError(["(root): 请求体必须是 JSON 对象"])
@@ -245,6 +297,7 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
     # 键在但为空数组 = 明确清空。绝不能拿回显文档的缺省值去覆盖整组关系。
     taxonomy_patch = patch.get("taxonomy") if isinstance(patch.get("taxonomy"), dict) else {}
     replace_knowledge_points = "knowledge_point_ids" in taxonomy_patch
+    source_match = patch.get("source_match") if isinstance(patch.get("source_match"), dict) else None
     with _session() as conn:
         current = _document(conn, question_id)
         document = dict(current)
@@ -282,12 +335,33 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
             elif "source" in patch:
                 new_source = patch.get("source")
                 if isinstance(new_source, dict):
-                    slot = (str(new_source.get("paper_title") or ""),
-                            str(new_source.get("question_no") or ""))
-                    kept = [item for item in current_sources
-                            if (str(item.get("paper_title") or ""),
-                                str(item.get("question_no") or "")) != slot]
-                    source_list = [new_source, *kept]
+                    if source_match is not None:
+                        match_slot = (str(source_match.get("paper_title") or ""),
+                                      str(source_match.get("question_no") or ""))
+                        replaced = False
+                        source_list = []
+                        for item in current_sources:
+                            slot = (str(item.get("paper_title") or ""),
+                                    str(item.get("question_no") or ""))
+                            if not replaced and slot == match_slot:
+                                source_list.append(new_source)
+                                replaced = True
+                            else:
+                                source_list.append(item)
+                        if not replaced:
+                            new_slot = (str(new_source.get("paper_title") or ""),
+                                        str(new_source.get("question_no") or ""))
+                            kept = [item for item in current_sources
+                                    if (str(item.get("paper_title") or ""),
+                                        str(item.get("question_no") or "")) != new_slot]
+                            source_list = [new_source, *kept]
+                    else:
+                        slot = (str(new_source.get("paper_title") or ""),
+                                str(new_source.get("question_no") or ""))
+                        kept = [item for item in current_sources
+                                if (str(item.get("paper_title") or ""),
+                                    str(item.get("question_no") or "")) != slot]
+                        source_list = [new_source, *kept]
                 else:
                     source_list = []
             else:
@@ -332,9 +406,18 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
                 extensions[compat_ext.EXT_MIGRATION_KEY] = {**entry_flags, "flags": remaining}
             else:
                 extensions.pop(compat_ext.EXT_MIGRATION_KEY, None)
+        patch_extensions = patch.get("extensions")
+        if isinstance(patch_extensions, dict):
+            for namespace, value in patch_extensions.items():
+                if namespace in compat_ext.INTERNAL_NAMESPACES:
+                    continue
+                if isinstance(value, dict):
+                    extensions[namespace] = value
         grade = _clean(document.pop("grade", None), 20)
         if grade:
             extensions[compat_ext.EXT_GRADE_KEY] = {"grade": grade}
+        elif "grade" in patch:
+            extensions.pop(compat_ext.EXT_GRADE_KEY, None)
         document["extensions"] = extensions
         document["meta"] = {
             **current["meta"],
@@ -356,6 +439,8 @@ def update_question(question_id: str, patch: Any, *, sources: Any = None) -> dic
             )
         except EntryRejected as exc:
             raise sdk_questions.QuestionValidationError([str(exc)]) from exc
+        if remount_sources:
+            _clear_explicit_source_fields(conn, question_id, document)
         _store_snapshots(conn, question_id, document, extra_sources,
                          preserve_sources=not remount_sources)
         conn.commit()
@@ -383,25 +468,102 @@ def delete_question(question_id: str) -> dict[str, Any]:
 def get_question(question_id: str) -> dict[str, Any]:
     if not isinstance(question_id, str) or not question_id.startswith("q_"):
         raise BankNotFound("题目 ID 非法")
+    outer = compat_cache.file_signature(paths.engine_db_path())
+    hit = compat_cache.get("document", (outer, question_id))
+    if hit is not None:
+        return copy.deepcopy(hit)
     with _session() as conn:
-        return _document(conn, question_id)
+        sig = compat_cache.signature(conn)
+        document = _document(conn, question_id)
+        compat_cache.put("document", (sig, question_id), document)
+        if sig != outer:
+            compat_cache.put("document", (outer, question_id), document)
+        return copy.deepcopy(document)
 
 
 def get_many(ids: Iterable[str]) -> list[dict[str, Any]]:
     wanted = [item for item in ids if isinstance(item, str) and item.startswith("q_")][:MAX_BASKET]
     if not wanted:
         return []
+    outer = compat_cache.file_signature(paths.engine_db_path())
     found: dict[str, dict[str, Any]] = {}
+    missing: list[str] = []
+    for question_id in wanted:
+        if question_id in found or question_id in missing:
+            continue
+        hit = compat_cache.get("document", (outer, question_id))
+        if hit is not None:
+            found[question_id] = hit
+        else:
+            missing.append(question_id)
+    if missing:
+        with _session() as conn:
+            sig = compat_cache.signature(conn)
+            if sig != outer:
+                still: list[str] = []
+                for question_id in missing:
+                    hit = compat_cache.get("document", (sig, question_id))
+                    if hit is not None:
+                        found[question_id] = hit
+                    else:
+                        still.append(question_id)
+                missing = still
+            for part in dao_base.chunks(missing):
+                clause = ",".join("?" for _ in part)
+                rows = conn.execute(
+                    "SELECT * FROM questions WHERE id IN (" + clause + ") AND deleted_at IS NULL",
+                    part,
+                ).fetchall()
+                for document in compat_doc.assemble(conn, rows):
+                    found[document["id"]] = document
+                    compat_cache.put("document", (sig, document["id"]), document)
+    return [copy.deepcopy(found[item]) for item in wanted if item in found]
+
+
+_EXISTS_THRESHOLD = 4
+_EXISTS_LOCK = threading.Lock()
+_EXISTS_STATE: list = [None, 0]
+
+
+def _active_question_ids(conn: sqlite3.Connection, sig: tuple) -> frozenset[str]:
+    def build() -> frozenset[str]:
+        return frozenset(str(row[0]) for row in conn.execute(
+            "SELECT id FROM questions WHERE deleted_at IS NULL"))
+    return compat_cache.cached("active_qids", (sig,), build)
+
+
+def question_exists(question_id: str) -> bool:
+    """轻量存在性校验：单次走主键点查，连续多次后升级为全库在册集合缓存。"""
+    if not isinstance(question_id, str) or not question_id.startswith("q_"):
+        return False
+    outer = compat_cache.file_signature(paths.engine_db_path())
+    known = compat_cache.get("active_qids", (outer,))
+    if known is not None:
+        return question_id in known
+    memo = compat_cache.get("qexists", (outer, question_id))
+    if memo is not None:
+        return bool(memo)
     with _session() as conn:
-        for part in dao_base.chunks(wanted):
-            clause = ",".join("?" for _ in part)
-            rows = conn.execute(
-                "SELECT * FROM questions WHERE id IN (" + clause + ") AND deleted_at IS NULL",
-                part,
-            ).fetchall()
-            for document in compat_doc.assemble(conn, rows):
-                found[document["id"]] = document
-    return [found[item] for item in wanted if item in found]
+        sig = compat_cache.signature(conn)
+        known = compat_cache.get("active_qids", (sig,))
+        if known is not None:
+            return question_id in known
+        with _EXISTS_LOCK:
+            if _EXISTS_STATE[0] != sig:
+                _EXISTS_STATE[:] = [sig, 0]
+            _EXISTS_STATE[1] += 1
+            misses = _EXISTS_STATE[1]
+        if misses > _EXISTS_THRESHOLD:
+            exists = question_id in _active_question_ids(conn, sig)
+        else:
+            exists = conn.execute(
+                "SELECT 1 FROM questions WHERE id = ? AND deleted_at IS NULL LIMIT 1",
+                (question_id,),
+            ).fetchone() is not None
+        compat_cache.put("qexists", (sig, question_id), exists)
+        if sig != outer:
+            compat_cache.put("qexists", (outer, question_id), exists)
+        return exists
 
 
 def question_sources(question_id: str) -> dict[str, Any]:
@@ -439,9 +601,10 @@ def question_sources(question_id: str) -> dict[str, Any]:
             "question_no": str(item.get("question_no") or ""),
             "grade": str(item.get("grade") or ""),
         }
-        for key in ("year", "exam_type", "school", "region"):
-            if item.get(key) not in (None, ""):
-                entry[key] = item[key]
+        for key, value in item.items():
+            if key in ("source_id", "grade") or value in (None, ""):
+                continue
+            entry[key] = value
         result.append(entry)
     return {"question_id": question_id, "items": result}
 
@@ -453,6 +616,7 @@ def _replace_in(
     *,
     sources: list[dict[str, Any]] | None = None,
     preserve_sources: bool = True,
+    write_sources: bool = True,
 ) -> dict[str, Any]:
     current = _document(conn, question_id)
     document = dict(document)
@@ -474,7 +638,7 @@ def _replace_in(
             author=_clean(current["meta"].get("author"), 80) or None,
             schema_version=_clean(document.get("schema_version"), 32) or None,
             manage_transaction=False,
-            replace_sources=True,
+            replace_sources=write_sources,
         )
     except EntryRejected as exc:
         raise sdk_questions.QuestionValidationError([str(exc)]) from exc

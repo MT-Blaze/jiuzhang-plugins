@@ -1,17 +1,7 @@
-"""公式结构本地规则：分式缺参/空分母与定界符成对检查（纯函数）。
-
-参考 JudgePeach/math-question-bank（AGPL-3.0-only，已修改）：
-``mathbank/import_formula_review.py`` 的空分母与残缺命令判据思路，
-按九章算子口径重写并避免正则后行断言。
-"""
-
+'公式结构本地规则：分式缺参/空分母与定界符成对检查（纯函数）。'
 from __future__ import annotations
-
 import re
-
 FRAC_CMD_RE = re.compile(r"\\(?:d|t)?frac(?![A-Za-z])")
-
-
 def _group(text: str, start: int) -> tuple[str | None, int]:
     """从 ``start`` 起读一个平衡花括号组；不是 ``{`` 返回 (None, start)。"""
     if start >= len(text) or text[start] != "{":
@@ -31,8 +21,6 @@ def _group(text: str, start: int) -> tuple[str | None, int]:
                 return text[start + 1:index], index + 1
         index += 1
     return text[start + 1:], len(text)
-
-
 def fraction_problems(text: str) -> list[tuple[str, int]]:
     """``\\frac`` / ``\\dfrac`` / ``\\tfrac`` 缺参数或空分子分母 → [(kind, 位置)]。"""
     found: list[tuple[str, int]] = []
@@ -54,8 +42,6 @@ def fraction_problems(text: str) -> list[tuple[str, int]]:
         elif not numerator.strip():
             found.append(("formula_missing_arg", match.start()))
     return found
-
-
 def unbalanced_math(text: str) -> list[tuple[str, int]]:
     """不成对的 ``$`` / ``\\left``·``\\right`` / ``\\begin``·``\\end``。"""
     found: list[tuple[str, int]] = []

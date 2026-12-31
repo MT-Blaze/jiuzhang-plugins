@@ -1,0 +1,26 @@
+/* 源码栏「查找和替换」面板：在 #edSourceBody 之前占正常文档流，
+   不覆盖卡片与按钮；两行紧凑排布，窄屏自动折行。 */
+.ed-find-panel {flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 7px; background: var(--paper); border-bottom: 1px solid var(--line-strong);}
+.ed-find-panel[hidden] {display: none !important;}
+.ed-find-row {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0;}
+.ed-find-field {display: inline-flex; align-items: center; gap: 4px; flex: 1 1 150px; min-width: 0;}
+.ed-find-label {flex: none; font-size: 11.5px; color: var(--ink-soft); white-space: nowrap;}
+.ed-find-input {flex: 1 1 auto; min-width: 0; height: 26px; padding: 2px 6px; font: inherit; font-size: 12px; line-height: 1.4; color: var(--ink); background: var(--card); border: 1px solid var(--line-strong); border-radius: 4px;}
+.ed-find-input:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-find-close {flex: none; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; font: inherit; font-size: 16px; line-height: 1; color: var(--ink-soft); background: transparent; border: 1px solid transparent; border-radius: 4px; cursor: pointer;}
+.ed-find-close:hover {color: var(--danger); background: #fdecec; border-color: var(--line);}
+.ed-find-close:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-find-case {display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11.5px; color: var(--ink); white-space: nowrap; cursor: pointer; user-select: none;}
+.ed-find-check {width: 14px; height: 14px; margin: 0; accent-color: var(--accent);}
+.ed-find-btn {flex: none; min-height: 26px; padding: 1px 8px; font: inherit; font-size: 11.5px; line-height: 1.5; color: var(--accent); background: var(--card); border: 1px solid var(--accent); border-radius: 4px; cursor: pointer; white-space: nowrap;}
+.ed-find-btn:hover {background: var(--accent-soft);}
+.ed-find-btn:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-find-btn[data-find-action="replaceAll"] {color: #fff; background: var(--accent); font-weight: 600;}
+.ed-find-btn[data-find-action="replaceAll"]:hover {background: #24563f;}
+.ed-find-status {flex: 1 1 110px; min-width: 0; font-size: 11.5px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.ed-find-panel[data-status^="未找到"] .ed-find-status {color: var(--danger);}
+.ed-find-panel[data-status^="已替换"] .ed-find-status {color: var(--accent); font-weight: 600;}
+@media (max-width: 560px) {
+  .ed-find-field {flex-basis: 100%;}
+  .ed-find-status {flex-basis: 100%; white-space: normal;}
+}

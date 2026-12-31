@@ -1,88 +1,14 @@
 /* 源码栏一题多解：标题输入、附加解析行与增删/排序/设主解按钮。单解时只多一颗小按钮。 */
-
-.ed-src-solution-add {
-  margin-top: 4px;
-}
-
-.ed-src-solution-btn {
-  padding: 1px 7px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  border-radius: 3px;
-  border: 1px solid var(--line-strong);
-  background: #fff;
-  color: var(--ink);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.ed-src-solution-btn:hover {
-  background: var(--accent-soft);
-}
-
-.ed-src-solution-btn[disabled] {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.ed-src-solution-btn:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.ed-src-solution-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 6px;
-  margin: 4px 0 2px;
-}
-
-.ed-src-solution-tag {
-  flex: none;
-  font-size: 10.5px;
-  color: var(--muted, #6b7280);
-  white-space: nowrap;
-}
-
-.ed-src-solution-title {
-  flex: 1 1 120px;
-  min-width: 0;
-  height: 24px;
-  padding: 1px 6px;
-  font-size: 11.5px;
-  border: 1px solid var(--line-strong);
-  border-radius: 3px;
-  background: #fff;
-  color: var(--ink);
-}
-
-.ed-src-solution-title:focus {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-
-.ed-src-solution-tools {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 3px;
-}
-
-.ed-src-solution {
-  margin-top: 6px;
-  padding: 4px 6px 6px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 4px;
-}
-
-.ed-src-solution .ed-src-area {
-  width: 100%;
-  margin-top: 3px;
-}
-
-@media (max-width: 560px) {
-  .ed-src-solution-btn {
-    padding: 1px 5px;
-    font-size: 10px;
-  }
-}
+.ed-src-solution-add {margin-top: 4px;}
+.ed-src-solution-btn {padding: 1px 7px; font-size: 10.5px; line-height: 1.5; border-radius: 3px; border: 1px solid var(--line-strong); background: #fff; color: var(--ink); cursor: pointer; white-space: nowrap;}
+.ed-src-solution-btn:hover {background: var(--accent-soft);}
+.ed-src-solution-btn[disabled] {cursor: not-allowed; opacity: 0.45;}
+.ed-src-solution-btn:focus-visible {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-src-solution-head {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 4px 0 2px;}
+.ed-src-solution-tag {flex: none; font-size: 10.5px; color: var(--muted, #6b7280); white-space: nowrap;}
+.ed-src-solution-title {flex: 1 1 120px; min-width: 0; height: 24px; padding: 1px 6px; font-size: 11.5px; border: 1px solid var(--line-strong); border-radius: 3px; background: #fff; color: var(--ink);}
+.ed-src-solution-title:focus {outline: 2px solid var(--focus); outline-offset: 1px;}
+.ed-src-solution-tools {display: inline-flex; flex-wrap: wrap; gap: 3px;}
+.ed-src-solution {margin-top: 6px; padding: 4px 6px 6px; border: 1px dashed var(--line-strong); border-radius: 4px;}
+.ed-src-solution .ed-src-area {width: 100%; margin-top: 3px;}
+@media (max-width: 560px) {.ed-src-solution-btn {padding: 1px 5px; font-size: 10px;}}

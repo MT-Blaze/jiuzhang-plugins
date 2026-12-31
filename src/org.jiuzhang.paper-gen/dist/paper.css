@@ -1,122 +1,66 @@
-/* paper.css —— 编辑卷面（A4 DOM 预览）、悬浮工具条、留白区与 XeLaTeX 成品页面 */
-.pg-canvas-wrap { flex: 1; min-height: 0; overflow: auto; background: #eeeae4; padding: 16px 12px 36px; }
-
-.pg-pages { zoom: var(--pg-zoom, 1); display: flex; flex-direction: column; align-items: center; gap: 18px; }
-.pg-a4-page {
-  position: relative; width: 794px; height: 1123px; flex: 0 0 auto; overflow: hidden;
-  background: #fff; color: #1f1b17; box-shadow: 0 6px 22px rgba(32, 26, 20, 0.16);
-  font-family: var(--pg-cjk-font, var(--pg-serif)), var(--pg-latin-font, var(--pg-serif));
-  font-size: var(--pg-body-size, 13px); line-height: var(--pg-body-leading, 1.68);
-}
-.pg-a4-content { margin: 0 auto; min-width: 0; }
-.pg-page-running-head {
-  position: absolute; top: 8px; left: 0; right: 0; text-align: center;
-  font-size: 11px; color: #5b534b; font-family: var(--pg-font);
-}
-.pg-page-running-foot {
-  position: absolute; bottom: 7px; left: 0; right: 0; text-align: center;
-  font-size: 11px; color: #5b534b; letter-spacing: 0.04em;
-}
-.pg-measure { font-family: var(--pg-serif); font-size: 13px; line-height: 1.68; }
-
-/* ---------- 卷头 / 注意事项 / 考生信息 ---------- */
-.pg-flow-block { margin-bottom: 8px; }
-.pg-cover { text-align: center; padding: 2px 0 4px; }
-.pg-secret { font-weight: 700; font-size: 13px; letter-spacing: 0.12em; margin-bottom: 12px; }
-.pg-paper-title { margin: 0 0 4px; font-size: var(--pg-title-size, 23px); line-height: var(--pg-title-leading, 1.35); font-weight: 700; }
-.pg-paper-subject { font-size: var(--pg-subject-size, 18px); line-height: var(--pg-subject-leading, 1.3); font-weight: 600; margin-bottom: 2px; }
-.pg-paper-subtitle { font-size: var(--pg-subtitle-size, 14px); line-height: var(--pg-subtitle-leading, 1.4); color: #3a332c; margin-bottom: 6px; }
-.pg-exam-info { font-size: var(--pg-body-size, 13px); margin-top: 4px; }
-.pg-notice { font-size: 12.5px; margin: 6px 0 8px; }
-.pg-notice ol { margin: 4px 0 0; padding-left: 22px; }
-.pg-notice li { margin-bottom: 3px; }
-.pg-candidate { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; font-size: 13px; margin: 6px 0 8px; }
-.pg-candidate-field { white-space: nowrap; }
-.pg-underline { display: inline-block; width: 82px; border-bottom: 1px solid #2f2925; vertical-align: -2px; }
-
-/* ---------- 大题头 ---------- */
-.pg-sheet-section { margin: 10px 0 6px; }
-.pg-sheet-section-head {
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
-  font-weight: 700; font-size: var(--pg-section-size, 14px); line-height: var(--pg-section-leading, 1.65); padding: 2px 0;
-}
-.pg-section-order { display: inline-flex; gap: 2px; flex: 0 0 auto; }
-.pg-section-order .pg-tool-btn { font-family: var(--pg-font); }
-
-/* ---------- 题目块 ---------- */
-.pg-sheet-q {
-  position: relative; padding: 24px 6px 6px; margin: 0 -6px 4px; border: 1px solid transparent;
-  border-radius: 8px; transition: border-color 0.15s, background 0.15s;
-}
-.pg-sheet-q:hover, .pg-sheet-q:focus-within { border-color: var(--pg-accent-line); background: rgba(166, 59, 43, 0.025); }
-.pg-sheet-q.is-dragging { opacity: 0.45; }
-.pg-sheet-q.is-drag-over { border-color: var(--pg-accent); background: var(--pg-accent-soft); }
-.pg-sheet-qbody { display: flex; align-items: baseline; gap: 4px; }
-.pg-sheet-qhead { display: inline-flex; align-items: baseline; gap: 2px; white-space: nowrap; }
-.pg-sheet-num { font-weight: 700; font-size: 14px; }
-.pg-sheet-points { font-size: 13px; color: #3a332c; }
-.pg-sheet-stem { min-width: 0; flex: 1; font-size: var(--pg-body-size, 13.5px); line-height: var(--pg-body-leading, 1.72); word-break: break-word; }
-.pg-sheet-stem .pg-options { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px 10px; margin-top: 5px; font-size: 13px; }
-.pg-sheet-stem .pg-rich-img { max-width: 100%; max-height: 260px; display: block; margin: 6px auto; border: 0; }
-.pg-sheet-stem .pg-sheet-answer { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--pg-accent-line); border-radius: 8px; background: rgba(166, 59, 43, 0.035); font-family: var(--pg-font); font-size: 12px; line-height: 1.65; }
-.pg-sheet-space {
-  display: flex; align-items: flex-start; justify-content: flex-end; margin-top: 6px;
-  border: 1px dashed #b8c9db; border-radius: 6px; background: rgba(233, 241, 249, 0.45);
-  padding: 3px 6px; font-family: var(--pg-font); font-size: 10.5px; color: #5d7791; box-sizing: border-box;
-}
-.pg-sheet-space span { opacity: 0.75; }
-.pg-sheet-space.is-zero { border-style: dotted; background: transparent; min-height: 20px; }
-.pg-sheet-empty { text-align: center; color: var(--pg-text-faint); padding: 80px 10px; font-family: var(--pg-font); }
-.pg-sheet-stem .pg-math-src { font-size: 11px; }
-
-/* ---------- 每題悬浮工具条 ---------- */
-.pg-sheet-toolbar {
-  position: absolute; top: 2px; right: 4px; z-index: 5; display: inline-flex; align-items: center; gap: 2px;
-  padding: 2px 5px; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--pg-line);
-  border-radius: 7px; box-shadow: 0 2px 8px rgba(35, 28, 22, 0.1); font-family: var(--pg-font);
-  opacity: 0; pointer-events: none; transition: opacity 0.12s;
-}
-.pg-sheet-q:hover .pg-sheet-toolbar, .pg-sheet-q:focus-within .pg-sheet-toolbar { opacity: 1; pointer-events: auto; }
-.pg-toolbar-pinned .pg-sheet-toolbar { opacity: 1; pointer-events: auto; }
-.pg-tool-drag { color: var(--pg-text-faint); cursor: grab; user-select: none; letter-spacing: -2px; padding: 0 2px; }
-.pg-tool-btn {
-  border: 0; background: transparent; color: var(--pg-text-soft); border-radius: 5px;
-  padding: 2px 5px; font-size: 10.5px; line-height: 1.4; white-space: nowrap;
-}
-.pg-tool-btn:hover:not(:disabled) { background: var(--pg-accent-soft); color: var(--pg-accent-strong); }
-.pg-tool-danger:hover { background: rgba(179, 38, 30, 0.1); color: var(--pg-danger); }
-.pg-tool-space { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--pg-text-soft); border-left: 1px solid var(--pg-line); padding-left: 4px; margin-left: 2px; }
-.pg-tool-space .pg-input-xs { width: 48px; min-height: 22px; padding: 1px 3px; font-size: 10.5px; }
-
-/* ---------- 成品预览（XeLaTeX PDF 页面图） ---------- */
-.pg-preview-state {
-  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
-  min-height: 280px; padding: 28px 18px; text-align: center; color: var(--pg-text-soft); font-size: 13px;
-}
-.pg-preview-state.pg-alert { display: flex; font-size: 12.5px; text-align: left; align-items: stretch; margin: 16px; }
-.pg-preview-stale {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-  margin: 10px 16px 0; padding: 8px 12px; border-radius: 9px; background: var(--pg-warn-bg);
-  border: 1px solid #ecd5a8; color: var(--pg-warn); font-size: 12px;
-}
-.pg-pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 16px 12px 34px; }
-.pg-pdf-page {
-  margin: 0; position: relative; flex: 0 0 auto; background: #fff;
-  width: calc(var(--page-w) * 1px * var(--pg-preview-zoom, 1));
-  max-width: 100%;
-  aspect-ratio: var(--page-w) / var(--page-h);
-  box-shadow: 0 6px 22px rgba(32, 26, 20, 0.18); border-radius: 2px; overflow: hidden;
-}
-.pg-pdf-page img { display: block; width: 100%; height: 100%; object-fit: contain; background: #fff; }
-.pg-pdf-page figcaption {
-  position: absolute; right: 8px; bottom: 6px; background: rgba(34, 29, 24, 0.72); color: #fff;
-  font-size: 11px; padding: 2px 7px; border-radius: 999px;
-}
-.pg-canvas-wrap .pg-alert { margin: 10px 16px; }
-
-@media (max-width: 900px) {
-  .pg-a4-page { zoom: 0.72; }
-  .pg-pages { zoom: 1; }
-  .pg-sheet-toolbar { opacity: 1; pointer-events: auto; position: static; margin-bottom: 4px; flex-wrap: wrap; }
-  .pg-sheet-q { padding-top: 6px; }
+.pg-canvas-wrap { flex: 1; min-height: 0; overflow: auto; background: #eeeae4; padding: 16px 12px 36px;}
+.pg-pages { zoom: var(--pg-zoom,1); display: flex; flex-direction: column; align-items: center; gap: 18px;}
+.pg-a4-page { position: relative; width: 794px; height: 1123px; flex: 0 0 auto; overflow: hidden; background: #fff; color: #1f1b17; box-shadow: 0 6px 22px rgba(32,26,20,0.16); font-family: var(--pg-cjk-font,var(--pg-serif)),var(--pg-latin-font,var(--pg-serif)); font-size: var(--pg-body-size,13px); line-height: var(--pg-body-leading,1.68);}
+.pg-a4-content { margin: 0 auto; min-width: 0;}
+.pg-page-running-head { position: absolute; top: 8px; left: 0; right: 0; text-align: center; font-size: 11px; color: #5b534b; font-family: var(--pg-font);}
+.pg-page-running-foot { position: absolute; bottom: 7px; left: 0; right: 0; text-align: center; font-size: 11px; color: #5b534b; letter-spacing: 0.04em;}
+.pg-measure { font-family: var(--pg-serif); font-size: 13px; line-height: 1.68;}
+.pg-flow-block { margin-bottom: 8px;}
+.pg-cover { text-align: center; padding: 2px 0 4px;}
+.pg-secret { font-weight: 700; font-size: 13px; letter-spacing: 0.12em; margin-bottom: 12px;}
+.pg-paper-title { margin: 0 0 4px; font-size: var(--pg-title-size,23px); line-height: var(--pg-title-leading,1.35); font-weight: 700;}
+.pg-paper-subject { font-size: var(--pg-subject-size,18px); line-height: var(--pg-subject-leading,1.3); font-weight: 600; margin-bottom: 2px;}
+.pg-paper-subtitle { font-size: var(--pg-subtitle-size,14px); line-height: var(--pg-subtitle-leading,1.4); color: #3a332c; margin-bottom: 6px;}
+.pg-exam-info { font-size: var(--pg-body-size,13px); margin-top: 4px;}
+.pg-notice { font-size: 12.5px; margin: 6px 0 8px;}
+.pg-notice ol { margin: 4px 0 0; padding-left: 22px;}
+.pg-notice li { margin-bottom: 3px;}
+.pg-candidate { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; font-size: 13px; margin: 6px 0 8px;}
+.pg-candidate-field { white-space: nowrap;}
+.pg-underline { display: inline-block; width: 82px; border-bottom: 1px solid #2f2925; vertical-align: -2px;}
+.pg-sheet-section { margin: 10px 0 6px;}
+.pg-sheet-section-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; font-weight: 700; font-size: var(--pg-section-size,14px); line-height: var(--pg-section-leading,1.65); padding: 2px 0;}
+.pg-section-order { display: inline-flex; gap: 2px; flex: 0 0 auto;}
+.pg-section-order .pg-tool-btn { font-family: var(--pg-font);}
+.pg-sheet-q { position: relative; padding: 24px 6px 6px; margin: 0 -6px 4px; border: 1px solid transparent; border-radius: 8px; transition: border-color 0.15s,background 0.15s;}
+.pg-sheet-q:hover,.pg-sheet-q:focus-within { border-color: var(--pg-accent-line); background: rgba(166,59,43,0.025);}
+.pg-sheet-q.is-dragging { opacity: 0.45;}
+.pg-sheet-q.is-drag-over { border-color: var(--pg-accent); background: var(--pg-accent-soft);}
+.pg-sheet-qbody { display: flex; align-items: baseline; gap: 4px;}
+.pg-sheet-qhead { display: inline-flex; align-items: baseline; gap: 2px; white-space: nowrap;}
+.pg-sheet-num { font-weight: 700; font-size: 14px;}
+.pg-sheet-points { font-size: 13px; color: #3a332c;}
+.pg-sheet-stem { min-width: 0; flex: 1; font-size: var(--pg-body-size,13.5px); line-height: var(--pg-body-leading,1.72); word-break: break-word;}
+.pg-sheet-stem .pg-options { grid-template-columns: minmax(0,1fr); gap: 2px 4pt; margin-top: 5px; font-size: 13px;}
+.pg-sheet-stem .pg-options[data-cols="2"] { grid-template-columns: repeat(2,minmax(0,1fr));}
+.pg-sheet-stem .pg-options[data-cols="3"] { grid-template-columns: repeat(3,minmax(0,1fr));}
+.pg-sheet-stem .pg-options[data-cols="4"] { grid-template-columns: repeat(4,minmax(0,1fr));}
+.pg-sheet-stem .pg-rich-img { max-width: 100%; max-height: 260px; display: block; margin: 6px auto; border: 0;}
+.pg-sheet-stem .pg-sheet-answer { margin-top: 8px; padding: 8px 10px; border: 1px dashed var(--pg-accent-line); border-radius: 8px; background: rgba(166,59,43,0.035); font-family: var(--pg-font); font-size: 12px; line-height: 1.65;}
+.pg-sheet-space { display: flex; align-items: flex-start; justify-content: flex-end; margin-top: 6px; border: 1px dashed #b8c9db; border-radius: 6px; background: rgba(233,241,249,0.45); padding: 3px 6px; font-family: var(--pg-font); font-size: 10.5px; color: #5d7791; box-sizing: border-box;}
+.pg-sheet-space span { opacity: 0.75;}
+.pg-sheet-space.is-zero { border-style: dotted; background: transparent; min-height: 20px;}
+.pg-sheet-empty { text-align: center; color: var(--pg-text-faint); padding: 80px 10px; font-family: var(--pg-font);}
+.pg-sheet-stem .pg-math-src { font-size: 11px;}
+.pg-sheet-toolbar { position: absolute; top: 2px; right: 4px; z-index: 5; display: inline-flex; align-items: center; gap: 2px; padding: 2px 5px; background: rgba(255,255,255,0.96); border: 1px solid var(--pg-line); border-radius: 7px; box-shadow: 0 2px 8px rgba(35,28,22,0.1); font-family: var(--pg-font); opacity: 0; pointer-events: none; transition: opacity 0.12s;}
+.pg-sheet-q:hover .pg-sheet-toolbar,.pg-sheet-q:focus-within .pg-sheet-toolbar { opacity: 1; pointer-events: auto;}
+.pg-toolbar-pinned .pg-sheet-toolbar { opacity: 1; pointer-events: auto;}
+.pg-tool-drag { color: var(--pg-text-faint); cursor: grab; user-select: none; letter-spacing: -2px; padding: 0 2px;}
+.pg-tool-btn { border: 0; background: transparent; color: var(--pg-text-soft); border-radius: 5px; padding: 2px 5px; font-size: 10.5px; line-height: 1.4; white-space: nowrap;}
+.pg-tool-btn:hover:not(:disabled) { background: var(--pg-accent-soft); color: var(--pg-accent-strong);}
+.pg-tool-danger:hover { background: rgba(179,38,30,0.1); color: var(--pg-danger);}
+.pg-tool-space { display: inline-flex; align-items: center; gap: 2px; font-size: 10.5px; color: var(--pg-text-soft); border-left: 1px solid var(--pg-line); padding-left: 4px; margin-left: 2px;}
+.pg-tool-space .pg-input-xs { width: 48px; min-height: 22px; padding: 1px 3px; font-size: 10.5px;}
+.pg-preview-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; min-height: 280px; padding: 28px 18px; text-align: center; color: var(--pg-text-soft); font-size: 13px;}
+.pg-preview-state.pg-alert { display: flex; font-size: 12.5px; text-align: left; align-items: stretch; margin: 16px;}
+.pg-preview-stale { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 10px 16px 0; padding: 8px 12px; border-radius: 9px; background: var(--pg-warn-bg); border: 1px solid #ecd5a8; color: var(--pg-warn); font-size: 12px;}
+.pg-pdf-pages { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 16px 12px 34px;}
+.pg-pdf-page { margin: 0; position: relative; flex: 0 0 auto; background: #fff; width: calc(var(--page-w) * 1px * var(--pg-preview-zoom,1)); max-width: 100%; aspect-ratio: var(--page-w) / var(--page-h); box-shadow: 0 6px 22px rgba(32,26,20,0.18); border-radius: 2px; overflow: hidden;}
+.pg-pdf-page img { display: block; width: 100%; height: 100%; object-fit: contain; background: #fff;}
+.pg-pdf-page figcaption { position: absolute; right: 8px; bottom: 6px; background: rgba(34,29,24,0.72); color: #fff; font-size: 11px; padding: 2px 7px; border-radius: 999px;}
+.pg-canvas-wrap .pg-alert { margin: 10px 16px;}
+@media (max-width: 900px) { .pg-a4-page { zoom: 0.72;}
+.pg-pages { zoom: 1;}
+.pg-sheet-toolbar { opacity: 1; pointer-events: auto; position: static; margin-bottom: 4px; flex-wrap: wrap;}
+.pg-sheet-q { padding-top: 6px;}
 }

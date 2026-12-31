@@ -129,6 +129,7 @@ global.document = {
 
 new Function("window", fs.readFileSync(path.join(EDITOR, "ui_batch_view.js"), "utf8"))(global);
 new Function("window", fs.readFileSync(path.join(EDITOR, "ui_basket_rename.js"), "utf8"))(global);
+new Function("window", fs.readFileSync(path.join(EDITOR, "ui_intake_dup.js"), "utf8"))(global);
 new Function("window", fs.readFileSync(path.join(EDITOR, "ui_intake.js"), "utf8"))(global);
 
 const layoutCss = fs.readFileSync(path.join(EDITOR, "layout.css"), "utf8");
@@ -212,10 +213,13 @@ walk(item, (node) => {
 assert(!hasSquare, "文件名前不许再有 PDF 方块图标");
 
 const kids = item.childNodes;
-assert.strictEqual(kids.length, 2, "文档行应只有 文件名窗口 / 删除钮 两件");
+assert.strictEqual(kids.length, 2, "文档行应只有 文件名窗口 / 右侧控件组 两件");
 const titleEl = kids[0];
-const removeEl = kids[1];
+const sideEl = kids[1];
 assert.strictEqual(titleEl.className, "ed-basket-title");
+assert.strictEqual(sideEl.className, "ed-basket-side", "删除钮收进右侧控件组，整组贴右对齐");
+assert.strictEqual(sideEl.childNodes.length, 1, "普通文档行的控件组里只有删除钮");
+const removeEl = sideEl.childNodes[0];
 assert.strictEqual(removeEl.className, "ed-basket-x");
 const nameEl = titleEl.childNodes[0];
 const extEl = titleEl.childNodes[1];
@@ -238,8 +242,12 @@ assert.strictEqual(basketSvg.childNodes[0].getAttribute("d"), refPath,
   "收集筐与批次列表必须是同一份图标路径，不许两套画法");
 assert.strictEqual(removeEl.getAttribute("aria-label"), "移除 " + LONG_NAME);
 
-// 删除钮在裁切窗口之后（DOM 顺序），自己不被裁。
-assert.strictEqual(kids.indexOf(titleEl) < kids.indexOf(removeEl), true);
+// 删除钮在裁切窗口之后的右侧控件组里（DOM 顺序），自己不被裁。
+assert.strictEqual(kids.indexOf(titleEl), 0);
+assert.strictEqual(kids.indexOf(sideEl), 1);
+assert(sideEl.contains(removeEl), "删除钮必须挂在右侧控件组内");
+assert.strictEqual(sideEl.childNodes.indexOf(removeEl), sideEl.childNodes.length - 1,
+  "删除钮排在右侧控件组最后，紧贴行右端");
 
 const css = {
   body: block(".ed-batches-body"),
@@ -247,12 +255,16 @@ const css = {
   basketCol: block(".ed-basket-col"),
   basket: block(".ed-basket"),
   list: block(".ed-basket-list"),
+  listScrollbar: block(".ed-basket-list::-webkit-scrollbar"),
   item: block(".ed-basket-item"),
   title: block(".ed-basket-title"),
   editing: block(".ed-basket-title.ed-basket-editing"),
+  side: block(".ed-basket-side"),
   renameInput: block(".ed-basket-rename"),
   name: block(".ed-basket-name"),
   ext: block(".ed-basket-ext"),
+  dup: block(".ed-basket-dup"),
+  again: block(".ed-basket-again"),
   remove: block(".ed-basket-x"),
   hitArea: block(".ed-basket-x::after"),
 };
@@ -281,7 +293,12 @@ assert(!/min-width\s*:\s*240px/.test(css.basket), "240px 下限归右栏容器�
 assert(!/width\s*:\s*fit-content/.test(css.basket), "筐不再自己量 fit-content");
 assert(/margin-left\s*:\s*auto/.test(css.basket), "收集框必须吸在右栏右侧，贴着辅助栏");
 assert(/overflow-x\s*:\s*hidden/.test(css.list), "收集筐不许出现横向滚动");
-assert(/display\s*:\s*flex/.test(css.item), "文件行排成一行：缩略图 / 文件名窗口 / 删除钮");
+assert(/overflow-y\s*:\s*auto/.test(css.list), "竖向滚动仍要可用（滚轮/触摸）");
+assert(/scrollbar-width\s*:\s*none/.test(css.list), "收集筐隐藏竖向滚动条（Firefox）");
+assert(/display\s*:\s*none/.test(css.listScrollbar), "收集筐隐藏竖向滚动条（Chromium/WebKit）");
+assert(/width\s*:\s*0/.test(css.listScrollbar), "WebKit 滚动条宽度归零，不占横向宽度");
+assert(/padding\s*:\s*0\s*;/.test(css.list), "原为滚动条预留的右内边距收回来，行更宽");
+assert(/display\s*:\s*flex/.test(css.item), "文件行排成一行：缩略图 / 文件名窗口 / 右侧控件组");
 assert(/padding\s*:\s*0/.test(css.item), "文件行不留左内边距：名字从虚线框内边距开始");
 assert(/border\s*:\s*0/.test(css.item), "文件行外面不许再套矩形边框");
 assert(/background\s*:\s*transparent/.test(css.item), "文件行外面不许再铺底色");
@@ -291,18 +308,49 @@ assert(/overflow\s*:\s*hidden/.test(css.title), "文件名窗口超出部分必�
 assert(/white-space\s*:\s*nowrap/.test(css.title), "文件名窗口单行，不许换行");
 assert(/text-overflow\s*:\s*clip/.test(css.title), "裁切用 clip，不许出现省略号");
 assert(/min-width\s*:\s*0/.test(css.title), "窗口必须允许收缩，长名才不会撑破收集框");
+assert(/flex\s*:\s*1 1 auto/.test(css.title), "文件名窗口吃掉中间余量，把右侧控件组顶到行尾");
 assert(/overflow\s*:\s*visible/.test(css.editing), "改名时窗口不再裁切输入框");
 assert(/width\s*:\s*100%/.test(css.renameInput), "改名输入框占满窗口");
 assert(/white-space\s*:\s*nowrap/.test(css.name), "文件名单行显示，不许换行");
 assert(!/overflow-wrap|white-space\s*:\s*normal/.test(css.name),
   "文件名不许再允许折行");
 assert(/display\s*:\s*inline/.test(css.ext), "后缀跟名字同一段行内文本");
+assert(/display\s*:\s*flex/.test(css.side), "右侧控件组横向排布");
+assert(/align-items\s*:\s*center/.test(css.side), "标签 / 按钮 / 删除纵向居中");
+assert(/margin-left\s*:\s*auto/.test(css.side), "右侧控件组整组贴右对齐");
+assert(/justify-content\s*:\s*flex-end/.test(css.side), "组内控件靠右收齐");
+assert(/flex-wrap\s*:\s*nowrap/.test(css.side), "组内控件不随便换行");
+assert(/white-space\s*:\s*nowrap/.test(css.dup), "查重标签单行显示不折行");
+assert(/overflow\s*:\s*hidden/.test(css.dup) && /text-overflow\s*:\s*ellipsis/.test(css.dup),
+  "窄屏下查重标签可收缩裁切，不撑破行");
+assert(/white-space\s*:\s*nowrap/.test(css.again), "【仍要导入】不换行");
 assert(/width\s*:\s*2em/.test(css.remove), "删除符号视觉占两个字符宽");
-assert(/margin-left\s*:\s*2em/.test(css.remove), "名字与删除钮之间正好隔两个字符");
+assert(/margin-left\s*:\s*0/.test(css.remove), "删除钮间距交给控件组的 gap，不再自己拉 2em");
 assert(/flex\s*:\s*none/.test(css.remove), "删除钮不参与收缩，名字再长也不被裁掉");
 assert(!/position\s*:\s*absolute/.test(css.remove), "删除钮本体不许绝对定位压住文件名");
 assert(/position\s*:\s*absolute/.test(css.hitArea) && /inset\s*:\s*-/.test(css.hitArea),
   "命中区必须由伪元素向外撑大，不占布局");
+
+// 2b. 查重行：查重标签 / 【仍要导入】/ 删除 同处右侧控件组，顺序固定、整组贴右。
+state.basket = [{
+  id: "bdup", name: "重复卷.pdf", type: "application/pdf", size: 1,
+  file: {}, bitmap: null, thumb: null,
+  duplicateBatch: "B-318", duplicateDone: true, duplicateApproved: 2,
+}];
+intake.renderBasket();
+item = dom.basketListEl.childNodes[0];
+assert.strictEqual(item.childNodes.length, 2, "查重行仍是 文件名窗口 + 右侧控件组");
+assert.strictEqual(item.childNodes[0].className, "ed-basket-title");
+const dupSide = item.childNodes[1];
+assert.strictEqual(dupSide.className, "ed-basket-side");
+assert.deepStrictEqual(dupSide.childNodes.map((node) => node.className),
+  ["ed-basket-dup", "ed-basket-again", "ed-basket-x"],
+  "右侧控件组顺序：查重标签 → 【仍要导入】→ 删除");
+assert.strictEqual(dupSide.childNodes[0].textContent, "已录过（B-318）");
+assert.strictEqual(dupSide.childNodes[1].textContent, "仍要导入");
+assert(dupSide.childNodes[1].getAttribute("aria-label").indexOf("B-318") >= 0,
+  "仍要导入必须报出原批次号");
+assert.strictEqual(dupSide.childNodes[2].getAttribute("data-icon"), "trash");
 
 // 3. 没有后缀的名字：不凭空补后缀；多点名字只切最后一截。
 item = renderWithName("粘贴的文件", "application/octet-stream");
@@ -373,7 +421,7 @@ assert.strictEqual(state.basket[0].name, "不许清空.pdf", "空名不得提交
 
 // 9. 点删除图标：只删除，不触发改名。
 item = renderWithName("删除我.pdf");
-fire(item.childNodes[1], "click");
+fire(item.childNodes[1].childNodes[0], "click");
 assert.strictEqual(state.basket.length, 0, "删除钮必须照旧移除文件");
 assert.strictEqual(dom.basketListEl.childNodes.length, 0, "点删除图标不许出现改名输入框");
 

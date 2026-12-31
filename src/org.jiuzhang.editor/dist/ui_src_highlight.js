@@ -1,64 +1,75 @@
 /**
- * 源码栏公式高亮：在 textarea 背后铺一层同字体同排版的 ``pre``，
- * 只给 ``$…$`` / ``$$…$$`` / ``\\(…\\)`` / ``\\[…\\]`` 画背景色。
+ * 源码栏美元符号着色：在 textarea 背后铺一层同字体同排版的 ``pre``，
+ * 源码按纯文本呈现，只把每个 ``$`` 字符画成红色（不再做公式/语法高亮）。
  *
- * textarea 始终在最上层且文字保持不透明——输入、选区、光标、滚动全归它；
- * 覆盖层只画底色，文字透明，不改任何编辑行为。
+ * textarea 始终在最上层且文字透明，光标由 caret-color 保持可见——输入、选区、
+ * 复制粘贴、撤销全归 textarea；覆盖层只负责显示「纯文本 + 红色 $」，不改内容。
+ * 输入法合成期间（compositionstart → compositionend）临时隐藏覆盖层、恢复
+ * textarea 文本可见，避免合成串透明；合成结束立即切回覆盖层。
  */
 (function (global) {
   "use strict";
 
   var AREA_SELECTOR = ".ed-src-area";
-  var TOKEN_RE = /\\\[[\s\S]*?\\\]|\$\$[\s\S]*?\$\$|\$[^$\n]*?\$|\\\([\s\S]*?\\\)/g;
 
   function create(tag, className) {
-    var node = document.createElement(tag);
+    var node = global.document.createElement(tag);
     if (className) node.className = className;
     return node;
   }
 
-  function isBlock(token) {
-    return token.slice(0, 2) === "$$" || token.slice(0, 2) === "\\[";
+  function hasClass(node, name) {
+    return Boolean(node && String(node.className || "").split(/\s+/).indexOf(name) >= 0);
   }
 
+  function addClass(node, name) {
+    if (!node) return;
+    var parts = String(node.className || "").split(/\s+/).filter(Boolean);
+    if (parts.indexOf(name) < 0) parts.push(name);
+    node.className = parts.join(" ");
+  }
+
+  function removeClass(node, name) {
+    if (!node) return;
+    node.className = String(node.className || "").split(/\s+/)
+      .filter(function (part) { return part && part !== name; }).join(" ");
+  }
+
+  /** 纯文本 + 每个 $ 单独一颗红 span；其它字符一律文本节点，无语法着色类名。 */
   function paint(pre, text) {
-    pre.textContent = "";
-    var fragment = document.createDocumentFragment();
-    var cursor = 0;
-    var match;
-    TOKEN_RE.lastIndex = 0;
-    while ((match = TOKEN_RE.exec(text)) !== null) {
-      // \$5 里的美元是正文，不是公式起点。
-      if (match.index > 0 && text.charAt(match.index - 1) === "\\") {
-        TOKEN_RE.lastIndex = match.index + 1;
-        continue;
+    var doc = global.document;
+    var value = String(text == null ? "" : text);
+    while (pre.firstChild) pre.removeChild(pre.firstChild);
+    var fragment = doc.createDocumentFragment ? doc.createDocumentFragment() : null;
+    var host = fragment || pre;
+    var parts = value.split("$");
+    for (var index = 0; index < parts.length; index += 1) {
+      if (parts[index]) host.appendChild(doc.createTextNode(parts[index]));
+      if (index < parts.length - 1) {
+        var span = create("span", "ed-src-dollar");
+        span.textContent = "$";
+        host.appendChild(span);
       }
-      if (match.index > cursor) {
-        fragment.appendChild(document.createTextNode(text.slice(cursor, match.index)));
-      }
-      var span = create("span", isBlock(match[0])
-        ? "ed-src-math ed-src-math-block" : "ed-src-math");
-      span.textContent = match[0];
-      fragment.appendChild(span);
-      cursor = match.index + match[0].length;
     }
-    if (cursor < text.length) {
-      fragment.appendChild(document.createTextNode(text.slice(cursor)));
-    }
-    pre.appendChild(fragment);
+    if (fragment) pre.appendChild(fragment);
   }
 
   function refresh(area) {
     if (!area || !area.parentNode) return;
-    var pre = area.parentNode.querySelector(".ed-src-highlight");
+    var pre = area.parentNode.querySelector ? area.parentNode.querySelector(".ed-src-highlight") : null;
     if (!pre) return;
     paint(pre, area.value);
-    pre.scrollTop = area.scrollTop;
-    pre.scrollLeft = area.scrollLeft;
+    pre.scrollTop = area.scrollTop || 0;
+    pre.scrollLeft = area.scrollLeft || 0;
+  }
+
+  function alreadyMounted(area) {
+    if (area.closest) return Boolean(area.closest(".ed-src-wrap"));
+    return hasClass(area.parentNode, "ed-src-wrap");
   }
 
   function mount(area) {
-    if (!area || area.closest(".ed-src-wrap")) return;
+    if (!area || alreadyMounted(area) || !area.parentNode || !area.parentNode.insertBefore) return;
     var wrap = create("div", "ed-src-wrap");
     var pre = create("pre", "ed-src-highlight");
     pre.setAttribute("aria-hidden", "true");
@@ -66,34 +77,43 @@
     wrap.appendChild(pre);
     wrap.appendChild(area);
     paint(pre, area.value);
-    area.addEventListener("input", function () { refresh(area); });
-    area.addEventListener("scroll", function () { refresh(area); });
+    // 覆盖层就位后才让 textarea 文字透明，JS 出错时仍保留默认可读文本。
+    addClass(wrap, "has-overlay");
+    if (area.addEventListener) {
+      area.addEventListener("input", function () { refresh(area); });
+      area.addEventListener("scroll", function () { refresh(area); });
+      area.addEventListener("compositionstart", function () { addClass(wrap, "is-composing"); });
+      area.addEventListener("compositionend", function () {
+        removeClass(wrap, "is-composing");
+        refresh(area);
+      });
+    }
   }
 
   function scan(root) {
-    if (!root || !root.querySelectorAll) return;
+    if (!root) return;
     if (root.matches && root.matches(AREA_SELECTOR)) mount(root);
+    if (!root.querySelectorAll) return;
     var areas = root.querySelectorAll(AREA_SELECTOR);
     for (var index = 0; index < areas.length; index += 1) mount(areas[index]);
   }
 
   function boot() {
-    scan(document);
-    if (!global.MutationObserver) return;
-    var observer = new MutationObserver(function (records) {
+    if (global.document) scan(global.document);
+    if (!global.MutationObserver || !global.document || !global.document.body) return;
+    var observer = new global.MutationObserver(function (records) {
       records.forEach(function (record) {
         record.addedNodes.forEach(function (node) {
           if (node.nodeType === 1) scan(node);
         });
       });
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    observer.observe(global.document.body, { childList: true, subtree: true });
   }
 
   global.JzoSrcHighlight = { refresh: refresh, scan: scan };
-
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", boot);
+  if (global.document && global.document.readyState === "loading") {
+    global.document.addEventListener("DOMContentLoaded", boot);
   } else {
     boot();
   }

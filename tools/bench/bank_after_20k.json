@@ -1,0 +1,221 @@
+{
+  "python": "3.14.6",
+  "questions": 20000,
+  "build_ms": 622.939,
+  "seed_rows": {
+    "chapter_id": 110111,
+    "point_code": "kp_bench_0000",
+    "options": 32000,
+    "solutions": 26667
+  },
+  "results": {
+    "complex_filter": {
+      "timing": {
+        "p50_ms": 0.184,
+        "p95_ms": 0.205,
+        "min_ms": 0.181,
+        "max_ms": 0.276,
+        "n": 15
+      },
+      "cold_ms": 29.37,
+      "cold_min_ms": 26.88,
+      "cold_samples_ms": [
+        32.068,
+        29.37,
+        29.522,
+        26.88,
+        27.553
+      ],
+      "digest": "c838e18d6b28d88a",
+      "total": 266,
+      "returned": 20
+    },
+    "chapter_filter": {
+      "timing": {
+        "p50_ms": 0.173,
+        "p95_ms": 0.215,
+        "min_ms": 0.169,
+        "max_ms": 0.255,
+        "n": 15
+      },
+      "cold_ms": 20.806,
+      "cold_min_ms": 20.343,
+      "cold_samples_ms": [
+        21.464,
+        20.751,
+        20.806,
+        20.343,
+        21.536
+      ],
+      "digest": "066426acde04297d",
+      "total": 215,
+      "returned": 20
+    },
+    "module_filter": {
+      "timing": {
+        "p50_ms": 0.172,
+        "p95_ms": 0.205,
+        "min_ms": 0.169,
+        "max_ms": 0.246,
+        "n": 15
+      },
+      "cold_ms": 16.194,
+      "cold_min_ms": 15.683,
+      "cold_samples_ms": [
+        15.683,
+        16.194,
+        16.641,
+        16.771,
+        15.874
+      ],
+      "digest": "ca2b480b504ad3dd",
+      "total": 399,
+      "returned": 20
+    },
+    "hash_number_search": {
+      "timing": {
+        "p50_ms": 0.173,
+        "p95_ms": 0.206,
+        "min_ms": 0.17,
+        "max_ms": 0.257,
+        "n": 15
+      },
+      "cold_ms": 56.448,
+      "cold_min_ms": 54.121,
+      "cold_samples_ms": [
+        60.379,
+        57.369,
+        55.978,
+        56.448,
+        54.121
+      ],
+      "digest": "602958070c332f2b",
+      "total": 15044,
+      "returned": 20
+    },
+    "paper_catalog": {
+      "timing": {
+        "p50_ms": 0.166,
+        "p95_ms": 0.194,
+        "min_ms": 0.162,
+        "max_ms": 0.306,
+        "n": 15
+      },
+      "cold_ms": 21.194,
+      "cold_min_ms": 18.437,
+      "cold_samples_ms": [
+        20.045,
+        18.437,
+        21.287,
+        21.698,
+        21.194
+      ],
+      "digest": "5106a7d26921c845",
+      "textbooks": 479,
+      "chapters": 3519,
+      "knowledge": 200
+    },
+    "pagination_page5": {
+      "timing": {
+        "p50_ms": 0.173,
+        "p95_ms": 0.205,
+        "min_ms": 0.17,
+        "max_ms": 0.254,
+        "n": 15
+      },
+      "cold_ms": 17.996,
+      "cold_min_ms": 17.74,
+      "cold_samples_ms": [
+        17.74,
+        18.643,
+        18.051,
+        17.996,
+        17.829
+      ],
+      "digest": "fc736f8a5b552b17",
+      "total": 4000,
+      "returned": 20
+    },
+    "get_question": {
+      "timing": {
+        "p50_ms": 0.224,
+        "p95_ms": 0.254,
+        "min_ms": 0.217,
+        "max_ms": 0.277,
+        "n": 15
+      },
+      "cold_ms": 10.169,
+      "cold_min_ms": 9.351,
+      "cold_samples_ms": [
+        14.231,
+        15.01,
+        10.169,
+        9.399,
+        9.351
+      ],
+      "digest": "08ddcec4ef6167c3",
+      "id": "q_b0000000000"
+    },
+    "get_many_20": {
+      "timing": {
+        "p50_ms": 1.312,
+        "p95_ms": 1.389,
+        "min_ms": 0.848,
+        "max_ms": 1.491,
+        "n": 15
+      },
+      "cold_ms": 18.914,
+      "cold_min_ms": 17.475,
+      "cold_samples_ms": [
+        17.513,
+        17.475,
+        20.959,
+        18.914,
+        19.124
+      ],
+      "digest": "2105d6a146dcb4fe",
+      "returned": 20
+    },
+    "basket_add_each": {
+      "timing": {
+        "p50_ms": 1.511,
+        "p95_ms": 1.784,
+        "min_ms": 1.247,
+        "max_ms": 1.92,
+        "n": 60
+      },
+      "cold_ms": 4.868,
+      "cold_min_ms": 4.38,
+      "cold_samples_ms": [
+        8.198,
+        4.38,
+        4.868,
+        4.801,
+        25.788
+      ],
+      "digest": "ed1ec4b870dcc699",
+      "last_total": 20,
+      "items_per_round": 20
+    },
+    "basket_read_expand": {
+      "timing": {
+        "p50_ms": 0.815,
+        "p95_ms": 0.875,
+        "min_ms": 0.609,
+        "max_ms": 0.884,
+        "n": 15
+      },
+      "cold_ms": 17.314,
+      "cold_min_ms": 16.846,
+      "cold_samples_ms": [
+        17.591,
+        16.846,
+        17.385,
+        17.109,
+        17.314
+      ],
+      "digest": "974f94b13d83aa2c",
+      "total": 10
+    }
+  }
+}

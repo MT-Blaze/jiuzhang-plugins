@@ -36,6 +36,20 @@ function makeEl(tag, className, text) {
       child.parentNode = this;
       return child;
     },
+    insertBefore(child, ref) {
+      if (child.parentNode) child.parentNode.removeChild(child);
+      const at = ref ? this.childNodes.indexOf(ref) : -1;
+      if (at < 0) this.childNodes.push(child);
+      else this.childNodes.splice(at, 0, child);
+      child.parentNode = this;
+      return child;
+    },
+    get nextSibling() {
+      const parent = this.parentNode;
+      if (!parent) return null;
+      const at = parent.childNodes.indexOf(this);
+      return at >= 0 && at + 1 < parent.childNodes.length ? parent.childNodes[at + 1] : null;
+    },
     removeChild(child) {
       const at = this.childNodes.indexOf(child);
       if (at >= 0) this.childNodes.splice(at, 1);
@@ -387,6 +401,8 @@ async function main() {
     assert(buttons, "单击图片必须浮出工具条");
     assert.strictEqual(confirmParts(), null, "单击图片只浮工具条，不许弹确认框");
     assert(buttons.zoomIn && buttons.zoomOut && buttons.blacklist && buttons.remove && buttons.recrop);
+    assert(!hasClass(buttons.tools, "is-below"), "普通小图维持按钮在右侧的浮动布局");
+    assert.strictEqual(buttons.tools.getAttribute("data-placement"), null, "普通小图不带下方布局标记");
     assert.strictEqual(buttons.zoomIn.getAttribute("title"), "放大");
     assert.strictEqual(buttons.zoomOut.getAttribute("title"), "缩小");
     assert.strictEqual(buttons.blacklist.getAttribute("title"), "加入黑名单");
@@ -426,6 +442,81 @@ async function main() {
     assert(toolButtons(dom.block), "再次单击应浮出工具条");
     fireDocument("keydown", makeEl("div"), { key: "Escape" });
     assert.strictEqual(toolButtons(dom.block), null, "Esc 必须收起工具条");
+  }
+
+  // 1b. 图片特别宽 / 特别长（或按钮组贴右会溢出题块/视口）时，按钮组改贴图片右下方：
+  //     形状与右侧弹出完全一致（同一双列网格），只是绝对定位到图片右下角外侧；
+  //     普通小图仍走右侧浮动。
+  {
+    const item = makeItem();
+    const dom = makeBlock(item);
+    const { tools } = makeTools();
+    tools.decorate(dom.block, item, 0);
+
+    // 宽图：渲染宽度占满题块内容宽（560 / 564），右侧再挂 70px 工具条必溢出。
+    dom.stemImg.getBoundingClientRect = () => ({
+      left: 20, right: 580, top: 30, bottom: 160, width: 560, height: 130,
+    });
+    fire(dom.stemImg, "click");
+    const buttons = toolButtons(dom.block);
+    assert(buttons, "宽图单击仍浮出工具条");
+    assert(hasClass(buttons.tools, "is-below"), "宽图工具条标记为下方布局");
+    assert.strictEqual(buttons.tools.getAttribute("data-placement"), "below");
+    assert.strictEqual(buttons.tools.style.left, "506px", "下方布局贴图片右缘（580 - 工具条宽 74）");
+    assert.strictEqual(buttons.tools.style.top, "168px", "下方布局在图片下缘外 8px（160 + 8）");
+    assert.strictEqual(dom.block.childNodes.indexOf(buttons.tools),
+      dom.block.childNodes.length - 1, "下方布局仍是绝对定位挂在题块里，不挤占正文流");
+
+    // 长图：宽度虽小，但渲染高度超过可视区高度七成，同样贴右下。
+    fireDocument("mousedown", makeEl("div", "elsewhere"));
+    const oldInnerHeight = global.innerHeight;
+    global.innerHeight = 800;
+    dom.stemImg.getBoundingClientRect = () => ({
+      left: 20, right: 100, top: 30, bottom: 730, width: 80, height: 700,
+    });
+    fire(dom.stemImg, "click");
+    const tallButtons = toolButtons(dom.block);
+    assert(tallButtons && hasClass(tallButtons.tools, "is-below"), "长图工具条同样切到右下布局");
+    assert.strictEqual(tallButtons.tools.style.left, "26px", "长图工具条右边对齐图片右缘（100 - 74）");
+    assert.strictEqual(tallButtons.tools.style.top, "738px", "长图工具条在图片下缘外 8px（730 + 8）");
+    global.innerHeight = oldInnerHeight;
+
+    // 答案块里的宽图：同样贴图片右下角（答案图片坐标：left 20, right 580, bottom 160）。
+    fireDocument("mousedown", makeEl("div", "elsewhere"));
+    const f = makeAnswerFixture();
+    const answerTools = makeTools();
+    answerTools.tools.decorate(f.block, f.item, 0);
+    f.answerImg.getBoundingClientRect = () => ({
+      left: 20, right: 580, top: 30, bottom: 160, width: 560, height: 130,
+    });
+    fire(f.answerImg, "click");
+    const answerButtons = toolButtons(f.block);
+    assert(answerButtons && hasClass(answerButtons.tools, "is-below"), "答案宽图也切到右下布局");
+    assert.strictEqual(answerButtons.tools.style.left, "506px", "答案宽图工具条同样贴图片右缘");
+    assert.strictEqual(answerButtons.tools.style.top, "168px", "答案宽图工具条同样在图片下缘外 8px");
+
+    // 小图点放大后变成宽图：工具条跟着重新判定，切到右下，不留在右侧被裁。
+    fireDocument("mousedown", makeEl("div", "elsewhere"));
+    const zoomItem = makeItem();
+    const zoomDom = makeBlock(zoomItem);
+    const zoomTools = makeTools();
+    zoomTools.tools.decorate(zoomDom.block, zoomItem, 0);
+    zoomDom.stemImg.getBoundingClientRect = () => {
+      const scale = Number(zoomDom.stemImg.attrs["data-img-scale"] || 1);
+      return scale > 1
+        ? { left: 20, right: 580, top: 30, bottom: 160, width: 560, height: 130 }
+        : { left: 20, right: 140, top: 30, bottom: 120, width: 120, height: 90 };
+    };
+    fire(zoomDom.stemImg, "click");
+    let zoomButtons = toolButtons(zoomDom.block);
+    assert(!hasClass(zoomButtons.tools, "is-below"), "放大前的小图维持右侧浮动");
+    assert.strictEqual(zoomButtons.tools.style.left, "148px", "小图工具条在图片右侧外 8px（140 + 8）");
+    assert.strictEqual(zoomButtons.tools.style.top, "30px", "小图工具条顶对齐图片上缘");
+    fire(zoomButtons.zoomIn, "click");
+    zoomButtons = toolButtons(zoomDom.block);
+    assert(hasClass(zoomButtons.tools, "is-below"), "放大成宽图后工具条自动改放右下");
+    assert.strictEqual(zoomButtons.tools.style.left, "506px", "放大后贴图片右缘");
+    assert.strictEqual(zoomButtons.tools.style.top, "168px", "放大后在图片下缘外 8px");
   }
 
   // 2. 缩放：只改显示上限；上下限 0.5–3，到界按钮置灰。
@@ -990,6 +1081,13 @@ async function main() {
     "四颗按钮基础色必须是同一深灰 #3A3A3A");
   assert(/\.ed-img-tool\.is-wide\s*\{[^}]*grid-column\s*:\s*1\s*\/\s*-1/.test(css),
     "重新切图必须是整行宽按钮");
+  assert(!/\.ed-q-img-tools\.is-below\s*\{/.test(css),
+    "右下布局不得另起形状：不覆盖工具条基础双列网格规则");
+  assert(!/\.ed-q-img-tools\.is-below\s+\.ed-img-tool/.test(css),
+    "右下布局不得改写按钮样式，形状/布局与右侧弹出完全一致");
+  const inlineImgRule = css.match(/\.ed-inline-img\s*\{[^}]*\}/);
+  assert(inlineImgRule && /max-width\s*:\s*100%/.test(inlineImgRule[0]),
+    "图片自身仍按 max-width:100% 缩放，不丢现有横向显示能力");
   const pluginJs = fs.readFileSync(path.join(ROOT, "src/org.jiuzhang.editor/dist/plugin.js"), "utf8");
   assert(pluginJs.indexOf("recropImage") >= 0 && pluginJs.indexOf("openReplaceBoard") >= 0,
     "plugin.js 必须把重新切图通道接到配图工具条");

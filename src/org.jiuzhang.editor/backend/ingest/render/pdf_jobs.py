@@ -1,36 +1,19 @@
-"""PDFium 侧的重活：在子进程里跑，只产出坐标、文字与临时 PNG。
-
-本模块由 `pdf_worker` 在独立进程里调用，也被单测直接调用。它**不写资产目录**：
-PNG 只落到调用方给的临时目录，主进程确认子进程正常退出后，才把字节写进
-`pending_assets`——原生崩溃带不走主进程，也不会留下半张图。
-"""
-
+'PDFium 侧的重活：在子进程里跑，只产出坐标、文字与临时 PNG。'
 from __future__ import annotations
-
 import re
 from pathlib import Path
 from typing import Any, Callable
-
 from . import furniture as page_furniture
 from . import page_normalize
 from .common import (FINGERPRINT_DPI, FINGERPRINT_MAX_HEIGHT,
                      FINGERPRINT_WIDTH, PDF_CROP_DPI, PDF_RENDER_DPI)
 from .pdf import _pdfium, _pdftotext_words, _png_from_bitmap
 from .regions import _ink_rows, _pdf_text_lines, _question_regions
-
-# 子进程每翻到一页就回写一次进度文件；崩了以后主进程据此报页码。
 Progress = Callable[[int, str], None] | None
-
 _MISSING_RENDER = "内置 PDF 渲染器（pypdfium2）没有装上，原卷页图渲染不出来"
 _MISSING_CROP = "内置 PDF 渲染器（pypdfium2）没有装上，自动切图未执行"
-# PDFium 的页面对象类型编号（FPDF_PAGEOBJ_IMAGE）：枚举行内位图公式用。
 _PAGEOBJ_IMAGE = 3
-# 扫描卷/组卷站常见的隐藏文字层不是题面：整页只压着二维码占位串 `{#QQAB...=}#`
-# （B-033 实测 7 页 × 58 字）。它不承载任何题目文字，体检时先剥掉；剥完若整页
-# 无字，has_text_layer 必须为假，否则扫描卷会被误判成「有文本层」跳过 OCR 主路。
 _TEXT_LAYER_NOISE = re.compile(r"\{#[\s\S]*?#\}|\ufeff|\u200b")
-
-
 def _mark(progress: Progress, page: int, phase: str) -> None:
     if progress is None:
         return
@@ -38,56 +21,126 @@ def _mark(progress: Progress, page: int, phase: str) -> None:
         progress(int(page), str(phase))
     except Exception:  # noqa: BLE001 - 进度回写失败不许耽误出图
         pass
-
-
 def _save_png(out_dir: Path, name: str, payload: bytes) -> str:
     (out_dir / name).write_bytes(payload)
     return name
-
-
+def _health_from_scanned(scanned: list[dict[str, Any]]) -> dict[str, Any]:
+    """已扫好的全卷行 → 文本层体检；口径与 ``text_health_raw`` 逐字一致。"""
+    pages = 0
+    text_chars = 0
+    missing = 0
+    missing_lines = 0
+    max_line_missing = 0
+    for info in scanned:
+        if not info.get("ok"):
+            continue
+        pages += 1
+        for line in info.get("lines") or []:
+            line_text = _TEXT_LAYER_NOISE.sub(
+                "", str(line.get("text") or "")).strip()
+            if not line_text:
+                continue
+            line_missing = int(line.get("missing") or 0)
+            text_chars += len(line_text)
+            missing += line_missing
+            max_line_missing = max(max_line_missing, line_missing)
+            if line_missing:
+                missing_lines += 1
+    ratio = missing / (missing + text_chars) if (missing + text_chars) else 0.0
+    health = {
+        "pages": pages,
+        "text_chars": text_chars,
+        "missing_chars": missing,
+        "missing_lines": missing_lines,
+        "max_line_missing": max_line_missing,
+        "has_text_layer": text_chars >= 20,
+        "garbled": missing >= 5 and ratio >= 0.2,
+    }
+    from .pdf import math_loss_of
+    health["math_loss"] = math_loss_of(health)
+    return health
+def _rebuild_pdf_from_pieces(pdfium: Any, pieces: list[bytes],
+                             dpi: int, out_dir: Path) -> str:
+    """把（已规范化的）逐页 PNG 拼回一份 PDF；返回落盘文件名。失败由调用方兜底。"""
+    from PIL import Image
+    import io
+    rebuilt = pdfium.PdfDocument.new()
+    try:
+        for png in pieces:
+            image = Image.open(io.BytesIO(png))
+            image.load()
+            image = image.convert("RGB")
+            width, height = image.size
+            page_w = width * 72.0 / float(dpi)
+            page_h = height * 72.0 / float(dpi)
+            page = rebuilt.new_page(page_w, page_h)
+            bitmap = pdfium.PdfBitmap.from_pil(image)
+            try:
+                obj = pdfium.PdfImage.new(rebuilt)
+                obj.set_bitmap(bitmap)
+                obj.set_matrix(pdfium.PdfMatrix().scale(page_w, page_h))
+                page.insert_obj(obj)
+                page.gen_content()
+            finally:
+                bitmap.close()
+                page.close()
+        target = out_dir / "normalized_ocr.pdf"
+        rebuilt.save(str(target))
+        return target.name
+    finally:
+        rebuilt.close()
 def render_pages_raw(data: bytes, out_dir: Path,
-                     progress: Progress = None) -> dict[str, Any]:
-    """整份 PDF → 逐页 PNG 文件 + 题块坐标；与旧实现同一套切题口径。"""
+                     progress: Progress = None,
+                     include_regions: bool = True) -> dict[str, Any]:
+    '整份 PDF → 逐页 PNG 文件（＋可选题块坐标、文本层体检、OCR 规范化 PDF）。'
     if _pdfium is None:
-        return {"entries": [], "warnings": [_MISSING_RENDER]}
+        return {"entries": [], "warnings": [_MISSING_RENDER],
+                "health": _health_from_scanned([]), "page_count": 0,
+                "normalized": {"ok": False}}
     try:
         document = _pdfium.PdfDocument(data)
     except Exception as error:  # noqa: BLE001 - 坏文件、加密、异种格式都交兜底
-        return {"entries": [], "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"]}
+        return {"entries": [], "warnings": [f"内置 PDF 渲染器打不开这份文件（{error}）"],
+                "health": _health_from_scanned([]), "page_count": 0,
+                "normalized": {"ok": False}}
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
     output_page = 0
+    all_pieces: list[bytes] = []
+    normalized_changed = False
+    render_ok = True
+    total_pages = 0
     try:
         total_pages = len(document)
         words_by_page: dict[int, list[dict[str, Any]]] | None = None
-
         def page_words(page_no: int) -> list[dict[str, Any]]:
-            # 只在这一页真有读不出的字形时才动外部工具：多数 PDF 用不上。
             nonlocal words_by_page
             if words_by_page is None:
                 words_by_page = _pdftotext_words(data, total_pages)
             return words_by_page.get(page_no) or []
-
-        # 先扫全卷的行：跨页页眉页脚只能在全卷视角下判定（原件多少页就扫多少页）。
         scanned: list[dict[str, Any]] = []
         for index in range(total_pages):
             _mark(progress, index + 1, "text")
             page = document[index]
+            ok = True
             try:
                 try:
                     page_width, page_height = (float(value)
                                                for value in page.get_size())
-                    lines = _pdf_text_lines(page, want_boxes=True)
+                    lines = _pdf_text_lines(page, want_boxes=include_regions)
                 finally:
                     page.close()
             except Exception:  # noqa: BLE001 - 单页文本层坏了照样出页图
-                page_width, page_height, lines = 0.0, 0.0, []
+                page_width, page_height, lines, ok = 0.0, 0.0, [], False
             scanned.append({"width": page_width, "height": page_height,
-                            "lines": lines})
-        kept_lines = page_furniture.filter_pages(scanned)
-        skip_reasons = {entry["page"]: entry["reason"]
-                        for entry in page_furniture.skipped_pages(scanned)}
-
+                            "lines": lines, "ok": ok})
+        if include_regions:
+            kept_lines = page_furniture.filter_pages(scanned)
+            skip_reasons = {entry["page"]: entry["reason"]
+                            for entry in page_furniture.skipped_pages(scanned)}
+        else:
+            kept_lines = []
+            skip_reasons = {}
         for index, info in enumerate(scanned):
             _mark(progress, index + 1, "render")
             try:
@@ -99,18 +152,19 @@ def render_pages_raw(data: bytes, out_dir: Path,
                         width = int(bitmap.width)
                         height = int(bitmap.height)
                         png = _png_from_bitmap(bitmap, raw)
-                        ink = _ink_rows(raw, width, height, int(bitmap.stride),
-                                        int(bitmap.n_channels))
+                        ink = (_ink_rows(raw, width, height, int(bitmap.stride),
+                                         int(bitmap.n_channels))
+                               if include_regions else None)
                     finally:
                         bitmap.close()
                     reason = skip_reasons.get(index + 1)
-                    if reason:
-                        # 整页跳过只在流水里点名，页图照样保留给老师框选补录。
+                    if not include_regions:
+                        regions = []
+                    elif reason:
                         warnings.append(
                             f"第 {index + 1} 页按{reason}跳过自动切题（页图保留）")
                         regions = []
                     else:
-                        # 页脚剥离不分页数，同一套规则（2026-11-20 主公裁决）。
                         regions = _question_regions(
                             kept_lines[index], info["width"], info["height"], width, height,
                             ink_rows=ink, first_page=index == 0,
@@ -123,13 +177,14 @@ def render_pages_raw(data: bytes, out_dir: Path,
                     normalized = None
                 pieces = normalized or [{"png": png, "width": width, "height": height,
                                          "changed": False}]
+                if len(pieces) != 1 or pieces[0].get("changed"):
+                    normalized_changed = True
                 for piece in pieces:
                     output_page += 1
                     piece_png = piece.get("png") or png
                     piece_width = int(piece.get("width") or width)
                     piece_height = int(piece.get("height") or height)
-                    # 旋转/拆页/裁边后旧题块坐标不再对应；一旦拆出多页，后续页号
-                    # 也与原 PDF 页码错位（自动裁图按 page 回查 PDF），一并丢掉。
+                    all_pieces.append(bytes(piece_png))
                     aligned = output_page == index + 1 and len(pieces) == 1
                     piece_regions = regions if (not piece.get("changed") and aligned) else []
                     name = _save_png(out_dir, "page_%04d.png" % output_page, piece_png)
@@ -137,12 +192,25 @@ def render_pages_raw(data: bytes, out_dir: Path,
                                     "height": piece_height, "png": name,
                                     "regions": piece_regions})
             except Exception:  # noqa: BLE001 - 单页失败事小，不拖垮整份卷子
+                render_ok = False
                 warnings.append(f"第 {index + 1} 页渲染失败，已跳过")
     finally:
         document.close()
-    return {"entries": entries, "warnings": warnings}
-
-
+    health = _health_from_scanned(scanned)
+    normalized_out: dict[str, Any] = {"ok": False}
+    if render_ok and all_pieces and len(all_pieces) >= output_page:
+        if not normalized_changed:
+            normalized_out = {"ok": True, "changed": False, "pages": len(all_pieces)}
+        else:
+            try:
+                name = _rebuild_pdf_from_pieces(_pdfium, all_pieces, PDF_RENDER_DPI, out_dir)
+                normalized_out = {"ok": True, "changed": True,
+                                  "pages": len(all_pieces), "pdf": name}
+            except Exception:  # noqa: BLE001 - 重建失败就退回原 PDF
+                normalized_out = {"ok": False}
+    return {"entries": entries, "warnings": warnings, "health": health,
+            "page_count": total_pages if render_ok else 0,
+            "normalized": normalized_out}
 def text_health_raw(data: bytes) -> dict[str, Any]:
     """PDF 文本层体检：有没有字、读不读得出、数学字形丢没丢。"""
     empty = {"pages": 0, "text_chars": 0, "missing_chars": 0,
@@ -194,13 +262,9 @@ def text_health_raw(data: bytes) -> dict[str, Any]:
         "has_text_layer": text_chars >= 20,
         "garbled": missing >= 5 and ratio >= 0.2,
     }
-    # 数学缺字闸的口径只在 pdf.math_loss_of 定义一次，这里直接复用。
     from .pdf import math_loss_of
-
     health["math_loss"] = math_loss_of(health)
     return {"health": health}
-
-
 def page_lines_raw(data: bytes) -> dict[str, Any]:
     """PDF 文本层 → 每页行清单（页面点数尺寸 + 行坐标），版面探路专用。"""
     if _pdfium is None:
@@ -228,8 +292,6 @@ def page_lines_raw(data: bytes) -> dict[str, Any]:
     finally:
         document.close()
     return {"pages": pages}
-
-
 def crop_regions_raw(data: bytes, page_images: list[dict[str, Any]],
                      out_dir: Path, dpi: int = PDF_CROP_DPI,
                      progress: Progress = None) -> dict[str, Any]:
@@ -311,24 +373,9 @@ def crop_regions_raw(data: bytes, page_images: list[dict[str, Any]],
     finally:
         document.close()
     return {"crops": crops, "warnings": warnings}
-
-
-# ---------------------------------------------------------------- 页图 / 页快照
-#
-# 下面三件活原先散在 recognize/ 里直接在 uvicorn 进程里碰 PDFium（OCR 切题
-# 逐页重渲染、公式坐标读文字层/图片对象、整卷判定数页数）。全部搬进子进程：
-# 主进程只收 PNG 字节与纯数据快照，原生崩溃最多死这一格。
-
 _MISSING_OCR_RENDER = "内置 PDF 渲染器（pypdfium2）没有装上，OCR 页图渲染不出来"
-
-
 def _image_boxes(page: Any) -> list[list[float]]:
-    """页面所有 image object 的 PDF 点 bbox（left, bottom, right, top）。
-
-    先走高层 get_objects（带 max_depth 递归 Form XObject）；本机
-    pypdfium2 5.9.0 的 raw 枚举只到顶层、且 bounds 签名特殊，仅作兜底。
-    任一途失败交空清单，绝不编坐标。
-    """
+    '页面所有 image object 的 PDF 点 bbox（left, bottom, right, top）。'
     try:
         boxes = []
         for obj in page.get_objects(filter=[_PAGEOBJ_IMAGE], max_depth=8):
@@ -339,9 +386,7 @@ def _image_boxes(page: Any) -> list[list[float]]:
         pass
     try:
         import ctypes
-
         import pypdfium2.raw as raw
-
         handle = page.raw
         boxes = []
         for index in range(int(raw.FPDFPage_CountObjects(handle))):
@@ -355,14 +400,8 @@ def _image_boxes(page: Any) -> list[list[float]]:
         return boxes
     except Exception:  # noqa: BLE001 - 枚举不到只说明这页没有可用的图坐标
         return []
-
-
 def _text_context(page: Any) -> tuple[bool, list[list[float]]]:
-    """（本页是否真有文字层, 非空白字符框清单）。
-
-    无文字层页面（纯图卷、文字转曲）在组合路里本来就整页走图像识别，
-    这里直接空手而归，绝不越过刀 B 的边界。
-    """
+    '（本页是否真有文字层, 非空白字符框清单）。'
     textpage = page.get_textpage()
     try:
         boxes: list[list[float]] = []
@@ -383,15 +422,8 @@ def _text_context(page: Any) -> tuple[bool, list[list[float]]]:
         return has_text, boxes
     finally:
         textpage.close()
-
-
 def _raw_chars(page: Any) -> list[list[Any]]:
-    """逐字（原文, 页面点 bbox）：文字层公式坐标要逐字符框，一个都不能丢。
-
-    这里刻意不做私有区映射与箭头绑定——调用方要的是 PDFium 交出的原串，
-    与旧实现逐个 get_text_range(index, 1) 读的口径完全一致。换行符也照样
-    带框：文字层公式坐标把 \r\n 当普通字符参与 run，少给一个框就会多切一刀。
-    """
+    '逐字（原文, 页面点 bbox）：文字层公式坐标要逐字符框，一个都不能丢。'
     textpage = page.get_textpage()
     try:
         items: list[list[Any]] = []
@@ -406,8 +438,6 @@ def _raw_chars(page: Any) -> list[list[Any]]:
         return items
     finally:
         textpage.close()
-
-
 def page_snapshot(page: Any) -> dict[str, Any]:
     """一页 PDFium 页面 → 纯数据快照；PDFium 对象一个都不外传。"""
     width, height = (float(value) for value in page.get_size())
@@ -417,8 +447,6 @@ def page_snapshot(page: Any) -> dict[str, Any]:
             "chars": _raw_chars(page),
             "char_boxes": char_boxes, "has_text": has_text,
             "objects": _image_boxes(page)}
-
-
 def page_pngs_raw(data: bytes, page_numbers: list[Any], out_dir: Path,
                   dpi: int = PDF_RENDER_DPI,
                   progress: Progress = None) -> dict[str, Any]:
@@ -464,18 +492,9 @@ def page_pngs_raw(data: bytes, page_numbers: list[Any], out_dir: Path,
     finally:
         document.close()
     return {"total_pages": total, "entries": entries, "warnings": warnings}
-
-
 def normalize_for_ocr_raw(data: bytes, out_dir: Path, dpi: int = PDF_RENDER_DPI,
                           progress: Progress = None) -> dict[str, Any]:
-    """原卷 PDF → 整卷 OCR 用 PDF：2-up/躺倒扫描页先转正拆页再拼回 PDF。
-
-    第 8 条铁律的口径：整卷 MinerU 只吃 PDF 字节，本地页图规范化管不到它。
-    这里按与页图相同的 ``page_normalize.normalize_png`` 规则处理每一页，只要
-    有任何一页被旋转/拆页/裁边，就用规范化后的页面重建一份 PDF 送回云端；
-    普通单页（全部 ``changed=False``）原样不动，交 ``changed=False``。
-    任一步失败也交 ``changed=False``，调用方继续送原始 PDF，绝不丢页。
-    """
+    '原卷 PDF → 整卷 OCR 用 PDF：2-up/躺倒扫描页先转正拆页再拼回 PDF。'
     if _pdfium is None:
         return {"changed": False, "pages": 0, "pdf": "", "warnings": [_MISSING_RENDER]}
     try:
@@ -516,40 +535,12 @@ def normalize_for_ocr_raw(data: bytes, out_dir: Path, dpi: int = PDF_RENDER_DPI,
     if not changed:
         return {"changed": False, "pages": len(pieces), "pdf": "", "warnings": []}
     try:
-        from PIL import Image
-        import io
-
-        rebuilt = _pdfium.PdfDocument.new()
-        try:
-            for png in pieces:
-                image = Image.open(io.BytesIO(png))
-                image.load()
-                image = image.convert("RGB")
-                width, height = image.size
-                page_w = width * 72.0 / float(dpi)
-                page_h = height * 72.0 / float(dpi)
-                page = rebuilt.new_page(page_w, page_h)
-                bitmap = _pdfium.PdfBitmap.from_pil(image)
-                try:
-                    obj = _pdfium.PdfImage.new(rebuilt)
-                    obj.set_bitmap(bitmap)
-                    obj.set_matrix(_pdfium.PdfMatrix().scale(page_w, page_h))
-                    page.insert_obj(obj)
-                    page.gen_content()
-                finally:
-                    bitmap.close()
-                    page.close()
-            target = out_dir / "normalized_ocr.pdf"
-            rebuilt.save(str(target))
-        finally:
-            rebuilt.close()
+        name = _rebuild_pdf_from_pieces(_pdfium, pieces, dpi, out_dir)
     except Exception as error:  # noqa: BLE001 - 重建失败按未改动处理
         return {"changed": False, "pages": 0, "pdf": "",
                 "warnings": [f"规范化页面重建 PDF 失败（{error}）"]}
-    return {"changed": True, "pages": len(pieces), "pdf": target.name,
+    return {"changed": True, "pages": len(pieces), "pdf": name,
             "warnings": []}
-
-
 def page_count_raw(data: bytes) -> dict[str, Any]:
     """整份 PDF 的页数；打不开交 0 与原文原因，不冒充崩溃。"""
     if _pdfium is None:
@@ -562,8 +553,6 @@ def page_count_raw(data: bytes) -> dict[str, Any]:
         return {"pages": len(document), "open_error": ""}
     finally:
         document.close()
-
-
 def page_digest_raw(data: bytes, page_no: int,
                     progress: Progress = None) -> dict[str, Any]:
     """一页 PDF → 纯数据快照（页面尺寸/文字行/字符/图片框），只读不落盘。"""
@@ -591,18 +580,10 @@ def page_digest_raw(data: bytes, page_no: int,
     finally:
         document.close()
     return {"page": int(page_no), **snapshot}
-
-
 _MISSING_SPLIT = "内置 PDF 渲染器（pypdfium2）没有装上，原卷拆分不了"
-
-
 def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
                   max_bytes: int = 200 * 1024 * 1024) -> dict[str, Any]:
-    """超限原卷拆成多个子 PDF：每块同时满足 ≤max_pages 页且 ≤max_bytes 字节。
-
-    页数上限先定初值，块字节超限就在当前区间内折半页数重拆（单页仍超限才
-    显性失败）。任何一块拆不出来整份交空 chunks，绝不偷偷漏页。
-    """
+    '超限原卷拆成多个子 PDF：每块同时满足 ≤max_pages 页且 ≤max_bytes 字节。'
     if _pdfium is None:
         return {"chunks": [], "warnings": [_MISSING_SPLIT]}
     try:
@@ -616,7 +597,6 @@ def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
             return {"chunks": [], "warnings": ["原卷没有可用页面"]}
         page_cap = max(1, int(max_pages or 1))
         byte_cap = max(1, int(max_bytes or 1))
-
         def build(start: int, end: int) -> bytes:
             part = _pdfium.PdfDocument.new()
             try:
@@ -632,7 +612,6 @@ def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
                         pass
             finally:
                 part.close()
-
         start = 0
         while start < total:
             end = min(start + page_cap, total)
@@ -658,8 +637,6 @@ def split_pdf_raw(data: bytes, out_dir: Path, max_pages: int = 200,
         return {"chunks": chunks, "warnings": []}
     finally:
         document.close()
-
-
 def _normalized_box(value: Any) -> list[float] | None:
     """版面 bbox → 归一坐标；接受 0–1 或 0–1000 两种写法，越界一律 None。"""
     if not isinstance(value, (list, tuple)) or len(value) != 4:
@@ -669,7 +646,6 @@ def _normalized_box(value: Any) -> list[float] | None:
     except (TypeError, ValueError):
         return None
     import math
-
     if any(not math.isfinite(item) for item in numbers):
         return None
     if max(numbers) > 1.0:
@@ -686,8 +662,6 @@ def _normalized_box(value: Any) -> list[float] | None:
     if (x1 - x0) * (y1 - y0) > 0.92:
         return None
     return [x0, y0, x1, y1]
-
-
 def crop_boxes_raw(data: bytes, boxes: list[dict[str, Any]], out_dir: Path,
                    dpi: int = 150, progress: Progress = None) -> dict[str, Any]:
     """按归一化 bbox 从原 PDF 页面裁图（最多 32 块、单块像素封顶）。"""
@@ -750,15 +724,11 @@ def crop_boxes_raw(data: bytes, boxes: list[dict[str, Any]], out_dir: Path,
         return {"crops": made, "warnings": warnings}
     finally:
         document.close()
-
-
 def _gray_grid(png: bytes, width: int, height: int) -> tuple[int, int, bytes] | None:
     """72dpi 页图 → 固定列数灰度网格（0–255），用于低分辨率像素比对。"""
     try:
         import io
-
         from PIL import Image
-
         with Image.open(io.BytesIO(png)) as image:
             gray = image.convert("L")
             grid_h = max(1, min(FINGERPRINT_MAX_HEIGHT,
@@ -768,8 +738,6 @@ def _gray_grid(png: bytes, width: int, height: int) -> tuple[int, int, bytes] | 
             return FINGERPRINT_WIDTH, grid_h, bytes(small.tobytes())
     except Exception:  # noqa: BLE001
         return None
-
-
 def page_fingerprints_raw(data: bytes, pages: list[int] | None = None,
                           max_pages: int = 80,
                           progress: Progress = None) -> dict[str, Any]:
@@ -821,8 +789,6 @@ def page_fingerprints_raw(data: bytes, pages: list[int] | None = None,
         return {"pages": out, "total_pages": total, "warnings": warnings}
     finally:
         document.close()
-
-
 __all__ = ["crop_boxes_raw", "crop_regions_raw", "normalize_for_ocr_raw",
            "page_count_raw", "page_digest_raw", "page_fingerprints_raw",
            "page_lines_raw", "page_pngs_raw", "page_snapshot",

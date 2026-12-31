@@ -1,28 +1,5 @@
 /* 通用胶囊删除钮（知识点用）。
    「AI 帮改」面板已整块下架：原先住在这里的指令框、预览区与清洗预览样式一并删除；
    文件名沿用 panel_ai.css，避免动 index.html 的加载次序。 */
-.ep-chip-x {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  font: inherit;
-  font-size: 12px;
-  line-height: 1;
-  color: var(--accent);
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-/* 摘胶囊的小圆钮视觉上要矮，但 AGENTS §6 要求触控目标 ≥44px：
-   用伪元素把热区向外补一圈，视觉不破、命中区达标。 */
-.ep-chip-x::after {
-  content: "";
-  position: absolute;
-  inset: -14px -8px;
-}
+.ep-chip-x {position: relative; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; font: inherit; font-size: 12px; line-height: 1; color: var(--accent); background: transparent; border: 0; border-radius: 999px; cursor: pointer;}
+.ep-chip-x::after {content:""; position: absolute; inset: -14px -8px;}

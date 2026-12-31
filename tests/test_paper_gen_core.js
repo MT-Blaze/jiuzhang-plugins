@@ -154,4 +154,201 @@ assert.ok(prompt.prompt.indexOf("需要选题数量】6") >= 0);
 assert.ok(prompt.prompt.indexOf("q_00000001") >= 0);
 assert.strictEqual(prompt.limit, 6);
 
-console.log("test_paper_gen_core: OK");
+// ---------- 教材册次跟随全局设置（学段 / 学科 / 版本） ----------
+const scopedCatalog = {
+  textbooks: [
+    { id: 9101, name: "人教A版·必修第一册", volume_name: "必修第一册", stage: "高中", subject_id: 2, version_id: 3, version_name: "人教A版", grade_name: "高一" },
+    { id: 9102, name: "人教A版·必修第二册", volume_name: "必修第二册", stage: "高中", subject_id: 2, version_id: 3, version_name: "人教A版", grade_name: "高一" },
+    { id: 9201, name: "人教B版·必修第一册", volume_name: "必修第一册", stage: "高中", subject_id: 2, version_id: 101, version_name: "人教B版", grade_name: "高一" },
+    { id: 1308, name: "人教版七年级数学下册", volume_name: "七年级数学下册", stage: "初中", subject_id: 2, version_id: 4, version_name: "人教版", grade_name: "七年级" },
+  ],
+};
+const globalScope = { stage: "高中", subject_id: "2", version_id: "3", subject_name: "数学", version_name: "人教A版" };
+assert.strictEqual(S.scopeLabel(globalScope), "高中 · 数学 · 人教A版");
+assert.deepStrictEqual(S.textbookOptions(scopedCatalog, globalScope), [
+  { value: 9101, label: "必修第一册" },
+  { value: 9102, label: "必修第二册" },
+]);
+const partialScope = { stage: "高中", subject_id: "2", version_id: "", subject_name: "数学", version_name: "" };
+assert.deepStrictEqual(S.textbookOptions(scopedCatalog, partialScope).map((item) => item.label), [
+  "人教A版 · 必修第一册", "人教A版 · 必修第二册", "人教B版 · 必修第一册",
+]);
+const unscoped = S.textbookOptions(scopedCatalog, {});
+assert.strictEqual(unscoped.length, 4);
+assert.strictEqual(unscoped[0].label, "[高中] 人教A版 · 人教A版·必修第一册");
+const unmatched = S.textbookOptions(scopedCatalog, { stage: "中职", subject_id: "99", version_id: "999" });
+assert.strictEqual(unmatched.length, 4, "全局范围在目录里没有匹配时回退全部册次，避免筛选面板空掉");
+
+// ---------- 知识点三层树：章节池取祖先 + 三级联动 + 任一层级可选 ----------
+const treeCatalog = {
+  knowledge: [
+    { id: 1, code: "m1", name: "函数", parent_id: null, subject_id: 2 },
+    { id: 2, code: "m1s1", name: "函数概念", parent_id: 1, subject_id: 2 },
+    { id: 3, code: "m1s1k1", name: "定义域", parent_id: 2, subject_id: 2 },
+    { id: 4, code: "m1s1k2", name: "值域", parent_id: 2, subject_id: 2 },
+    { id: 5, code: "m1s2", name: "函数性质", parent_id: 1, subject_id: 2 },
+    { id: 6, code: "m1s2k1", name: "单调性", parent_id: 5, subject_id: 2 },
+    { id: 7, code: "m2", name: "数列", parent_id: null, subject_id: 2 },
+    { id: 8, code: "m2k1", name: "等差数列", parent_id: 7, subject_id: 2 },
+  ],
+  chapter_knowledge: [
+    { chapter_id: 10, point_id: 3 },
+    { chapter_id: 10, point_id: 4 },
+    { chapter_id: 10, point_id: 6 },
+  ],
+};
+const pool = S.chapterPointPool(treeCatalog, 10);
+assert.deepStrictEqual(pool.map((item) => item.id), [1, 2, 3, 4, 5, 6], "章节下知识点保留关联叶子并补齐祖先");
+assert.deepStrictEqual(S.chapterPointPool(treeCatalog, 99).map((item) => item.id), [1, 2, 3, 4, 5, 6, 7, 8], "无映射章节回退全部知识点");
+assert.strictEqual(S.knowledgeValue({ id: 1, code: "m1", name: "函数" }), "m1");
+assert.strictEqual(S.knowledgeValue({ id: 1, name: "函数" }), "函数");
+
+const emptyCascade = S.knowledgeCascade(pool, "");
+assert.deepStrictEqual(emptyCascade.level1.map((item) => item.id), [1], "一级只列根节点");
+assert.strictEqual(emptyCascade.level2.length, 0);
+assert.deepStrictEqual(emptyCascade.selected, ["", "", ""]);
+
+const rootCascade = S.knowledgeCascade(pool, "m1");
+assert.deepStrictEqual(rootCascade.selected, ["m1", "", ""]);
+assert.deepStrictEqual(rootCascade.level2.map((item) => item.id), [2, 5], "只选一级时可继续展开二级");
+assert.strictEqual(rootCascade.level3.length, 0);
+
+const midCascade = S.knowledgeCascade(pool, "m1s1");
+assert.deepStrictEqual(midCascade.selected, ["m1", "m1s1", ""]);
+assert.deepStrictEqual(midCascade.level3.map((item) => item.id), [3, 4], "只选二级时可继续展开三级");
+
+const leafCascade = S.knowledgeCascade(pool, "m1s1k2");
+assert.deepStrictEqual(leafCascade.selected, ["m1", "m1s1", "m1s1k2"]);
+assert.deepStrictEqual(S.knowledgeCascade(pool, "值域").selected, ["m1", "m1s1", "m1s1k2"], "名称也能定位层级");
+assert.deepStrictEqual(S.knowledgeCascade(pool, "不存在").selected, ["", "", ""]);
+assert.deepStrictEqual(S.knowledgeCascade([{ id: 9, code: "flat", name: "平铺", parent_id: null }], "").level1.map((item) => item.code), ["flat"], "平铺数据仍可在一级选择");
+
+assert.strictEqual(S.knowledgeCascadeValue(rootCascade, 0, ""), "", "清空一级即清空知识点");
+assert.strictEqual(S.knowledgeCascadeValue(rootCascade, 0, "m1s2"), "m1s2");
+assert.strictEqual(S.knowledgeCascadeValue(midCascade, 1, ""), "m1", "清空二级回退到一级");
+assert.strictEqual(S.knowledgeCascadeValue(midCascade, 1, "m1s2"), "m1s2");
+assert.strictEqual(S.knowledgeCascadeValue(leafCascade, 2, ""), "m1s1", "清空三级回退到二级");
+assert.strictEqual(S.knowledgeCascadeValue(leafCascade, 2, "m1s1k1"), "m1s1k1");
+assert.strictEqual(S.knowledgeCascadeValue(rootCascade, 2, ""), "m1", "无二级时清空三级仍回退到一级");
+
+// ---------- 年级跟随全局学段 + 全局范围册次芯片去重 ----------
+const gradeCatalog = {
+  grades: [
+    { value: "一年级", label: "一年级", stage: "小学" },
+    { value: "七年级", label: "七年级", stage: "初中" },
+    { value: "高一", label: "高一", stage: "高中" },
+    { value: "高二", label: "高二", stage: "高中" },
+    { value: "高三", label: "高三", stage: "高中" },
+  ],
+};
+assert.deepStrictEqual(S.gradeOptions(gradeCatalog, { stage: "高中" }).map((item) => item.value), ["高一", "高二", "高三"]);
+assert.strictEqual(S.gradeOptions(gradeCatalog, {}).length, 5, "未设置学段时保留全部年级");
+assert.strictEqual(S.gradeOptions({ grades: [{ value: "高一", label: "高一" }] }, { stage: "高中" }).length, 1, "旧目录无 stage 时回退全部");
+
+const chipBookCatalog = {
+  textbooks: [{ id: 9101, name: "人教A版·必修第一册", volume_name: "必修第一册", stage: "高中", subject_id: 2, version_id: 3, version_name: "人教A版" }],
+};
+const scopedBookChip = S.filterSummary({ textbook: "9101" }, chipBookCatalog, { stage: "高中", subject_id: "2", version_id: "3", subject_name: "数学", version_name: "人教A版" });
+assert.strictEqual(scopedBookChip.filter((chip) => chip.key === "textbook")[0].value, "必修第一册");
+const plainBookChip = S.filterSummary({ textbook: "9101" }, chipBookCatalog, {});
+assert.ok(plainBookChip.filter((chip) => chip.key === "textbook")[0].value.indexOf("人教A版 · 人教A版") < 0, "未设置全局范围时也不重复版本前缀");
+assert.strictEqual(S.buildBankPayload({ topic: "m1" }, 1, 20).topic, "m1", "父级知识点编码原样传给后端");
+
+new Function("window", fs.readFileSync(path.join(DIST, "core_store.js"), "utf8"))(global);
+const fakeHost = {
+  request(method) {
+    assert.strictEqual(method, "dict.globals_get");
+    return Promise.resolve({
+      current: { stage: "高中", subject_id: "2", version_id: "3" },
+      subjects: [{ id: 2, name: "数学" }],
+      versions: [{ id: 3, name: "人教A版" }, { id: 101, name: "人教B版" }],
+    });
+  },
+};
+const scopeStore = global.JzoPaperStore.create({
+  host: fakeHost, dock() {}, toast() {}, rerender() {},
+});
+const fakeElements = {};
+global.document = {
+  activeElement: null,
+  getElementById(id) {
+    if (!fakeElements[id]) fakeElements[id] = { id, hidden: false, innerHTML: "", value: "", addEventListener() {} };
+    return fakeElements[id];
+  },
+  querySelectorAll() { return []; },
+  addEventListener() {},
+  body: { contains() { return false; } },
+};
+new Function("window", fs.readFileSync(path.join(DIST, "ui_filter.js"), "utf8"))(global);
+new Function("window", fs.readFileSync(path.join(DIST, "ui_blueprint.js"), "utf8"))(global);
+scopeStore.loadGlobals().then(function (globals) {
+  assert.deepStrictEqual(globals, {
+    stage: "高中", subject_id: "2", version_id: "3", subject_name: "数学", version_name: "人教A版",
+  });
+  assert.strictEqual(S.scopeLabel(scopeStore.state.globals), "高中 · 数学 · 人教A版");
+  scopeStore.state.catalog = Object.assign({}, scopedCatalog, {
+    chapters: [{ id: 8101, name: "第一章 函数", code: "c1", textbook_id: 9101, parent_id: null }],
+    chapter_knowledge: [{ chapter_id: 8101, point_id: 3 }, { chapter_id: 8101, point_id: 4 }, { chapter_id: 8101, point_id: 6 }],
+    knowledge: treeCatalog.knowledge.slice(),
+    grades: gradeCatalog.grades.slice(),
+  });
+  scopeStore.state.ui.popover = "filter";
+  const ui = global.JzoPaperFilter.create({ store: scopeStore, rerender() {} });
+  ui.render();
+  const panelEl = global.document.getElementById("pgFilterPanel");
+  const chipsEl = global.document.getElementById("pgChips");
+  const html = panelEl.innerHTML;
+  assert.ok(html.indexOf("教材册次（高中 · 数学 · 人教A版）") >= 0);
+  assert.ok(html.indexOf('<option value="9101">必修第一册</option>') >= 0);
+  assert.ok(html.indexOf('<option value="9102">必修第二册</option>') >= 0);
+  assert.ok(html.indexOf("人教B版") < 0, "不在全局版本内的教材不得进入册次下拉");
+  assert.ok(html.indexOf("七年级数学下册") < 0, "不在全局学段/学科内的教材不得进入册次下拉");
+  assert.ok(html.indexOf(">高一<") >= 0 && html.indexOf(">高二<") >= 0 && html.indexOf(">高三<") >= 0, "高中全局学段显示高中年级");
+  assert.ok(html.indexOf(">七年级<") < 0 && html.indexOf(">一年级<") < 0, "其他学段年级不得进入年级下拉");
+  assert.ok(html.indexOf('data-filter-topic-level="0"') >= 0 && html.indexOf('data-filter-topic-level="1"') >= 0 && html.indexOf('data-filter-topic-level="2"') >= 0, "筛选面板知识点拆成三级联动");
+  assert.ok(html.indexOf("先选章节") >= 0, "未选章节时知识点三级禁用");
+
+  // 筛选面板：册次芯片去重 + 三级联动选中叶子
+  scopeStore.state.filters.textbook = "9101";
+  scopeStore.state.filters.chapter = "8101";
+  scopeStore.state.filters.topic = "";
+  ui.render();
+  const chapterHtml = panelEl.innerHTML;
+  const chapterKnowledgeHtml = chapterHtml.slice(chapterHtml.indexOf("pg-filter-knowledge"), chapterHtml.indexOf("知识点选择器"));
+  assert.ok(chapterKnowledgeHtml.indexOf('<option value="m1">函数</option>') >= 0, "章节池补齐祖先并进入一级");
+  assert.ok(chapterKnowledgeHtml.indexOf("数列") < 0, "章节未关联的知识点不进入该章节池");
+  assert.ok(chipsEl.innerHTML.indexOf("册次：必修第一册") >= 0, "全局范围下芯片显示册次名");
+  assert.ok(chipsEl.innerHTML.indexOf("人教A版 · 人教A版") < 0, "芯片不得重复版本前缀");
+  scopeStore.state.filters.topic = "m1s1k2";
+  ui.render();
+  const leafHtml = panelEl.innerHTML;
+  assert.ok(leafHtml.indexOf('<option value="m1" selected>函数</option>') >= 0);
+  assert.ok(leafHtml.indexOf('<option value="m1s1" selected>函数概念</option>') >= 0);
+  assert.ok(leafHtml.indexOf('<option value="m1s1k2" selected>值域</option>') >= 0);
+  assert.ok(leafHtml.indexOf('data-filter-topic-level="1" aria-label="知识点二级">') >= 0, "选中一级后二级可选");
+
+  // 全局未设置学段时保留全部年级
+  scopeStore.state.globals = {};
+  ui.render();
+  assert.ok(panelEl.innerHTML.indexOf(">七年级<") >= 0, "未设置学段时年级保留全部");
+  scopeStore.state.globals = globals;
+
+  // 分组配题：每行知识点同样三级联动，支持只选到任一层级
+  scopeStore.state.ui.popover = "blueprint";
+  scopeStore.state.blueprint.rows = [
+    { textbook: "9101", chapter: "8101", topic: "m1s1", type: "", difficulty: "", count: 5 },
+    { textbook: "9101", chapter: "8101", topic: "", type: "", difficulty: "", count: 3 },
+  ];
+  const bpUi = global.JzoPaperBlueprintUi.create({ store: scopeStore, closePopover() {}, rerender() {} });
+  bpUi.render();
+  const bpHtml = global.document.getElementById("pgBlueprintPanel").innerHTML;
+  assert.strictEqual((bpHtml.match(/data-bp-topic-level=/g) || []).length, 6, "两组各三级知识点下拉");
+  assert.ok(bpHtml.indexOf('<option value="m1" selected>函数</option>') >= 0, "二级命中时一级自动回显");
+  assert.ok(bpHtml.indexOf('<option value="m1s1" selected>函数概念</option>') >= 0, "只选到二级时允许不选三级");
+  assert.ok(bpHtml.indexOf("数列") < 0, "分组配题章节池同样只保留章节关联树");
+  assert.ok(bpHtml.indexOf("先选一级") >= 0, "未选一级时二级禁用");
+  console.log("test_paper_gen_core: OK");
+}).catch(function (error) {
+  console.error(error);
+  process.exit(1);
+});

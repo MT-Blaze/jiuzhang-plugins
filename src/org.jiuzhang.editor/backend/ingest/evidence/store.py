@@ -1,41 +1,22 @@
-"""原页证据复核结果持久化（中转站 SQLite 的 ``evidence_reviews`` 表，v15）。
-
-只写独立复核表，不碰 ``pending_questions.doc_json`` 与 Question 契约：原始识别
-文本与题目正文一个字不动。``status`` 记复核结论，``decision`` 留扩展位
-（老师采用/忽略）；重跑先清本批旧记录再写新结论，清除时顺带回收无人引用的
-裁剪图资产。
-"""
-
+'原页证据复核结果持久化（中转站 SQLite 的 ``evidence_reviews`` 表，v15）。'
 from __future__ import annotations
-
 import secrets
 import sqlite3
 from typing import Any
-
 from jzo_plugin_sdk import wire
-
 from ...pending import assets
 from ...pending.db import PendingError, connect, local_now
-
 EVIDENCE_ID_PREFIX = "ev_"
 RUN_ID_PREFIX = "evr_"
 DECISIONS = ("", "adopted", "ignored")
 STATUSES = ("pending", "match", "mismatch", "uncertain", "skipped", "text_only",
             "cancelled")
-
-
 def new_id() -> str:
     return EVIDENCE_ID_PREFIX + secrets.token_hex(12)
-
-
 def new_run_id() -> str:
     return RUN_ID_PREFIX + secrets.token_hex(8)
-
-
 def _now() -> str:
     return local_now().isoformat(timespec="seconds")
-
-
 def _parse_row(row: sqlite3.Row) -> dict[str, Any]:
     try:
         crops = wire.loads(row["crops_json"] or "[]")
@@ -66,8 +47,6 @@ def _parse_row(row: sqlite3.Row) -> dict[str, Any]:
         "updated_at": str(row["updated_at"] or ""),
         "checked_at": str(row["checked_at"] or ""),
     }
-
-
 def insert_findings(batch_id: str, run_id: str, findings: list[dict[str, Any]], *,
                     status: str = "pending") -> list[str]:
     """疑点先以 pending 落库（异步复核期间前端可按批次/题读取）。"""
@@ -104,8 +83,6 @@ def insert_findings(batch_id: str, run_id: str, findings: list[dict[str, Any]], 
     finally:
         con.close()
     return ids
-
-
 def get(review_id: str) -> dict[str, Any] | None:
     con = connect()
     try:
@@ -114,8 +91,6 @@ def get(review_id: str) -> dict[str, Any] | None:
         return _parse_row(row) if row is not None else None
     finally:
         con.close()
-
-
 def update_finding(review_id: str, *, status: str | None = None,
                    suggestion: str | None = None, evidence: str | None = None,
                    reason: str | None = None, crops: Any = None,
@@ -161,8 +136,6 @@ def update_finding(review_id: str, *, status: str | None = None,
     finally:
         con.close()
     return get(review_id)
-
-
 def set_decision(review_id: str, decision: Any) -> dict[str, Any]:
     value = str(decision or "").strip().lower()
     if value not in DECISIONS:
@@ -171,8 +144,6 @@ def set_decision(review_id: str, decision: Any) -> dict[str, Any]:
     if updated is None:
         raise PendingError("复核记录不存在")
     return updated
-
-
 def list_batch(batch_id: str, *, run_id: str = "", pending_id: str = "") -> list[dict[str, Any]]:
     clauses = ["batch_id = ?"]
     params: list[Any] = [str(batch_id)]
@@ -191,8 +162,6 @@ def list_batch(batch_id: str, *, run_id: str = "", pending_id: str = "") -> list
         return [_parse_row(row) for row in rows]
     finally:
         con.close()
-
-
 def list_item(pending_id: str) -> list[dict[str, Any]]:
     con = connect()
     try:
@@ -202,19 +171,6 @@ def list_item(pending_id: str) -> list[dict[str, Any]]:
         return [_parse_row(row) for row in rows]
     finally:
         con.close()
-
-
-def latest_run(batch_id: str) -> str:
-    con = connect()
-    try:
-        row = con.execute(
-            "SELECT run_id FROM evidence_reviews WHERE batch_id = ?"
-            " ORDER BY created_at DESC, id DESC LIMIT 1", (str(batch_id),)).fetchone()
-        return str(row["run_id"] or "") if row is not None else ""
-    finally:
-        con.close()
-
-
 def summarize_rows(rows: list[dict[str, Any]], *, run_id: str = "",
                    reason: str = "", status: str = "") -> dict[str, Any]:
     counts = {key: 0 for key in ("match", "mismatch", "uncertain", "skipped",
@@ -235,8 +191,6 @@ def summarize_rows(rows: list[dict[str, Any]], *, run_id: str = "",
         "run_id": str(run_id or ""), "status": final_status,
         "checked_at": _now(),
     }
-
-
 def summary(batch_id: str, *, run_id: str = "", reason: str = "") -> dict[str, Any]:
     rows = list_batch(batch_id, run_id=run_id)
     if not rows:
@@ -245,8 +199,6 @@ def summary(batch_id: str, *, run_id: str = "", reason: str = "") -> dict[str, A
     if latest:
         rows = [row for row in rows if (row.get("run_id") or "") == latest]
     return summarize_rows(rows, run_id=latest, reason=reason)
-
-
 def _unreferenced_crops(names: list[str]) -> list[str]:
     unique = [name for name in dict.fromkeys(str(item or "") for item in names) if name]
     if not unique:
@@ -269,8 +221,6 @@ def _unreferenced_crops(names: list[str]) -> list[str]:
         return list(unique)
     finally:
         con.close()
-
-
 def _drop_crops(rows: list[dict[str, Any]]) -> int:
     names: list[str] = []
     for row in rows:
@@ -283,8 +233,6 @@ def _drop_crops(rows: list[dict[str, Any]]) -> int:
     failed = assets.drop_assets({"name": name} for name in candidates)
     failed_names = {str(item.get("name") or "") for item in failed}
     return len([name for name in candidates if name not in failed_names])
-
-
 def clear_batch(batch_id: str, *, pending_id: str = "") -> dict[str, Any]:
     """清掉本批（或本批某题）复核记录并回收无人引用的裁剪图。"""
     rows = list_batch(batch_id, pending_id=pending_id)
@@ -305,8 +253,6 @@ def clear_batch(batch_id: str, *, pending_id: str = "") -> dict[str, Any]:
     finally:
         con.close()
     return {"cleared": len(rows), "crops_removed": _drop_crops(rows)}
-
-
 def clear_item(pending_id: str) -> dict[str, Any]:
     rows = list_item(pending_id)
     if not rows:

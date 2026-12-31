@@ -13,7 +13,7 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from . import compat_doc, compat_ext, compat_outline
+from . import compat_cache, compat_doc, compat_ext, compat_outline
 from .compat_store import _document, _session, connect
 
 LOCAL_TZ = timezone(timedelta(hours=8))
@@ -176,26 +176,35 @@ def _extensions_row(document: dict[str, Any]) -> dict[str, Any]:
     return extensions
 
 
+def _light_row(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": item["id"],
+        "type": item["type"],
+        "stem": item["stem"],
+        "options": item.get("options") or [],
+        "extensions": _extensions_row(item),
+        "answer": _answer_text(item),
+        "solution": item.get("solution") or "",
+        "difficulty": item.get("difficulty") or "",
+    }
+
+
 def bank_rows_snapshot() -> list[dict[str, Any]]:
-    """查重快照：契约装配后的轻行，答案给存储文本，配图/年级仍在 extensions。"""
+    """查重快照：契约装配后的轻行，答案给存储文本，配图/年级仍在 extensions。
+
+    底层全库装配走 ``compat_doc.snapshot_documents`` 的按库指纹缓存；轻行本身也缓存，
+    第二次起毫秒级返回。任何写入提交都会改库文件/WAL 指纹，缓存自动失效。
+    """
     with _session() as conn:
-        rows = conn.execute(
-            "SELECT * FROM questions WHERE deleted_at IS NULL ORDER BY id"
-        ).fetchall()
-        documents = compat_doc.assemble(conn, rows)
-    return [
-        {
-            "id": item["id"],
-            "type": item["type"],
-            "stem": item["stem"],
-            "options": item.get("options") or [],
-            "extensions": _extensions_row(item),
-            "answer": _answer_text(item),
-            "solution": item.get("solution") or "",
-            "difficulty": item.get("difficulty") or "",
-        }
-        for item in documents
-    ]
+        sig = compat_cache.signature(conn)
+        key = (sig,)
+        hit = compat_cache.get("snapshot_rows", key)
+        if hit is not None:
+            return [dict(item) for item in hit]
+        documents = compat_doc.snapshot_documents(conn)
+        rows = [_light_row(item) for item in documents]
+        compat_cache.put("snapshot_rows", key, rows, max_entries=1)
+        return [dict(item) for item in rows]
 
 
 def bank_rows_for_candidates() -> list[dict[str, Any]]:

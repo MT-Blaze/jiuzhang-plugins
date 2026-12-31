@@ -167,6 +167,7 @@ class NewExam:
     file_name: str | None = None
     file_size: int | None = None
     imported_at: str | None = None
+    source_batch_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -498,3 +499,4 @@ class EngineStatus:
     foreign_key_violations: int
     table_count: int
     counts: dict[str, int] = field(default_factory=dict)
+    integrity_checked: bool = False

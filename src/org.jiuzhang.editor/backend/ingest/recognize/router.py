@@ -1,35 +1,19 @@
-"""识别引擎总调度：选了谁就只走谁。
-
-- 自动＋PDF → catalog [auto] 段 image_seat 默认整题座直转（初值 MinerU 本地）；
-- 默认座未就绪/未装 → 显性失败清单＋人话引导（装/指派/改默认），绝不静默换座；
-- 具体档：引擎名单与步骤全由插件 catalog 声明（plan_recognize／aliases_recognize），
-  底座只认步骤实现名、不认模型；失败 ok=False 显性化，不级联、不偷换。
-"""
-
+'识别引擎总调度：选了谁就只走谁。'
 from __future__ import annotations
-
 import asyncio
 from typing import Any, Callable
-
 from ...ai.platform import center as ai_center
 from . import (
     ai as recognize_ai, mineru as recognize_mineru,
     mineru_local as recognize_mineru_local, mineru_service,
     shared as recognize_shared,
 )
-
 RECOGNIZE_AUTO = "auto"
-# 坏题率分诊线只供 triage 统计口径沿用；自动分流不再按它走瀑布（T6）。
 BAD_RATE_THRESHOLD = 0.30
-
-
 def _recognize_entries() -> list[dict[str, Any]]:
     from .. import registry
-
     return [item for item in registry.catalog()
             if str(item.get("capability") or "") in ("recognize", "both")]
-
-
 def normalize_engine(value: Any) -> str:
     """前端交来的引擎名 → 目录内的一个；认不出就当自动，绝不猜。"""
     text = str(value or "").strip().lower()
@@ -42,13 +26,9 @@ def normalize_engine(value: Any) -> str:
         if text in [str(alias).lower() for alias in item.get("aliases_recognize") or []]:
             return entry_id
     return RECOGNIZE_AUTO
-
-
 def from_legacy_channel(value: Any) -> str:
     """四通道老口径 → 识别引擎；认不出就当自动。"""
     return normalize_engine(value)
-
-
 def plan(engine: Any) -> tuple[str, ...]:
     """具体档要走的步骤队列来自 catalog 数据；自动＝分流，不再是步骤队列。"""
     picked = normalize_engine(engine)
@@ -58,8 +38,6 @@ def plan(engine: Any) -> tuple[str, ...]:
         if str(item["id"]) == picked:
             return tuple(str(step) for step in item.get("plan_recognize") or [])
     return ()
-
-
 def _whole_text_note(outcome: dict[str, Any]) -> str:
     """整卷文本回填了几道、几道退回裁图：老师一眼看出题干是从哪来的。"""
     summary = outcome.get("whole_text") if isinstance(outcome.get("whole_text"), dict) else {}
@@ -68,8 +46,6 @@ def _whole_text_note(outcome: dict[str, Any]) -> str:
         return ""
     return "其中 %d 道题干取自整卷文本（裁图只作对照图），%d 道退回裁图识别。" % (
         whole, int(summary.get("fallback") or 0))
-
-
 def _surface(route: dict[str, Any], step: str, reason: str, detail: str) -> None:
     """失败进失败清单（复用失败显性化资产）：人话成因＋现场，可重试。"""
     failures = route.setdefault("failures", [])
@@ -79,22 +55,13 @@ def _surface(route: dict[str, Any], step: str, reason: str, detail: str) -> None
     failures.append({"file": "", "page_no": 0, "step": step,
                      "reason": reason[:400], "detail": detail[:4000],
                      "retryable": True})
-
-
 def _auto_seat() -> tuple[str, dict[str, Any] | None]:
     """自动分流默认座（prefs 改座优先，其次 catalog [auto] 段）＋其三态。"""
     from .. import registry
-
     seat = registry.auto_seats()["auto_image_seat"]
     return seat, (registry.entry_state(seat) if seat else None)
-
-
 def whole_binding(engine: Any) -> ai_center.TaskBinding | None:
-    """整卷座位解析的唯一一处：切题前预取与正式派发都问它，绝不各判一套。
-
-    显式 MinerU、或自动档默认整题座就是 MinerU 且已就绪，才返回可用绑定；
-    其余（别的引擎、默认座未就绪、没有账号）一律 None——不整卷、不发云。
-    """
+    '整卷座位解析的唯一一处：切题前预取与正式派发都问它，绝不各判一套。'
     picked = normalize_engine(engine)
     if picked == RECOGNIZE_AUTO:
         seat, entry = _auto_seat()
@@ -106,8 +73,6 @@ def whole_binding(engine: Any) -> ai_center.TaskBinding | None:
     if plan(picked) != ("mineru",):
         return None
     return ai_center.find_mineru()
-
-
 async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
                        total: int, route: dict[str, Any],
                        on_progress: Callable[[dict[str, Any]], None] | None,
@@ -116,7 +81,6 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
     pending = list(range(total)) if indexes is None else list(indexes)
     steps = plan(picked)
     if steps == ("ai",):
-        # route 一起交下去：题干优先取整卷文本，route 上暂存的整卷原文就是取块的地方。
         ai = await recognize_shared.guard(recognize_ai.run, batch_id, items, "all",
                                           {"total": total, "bad": total, "rate": 1.0,
                                            "bad_indexes": pending}, route)
@@ -145,7 +109,6 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
             pending = recognize_shared.remaining(pending, mineru)
             route["mode"] = picked
             if mineru.get("whole"):
-                # 整卷路自己只记一条「识别·MinerU（整卷）」账，这里不再补聚合账。
                 if mineru.get("ok"):
                     route["note"] = "整卷 MinerU 完成：%d/%d 道回填成功。" % (
                         mineru["filled"], mineru["attempted"])
@@ -191,8 +154,6 @@ async def _fill_single(picked: str, batch_id: str, items: list[dict[str, Any]],
     route["phase"] = "done"
     route["done"] = True
     return route
-
-
 async def _auto_image(batch_id: str, items: list[dict[str, Any]],
                       route: dict[str, Any],
                       on_progress: Callable[[dict[str, Any]], None] | None,
@@ -221,8 +182,6 @@ async def _auto_image(batch_id: str, items: list[dict[str, Any]],
     route["phase"] = "done"
     route["done"] = True
     return route
-
-
 async def fill_batch(batch_id: str, items: list[dict[str, Any]], engine: str,
                      report: dict[str, Any], route: dict[str, Any],
                      on_progress: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
